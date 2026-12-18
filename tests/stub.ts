@@ -1,0 +1,78 @@
+import { createServer } from 'node:http'
+import type { TestContext } from 'node:test'
+import type { Input } from '../src/core/contracts'
+
+export interface StubRequest {
+  model: string
+  messages: Input[]
+  stream: boolean
+  shift: boolean
+  truncate: boolean
+}
+
+// Only bind a free loopback port. Never stop or replace a user's Ollama service.
+export function stub(t: TestContext) {
+  const state = {
+    requests: [] as StubRequest[], aborts: 0, redirect: false, redirected: 0, missing: false, tags: 0,
+    offline: false, shows: 0, pause: undefined as Promise<void> | undefined, digest: '0'
+  }
+  const server = createServer(async (req, res) => {
+    const parts = []
+    for await (const chunk of req) parts.push(chunk)
+    const body = parts.length ? JSON.parse(Buffer.concat(parts).toString()) : null
+    if (req.url === '/api/tags' && req.method === 'GET') {
+      state.tags++
+      if (state.offline) { req.socket.destroy(); return }
+      if (state.redirect) {
+        res.writeHead(307, { Location: 'http://127.0.0.1:11434/forbidden' }).end()
+        return
+      }
+      res.end(JSON.stringify({ models: state.missing ? [] : ['test:1','test:2','test:cloud'].map((name, i) => ({
+        name, model: name, digest: (i === 0 ? state.digest : String(i)).repeat(64), size: 56789012, capabilities: ['completion']
+      })) }))
+    } else if (req.url === '/api/show' && req.method === 'POST') {
+      state.shows++
+      if (state.pause) await state.pause
+      res.end(JSON.stringify({ capabilities: ['completion'], model_info: { 'general.architecture': 'test', 'test.context_length': 8192 } }))
+    } else if (req.url === '/api/chat' && req.method === 'POST') {
+      const request: StubRequest = body
+      state.requests.push(request)
+      const prompt = request.messages.at(-1)!.content
+      const record = (content: string) => JSON.stringify({ model: body.model, done: false,
+        message: { role: 'assistant', content, thinking: 'INTERNAL_ONLY' } }) + '\n'
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
+      if (prompt.includes('[slow]')) {
+        const timer = setInterval(() => res.write(record('Partial ')), 25)
+        res.on('close', () => { clearInterval(timer); state.aborts++ })
+        return
+      }
+      let answer = 'Reply ' + state.requests.length + ' · Two alternatives\n\n1. The original branch.\n2. A different path.'
+      if (prompt.includes('[hostile]')) {
+        answer = [
+          '# Markdown heading', '![blocked](http://127.0.0.1:11434/forbidden)',
+          '<img src="http://127.0.0.1:11434/forbidden" onerror="window.unsafe=true">',
+          '<script>window.unsafe = true</script>', '[danger](javascript:alert(1))',
+          '[external](https://example.invalid/)', '<iframe src="https://example.invalid"></iframe>',
+          '```js\nconst selected = true\n```', 'Long text. '.repeat(2000)
+        ].join('\n\n')
+      }
+      const bytes = Buffer.from(record(answer))
+      const split = Math.max(1, bytes.indexOf('·') + 1)
+      res.write(bytes.subarray(0, split))
+      setTimeout(() => {
+        res.write(bytes.subarray(split))
+        res.end(JSON.stringify({ done: true, done_reason: 'stop', model: body.model }))
+      }, 80)
+    } else {
+      state.redirected++
+      res.writeHead(404).end()
+    }
+  })
+  return new Promise<typeof state>((resolve, reject) => {
+    server.on('error', reject)
+    server.listen(11434, '127.0.0.1', () => {
+      t.after(() => { server.closeAllConnections(); server.close() })
+      resolve(state)
+    })
+  })
+}

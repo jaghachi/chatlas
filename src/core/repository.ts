@@ -1,0 +1,44 @@
+import type {
+  Archive, AttemptRef, Conversation, Issue, Profile, Route, Status, View
+} from './contracts'
+
+export interface Attempt extends AttemptRef {
+  operationId: string
+  requestHash: string
+  promptId: string
+  inputIds: string[]
+  route: Route
+  status: Status
+  failure: Issue | null
+  reportedModel: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface Prepared {
+  attempt: Attempt
+  newPrompt: { parentId: string | null; text: string } | null
+  selectionAtStart: string | null
+}
+
+export interface Progress extends AttemptRef {
+  status: Status
+  text: string
+  reportedModel: string | null
+  failure: Issue | null
+}
+
+export interface Repository {
+  list(): { currentId: string | null; conversations: Conversation[] }
+  create(): string
+  read(id: string): Archive
+  activate(id: string): void
+  select(conversationId: string, messageId: string): void
+  saveView(conversationId: string, view: View): void
+  profiles(): Profile[]
+  setAvailability(profileId: string, available: boolean): void
+  byOperation(operationId: string): Attempt | null
+  hasOpen(conversationId: string): boolean
+  commit(prepared: Prepared): void
+  save(progress: Progress): boolean
+}

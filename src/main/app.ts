@@ -1,0 +1,92 @@
+import { app, BrowserWindow, dialog } from 'electron'
+import { join, sep } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { Connections, type Provider } from '../core/connections'
+import { Turns } from '../core/turns'
+import { installBridge } from './ipc'
+import { SQLiteStore } from './storage'
+
+const renderer = join(__dirname, '../renderer')
+function localDevURL() {
+  if (app.isPackaged || !process.env.ELECTRON_RENDERER_URL) return null
+  const url = new URL(process.env.ELECTRON_RENDERER_URL)
+  if (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return url
+  return null
+}
+
+function protectWindow(window: BrowserWindow, dev: URL | null) {
+  const contents = window.webContents
+  const session = contents.session
+  session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
+  session.setPermissionCheckHandler(() => false)
+  session.on('will-download', event => event.preventDefault())
+  session.webRequest.onBeforeRequest((request, callback) => {
+    let allowed = false
+    try {
+      const url = new URL(request.url)
+      if (dev) {
+        allowed = url.host === dev.host && (url.protocol === 'http:' || url.protocol === 'ws:')
+      } else if (url.protocol === 'file:' && !url.host) {
+        const file = fileURLToPath(url)
+        allowed = file === join(renderer, 'index.html') || file.startsWith(join(renderer, 'assets') + sep)
+      }
+    } catch { /* deny malformed URLs */ }
+    callback({ cancel: !allowed })
+  })
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  contents.on('will-navigate', event => event.preventDefault())
+  contents.on('will-redirect', event => event.preventDefault())
+  contents.on('will-attach-webview', event => event.preventDefault())
+}
+
+export function runDesktop(provider: Provider) {
+  // One writer owns startup recovery for this user data directory.
+  if (!app.requestSingleInstanceLock()) { app.quit(); return }
+  // BrowserWindow.spellcheck controls editing only. Electron can still fetch
+  // dictionaries on session startup, even before the renderer is loaded.
+  app.on('session-created', session => {
+    session.setSpellCheckerEnabled(false)
+    session.setSpellCheckerLanguages([])
+  })
+  let window: BrowserWindow | null = null
+  let store: SQLiteStore | undefined
+  let turns: Turns | undefined
+
+  app.on('second-instance', () => {
+    if (window?.isMinimized()) window.restore()
+    window?.focus()
+  })
+  app.whenReady().then(async () => {
+    const dev = localDevURL()
+    const url = dev?.href ?? pathToFileURL(join(renderer, 'index.html')).href
+    store = new SQLiteStore(join(app.getPath('userData'), 'chatvas.sqlite'))
+    const connections = new Connections(store, provider)
+    turns = new Turns(store, connections, change => {
+      if (!window || window.isDestroyed()) return
+      const contents = window.webContents
+      if (!contents.isDestroyed() && contents.getURL() === url) contents.send('chatvas:change', change)
+    })
+    window = new BrowserWindow({
+      width: 1440, height: 920, minWidth: 840, minHeight: 580,
+      title: 'Chatvas', backgroundColor: '#f7f8f8', autoHideMenuBar: true,
+      webPreferences: {
+        preload: join(__dirname, '../preload/index.js'),
+        partition: 'persist:chatvas-local', contextIsolation: true, sandbox: true,
+        webviewTag: false, nodeIntegration: false, spellcheck: false,
+        webSecurity: true, allowRunningInsecureContent: false
+      }
+    })
+    window.on('closed', () => { window = null })
+    protectWindow(window, dev)
+    installBridge(window, url, store, connections, turns)
+    await window.loadURL(url)
+  }).catch(() => {
+    dialog.showErrorBox('Chatvas could not open', 'Check the app installation and access to your local data directory. Your archive has not been reset.')
+    app.quit()
+  })
+  app.on('window-all-closed', () => app.quit())
+  app.once('will-quit', () => {
+    turns?.shutdown()
+    store?.close()
+  })
+}

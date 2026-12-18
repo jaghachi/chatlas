@@ -1,0 +1,96 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { LOCAL } from '../../core/connections'
+import { check } from '../../core/errors'
+
+const schema = `
+CREATE TABLE conversations (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  selectedId TEXT,
+  nextOrdinal INTEGER NOT NULL DEFAULT 1 CHECK (nextOrdinal > 0),
+  createdAt INTEGER NOT NULL,
+  updatedAt INTEGER NOT NULL,
+  FOREIGN KEY (id, selectedId) REFERENCES messages(conversationId, id)
+) STRICT;
+CREATE TABLE workspace (
+  singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+  currentId TEXT REFERENCES conversations(id)
+) STRICT;
+INSERT INTO workspace VALUES (1, NULL);
+CREATE TABLE views (
+  conversationId TEXT PRIMARY KEY REFERENCES conversations(id),
+  data TEXT NOT NULL CHECK(json_valid(data))
+) STRICT;
+CREATE TABLE profiles (
+  id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, destination TEXT NOT NULL,
+  authorization TEXT NOT NULL, usage TEXT NOT NULL, account TEXT, credentialRef TEXT,
+  available INTEGER NOT NULL CHECK(available IN (0, 1))
+) STRICT;
+CREATE TABLE messages (
+  id TEXT PRIMARY KEY, conversationId TEXT NOT NULL REFERENCES conversations(id),
+  parentId TEXT, role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+  text TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK(ordinal > 0),
+  status TEXT NOT NULL CHECK(status IN
+    ('pending','streaming','completed','failed','incomplete','interrupted','cancelled')),
+  createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+  UNIQUE (conversationId, ordinal),
+  UNIQUE (conversationId, id),
+  FOREIGN KEY (conversationId, parentId) REFERENCES messages(conversationId, id),
+  CHECK (role != 'user' OR status = 'completed'),
+  CHECK (status != 'completed' OR length(trim(text)) > 0),
+  CHECK (parentId IS NOT NULL OR role = 'user')
+) STRICT;
+CREATE TABLE attempts (
+  attemptId TEXT PRIMARY KEY, operationId TEXT NOT NULL UNIQUE, requestHash TEXT NOT NULL,
+  conversationId TEXT NOT NULL REFERENCES conversations(id), promptId TEXT NOT NULL,
+  answerId TEXT NOT NULL UNIQUE,
+  inputIds TEXT NOT NULL CHECK(json_valid(inputIds) AND json_type(inputIds) = 'array'),
+  route TEXT NOT NULL CHECK(json_valid(route)), reportedModel TEXT,
+  status TEXT NOT NULL CHECK(status IN
+    ('pending','streaming','completed','failed','incomplete','interrupted','cancelled')),
+  failure TEXT, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+  FOREIGN KEY (conversationId, promptId) REFERENCES messages(conversationId, id),
+  FOREIGN KEY (conversationId, answerId) REFERENCES messages(conversationId, id)
+) STRICT;
+CREATE UNIQUE INDEX one_open ON attempts(conversationId) WHERE status IN ('pending','streaming');
+
+CREATE TRIGGER valid_parent BEFORE INSERT ON messages WHEN NEW.parentId IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'Invalid parent') WHERE NOT EXISTS (
+    SELECT 1 FROM messages WHERE id = NEW.parentId AND conversationId = NEW.conversationId
+      AND ordinal < NEW.ordinal AND role != NEW.role AND status = 'completed'
+  );
+END;
+CREATE TRIGGER immutable_identity BEFORE UPDATE OF id, conversationId, parentId, role, ordinal, createdAt
+ON messages BEGIN SELECT RAISE(ABORT, 'Immutable message'); END;
+CREATE TRIGGER active_answer BEFORE UPDATE ON messages
+WHEN OLD.status NOT IN ('pending','streaming') OR OLD.role != 'assistant'
+  OR substr(NEW.text, 1, length(OLD.text)) != OLD.text
+  OR NOT EXISTS (SELECT 1 FROM attempts WHERE answerId = OLD.id AND status = NEW.status)
+BEGIN SELECT RAISE(ABORT, 'Frozen message'); END;
+CREATE TRIGGER valid_attempt BEFORE INSERT ON attempts
+WHEN NEW.status != 'pending' OR NOT EXISTS (
+  SELECT 1 FROM messages WHERE id = NEW.answerId AND role = 'assistant'
+    AND parentId = NEW.promptId AND status = 'pending'
+) OR json_extract(NEW.inputIds, '$[#-1]') IS NOT NEW.promptId
+BEGIN SELECT RAISE(ABORT, 'Invalid attempt'); END;
+CREATE TRIGGER frozen_attempt BEFORE UPDATE OF attemptId, operationId, requestHash,
+  conversationId, promptId, answerId, inputIds, route, createdAt ON attempts
+BEGIN SELECT RAISE(ABORT, 'Immutable attempt'); END;
+CREATE TRIGGER valid_transition BEFORE UPDATE ON attempts
+WHEN OLD.status NOT IN ('pending','streaming') OR NEW.status = 'pending'
+BEGIN SELECT RAISE(ABORT, 'Closed attempt'); END;
+`
+
+// Called in the same exclusive startup transaction as crash recovery.
+export function migrate(db: DatabaseSync) {
+  const version = db.prepare('PRAGMA user_version').get()!.user_version
+  check(version === 0 || version === 1, 'storage')
+  if (version === 0) {
+    db.exec(schema)
+    db.prepare('INSERT INTO profiles VALUES (?,?,?,?,?,?,?,NULL,0)').run(
+      LOCAL.id, LOCAL.label, LOCAL.provider, LOCAL.destination, LOCAL.authorization, LOCAL.usage, LOCAL.account
+    )
+    db.exec('PRAGMA user_version = 1')
+  }
+}

@@ -1,0 +1,26 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import type { Bridge, Change, Method, Requests } from '../core/contracts'
+
+function operation<K extends Method>(method: K) {
+  return (input: Requests[K]['input']) => ipcRenderer.invoke('chatvas:' + method, input)
+}
+
+const bridge: Bridge = {
+  list: operation('list'),
+  create: operation('create'),
+  open: operation('open'),
+  select: operation('select'),
+  saveView: operation('saveView'),
+  profiles: operation('profiles'),
+  models: operation('models'),
+  preview: operation('preview'),
+  start: operation('start'),
+  cancel: operation('cancel'),
+  recover: operation('recover'),
+  subscribe(listener) {
+    const receive = (_event: IpcRendererEvent, data: Change) => listener(data)
+    ipcRenderer.on('chatvas:change', receive)
+    return () => { ipcRenderer.off('chatvas:change', receive) }
+  }
+}
+contextBridge.exposeInMainWorld('chatvas', bridge)

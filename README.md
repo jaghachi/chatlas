@@ -1,155 +1,108 @@
-# Chat Nodes Canvas
+# Chatvas
 
-> Infinite canvas for AI chatbot conversation branching
+Chatvas is an open-source desktop workspace for branching conversations with **local Ollama models**. A single transcript follows the selected path through a tree of saved messages. Choose a different reply, try a second model or revise a question without overwriting earlier branches.
 
-<p align="center">
-  <a href="https://www.producthunt.com/products/chatvas?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-chatvas" target="_blank" rel="noopener noreferrer"><img alt="Chatvas - An infinite canvas for ChatGPT branches  | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1077449&amp;theme=light&amp;t=1770972278819"></a>
-</p>
+![The Chatvas workspace with saved conversations, the composer and the conversation tree](docs/images/phase-1a-workspace.png)
 
-<p align="center">
-  <video src="https://github.com/Kaleab-Ayenew/demo_vids/raw/main/chatvas_4x.mp4" width="800" controls autoplay muted loop playsinline style="max-width: 100%; border-radius: 12px;"></video>
-</p>
-<p align="center"><sub><a href="https://github.com/Kaleab-Ayenew/demo_vids/blob/main/chatvas_4x.mp4">Watch full video on GitHub</a></sub></p>
+This checkout implements **Phase 1A** for Ubuntu and Windows x64. It retains the existing **Chat Nodes Canvas** installer name and application ID. It needs no cloud account, API key or separate hub. See the [verification report](docs/phase-1a-verification.md) for tested platforms, commands and limitations.
 
-<p align="center">
-  <img src="docs/images/hero-screenshot.png" alt="Chat Nodes Canvas" width="800" />
-</p>
+## Get started
 
-**Chat Nodes Canvas** is a free, open-source desktop app that lets you branch, explore, and visualize your ChatGPT conversations on an infinite canvas. When ChatGPT opens a new chat branch, it automatically appears as a connected node — so you can see your entire thought process at a glance.
+1. Install [Ollama](https://ollama.com/download) and start it on this computer. Chatvas uses `http://127.0.0.1:11434`. The tested server version is **0.40.24**.
+2. If necessary, install a local text model in Ollama before disconnecting from the internet. For example, run `ollama pull qwen2.5:0.5b` once. Check the installed tags with `ollama list`. Chatvas never downloads models.
+3. Open the app, or [run it from source](#run-from-source). Check **Local · Ollama** and select a model. Use **Refresh models** after installing or removing one.
+4. Type a question. **Preview context** shows the ordered messages, model, destination, estimated input and reply allowance. **Send** starts a streamed reply. Press Enter to send or Shift+Enter for a new line.
 
-## Features
+If Ollama is stopped, you can still browse conversations and edit drafts. Start the service and select **Reconnect**. If a model disappears, choose an installed model explicitly. The app refuses cloud aliases, models without verified text and context support, and models with built-in example conversations. It requires Ollama's explicit `:local` source selector. An older installation that rejects this selector may need an update.
 
-- **Infinite Canvas** — Pan, zoom, and navigate freely. No boundaries.
-- **Auto Branching** — ChatGPT's "branch in new chat" creates a new node automatically, connected to its parent.
-- **Real ChatGPT Inside** — Each node embeds a full ChatGPT session with your own account.
-- **Visual Connections** — Animated edges show relationships between parent and branched conversations.
-- **5 Themes** — Midnight, Nord, Rosé Pine, Solarized Dark, and Light.
-- **Cross Platform** — Runs natively on Windows, macOS, and Linux.
+## Work with branches
 
-## Download
+| Action | Result |
+| --- | --- |
+| **New conversation** or Ctrl+N | Opens a blank workspace. The first question becomes a root card. |
+| Select a card | Shows its path in the transcript. Focus a card and press Enter or Space to select it with the keyboard. |
+| **Answer again** or **Regenerate** | Adds a second answer to the same question. Change the model first to compare models. |
+| **Continue here** | Starts a follow-up from a completed reply, keeping its existing children. |
+| **Edit and send** | Creates a sibling question and a new reply. **Cancel edit** discards that edit. |
+| **Stop** and **Retry** | Preserves the partial reply and starts a fresh answer from the original question. |
+| **Retry save** | Tries to save the existing result again after a storage failure. No additional inference occurs. |
 
-| Platform | Format | Link |
-|----------|--------|------|
-| Windows  | `.exe` installer | [Latest Release](https://github.com/kaleab-ayenew/chatvas/releases/latest) |
-| macOS    | `.dmg` (Intel + Apple Silicon) | [Latest Release](https://github.com/kaleab-ayenew/chatvas/releases/latest) |
-| Linux    | `.AppImage` / `.deb` | [Latest Release](https://github.com/kaleab-ayenew/chatvas/releases/latest) |
+Use the tree controls to collapse branches, locate the selection, fit or zoom. Drag the background to pan and cards to reposition them. These changes affect the view only. You can hide either side pane. The sidebar includes title search and five themes.
 
-Or visit the [Releases page](https://github.com/kaleab-ayenew/chatvas/releases) for all versions.
+Each conversation can have one active reply. You can inspect another branch, switch conversations or change the next model while it streams. Unsent drafts stay attached to their original conversation and target during the session. Closing the app discards unsent drafts.
 
-## Development
+## Verify offline operation
 
-### Prerequisites
+Ollama has its own cloud controls. Chatvas leaves those settings alone. For a reproducible offline check, first install a model and make sure only one Ollama server owns the loopback port. If a desktop app or service already runs Ollama, stop that instance before starting a separate one. Use a terminal with access to the directory holding your installed models.
 
-- [Node.js](https://nodejs.org/) 20+
-- npm
+On Ubuntu, run
 
-### Setup
+```sh
+OLLAMA_NO_CLOUD=1 OLLAMA_HOST=127.0.0.1:11434 ollama serve
+```
 
-```bash
-# Clone the repo
-git clone https://github.com/kaleab-ayenew/chatvas.git
-cd chat-nodes-canvas
+In a Windows PowerShell session, run
 
-# Install dependencies
-npm install
+```powershell
+$env:OLLAMA_NO_CLOUD = '1'
+$env:OLLAMA_HOST = '127.0.0.1:11434'
+ollama serve
+```
 
-# Start in development mode
+Look for `Ollama cloud disabled: true` in the server output. Disconnect external networking while keeping loopback available. Refresh models, send a question, generate a second answer and select the first one. Reopen Chatvas and preview a follow-up. Only the selected path and the new draft should appear. Send it to verify that inference works offline.
+
+## Data and privacy
+
+- The archive is **plaintext SQLite** at `chatvas.sqlite` under [Electron's per-user data directory](https://www.electronjs.org/docs/latest/api/app#appgetpathname). Treat it and the adjacent `-wal` and `-shm` files as sensitive. Close the app before copying a backup. Use OS storage protection if you need encryption at rest.
+- Selection, message order, attempts, historical models and canvas preferences survive restart. A forced shutdown can lose the newest uncheckpointed text. On restart the app marks abandoned replies **Interrupted**. It never resends an uncertain request. Resolve **Retry save** before closing to keep an unsaved result.
+- The local partition stores appearance and model preferences. The app leaves legacy webview session data untouched. It does not import website conversations or use browser sign-in.
+- The renderer uses bundled assets, blocks remote loads and treats Markdown as untrusted. Links and images are inert. The desktop app has no analytics sender. Only the main process talks to Ollama.
+
+## Run from source
+
+Use [Node.js 24](https://nodejs.org/) with npm and a desktop session. Run these commands from the repository root.
+
+```sh
+npm ci
 npm run dev
 ```
 
-### Build
+For a production build and an unpacked application in `release/`, run `npm run pack:dir`. For installers, use the command for your target OS. These commands build locally with publishing disabled.
 
-```bash
-# Build for production
+```sh
+npm run dist:linux -- --publish never
+npm run dist:win -- --publish never
+```
+
+On Linux, run as a regular user with Chromium sandbox support. The AppImage also requires a working AppImage runtime or extraction. The Debian package provides the `chat-nodes-canvas` command.
+
+## Tests
+
+```sh
+npm test
 npm run build
-
-# Package for your platform
-npm run dist
-
-# Package for a specific platform
-npm run dist:win
-npm run dist:mac
-npm run dist:linux
+npm run test:desktop
+npm run test:performance
 ```
 
-## Tech Stack
+- `npm test` runs deterministic TypeScript tests with temporary databases. `npm run build` runs strict type checking before bundling.
+- The two graphical suites run real Electron windows in temporary profiles. They require **port 11434 to be free** for a loopback fixture. Run them separately from the real Ollama check. They do not stop an existing service. On a headless Linux test host use `xvfb-run -a -s "-screen 0 1920x1200x24 -nolisten tcp" npm run test:desktop` and the same prefix for the other desktop suites.
+- Set `CHATVAS_EXE` to the full path of an unpacked or installed executable to exercise the package. Leave it unset to use the production bundle in `out/` with the development Electron binary.
+- For live testing, start a real offline Ollama server as above. `CHATVAS_TEST_MODEL` must name an installed chat model. Optionally set `CHATVAS_TEST_SECOND_MODEL` to exercise model switching after restart. All test conversations use temporary data.
 
-- [Electron](https://www.electronjs.org/) — Desktop app framework
-- [React](https://react.dev/) — UI library
-- [React Flow](https://reactflow.dev/) — Node-based canvas
-- [electron-vite](https://electron-vite.org/) — Build tool
-- [electron-builder](https://www.electron.build/) — Packaging & distribution
-
-## How It Works
-
-1. The app creates a main Electron window with a React + React Flow canvas.
-2. Each node contains a `<webview>` tag pointing to `chatgpt.com`.
-3. When a webview tries to open a new window (e.g., "Branch in new chat"), the app intercepts it and creates a new node on the canvas instead, connected to the source node with an animated edge.
-4. Webview-to-node mapping is maintained so branches always connect to the correct parent.
-
-## Analytics Setup (App + Website)
-
-Chatvas includes built-in analytics event tracking using PostHog's capture API.
-
-### 1) App analytics (Electron renderer)
-
-Create a `.env` file in the project root:
-
-```bash
-VITE_POSTHOG_KEY=phc_your_project_key
-VITE_POSTHOG_HOST=https://us.i.posthog.com
+```sh
+export CHATVAS_EXE=/usr/bin/chat-nodes-canvas
+export CHATVAS_TEST_MODEL=qwen2.5:0.5b
+export CHATVAS_TEST_SECOND_MODEL=qwen3:0.6b
+npm run test:ollama
 ```
 
-Tracked app events include:
+On Windows use PowerShell environment variables such as `$env:CHATVAS_TEST_MODEL = 'qwen2.5:0.5b'`. Set `$env:CHATVAS_EXE` to the installed `Chat Nodes Canvas.exe` path.
 
-- `app_opened`
-- `node_created`
-- `branch_requested`
-- `branch_created`
-- `node_closed`
-- `theme_changed`
-- `webview_navigated`
+## Architecture
 
-### 2) Website analytics (`docs/index.html`)
-
-In `docs/index.html`, set:
-
-```html
-<script>
-  window.CHATVAS_ANALYTICS = {
-    posthogKey: 'phc_your_project_key',
-    posthogHost: 'https://us.i.posthog.com'
-  };
-</script>
-```
-
-Tracked website events include:
-
-- `website_page_view`
-- `website_download_clicked` (with `platform`)
-- `website_outbound_click`
-
-### 3) Download counts
-
-Use GitHub release asset download counts as your source of truth for installer downloads:
-
-- [Latest release downloads](https://github.com/kaleab-ayenew/chatvas/releases/latest)
-- [All releases](https://github.com/kaleab-ayenew/chatvas/releases)
-
-## Creating a Release
-
-Releases are automated via GitHub Actions. To create a new release:
-
-```bash
-# Tag the version
-git tag v1.0.0
-
-# Push the tag
-git push origin v1.0.0
-```
-
-This triggers the CI pipeline which builds for Windows, macOS, and Linux, then creates a GitHub Release with all the artifacts.
+Electron main hosts a TypeScript conversation engine, a transactional repository using the bundled `node:sqlite` binding and a streaming Ollama adapter. A sandboxed preload exposes validated operations and scoped updates. The React renderer derives the selected transcript and measured React Flow / Dagre layout from stored records. The [verification report](docs/phase-1a-verification.md) describes schema version 1, context budgeting, transport safeguards and extension points.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Ollama and model weights are obtained separately under their own licenses.

@@ -1,0 +1,281 @@
+import { randomUUID } from 'node:crypto'
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { setTimeout as wait } from 'node:timers/promises'
+import { DatabaseSync } from 'node:sqlite'
+import { Connections, type Provider, type StreamEvent } from '../src/core/connections'
+import { isOpen, type Change, type Input, type Route, type TurnRequest } from '../src/core/contracts'
+import { Fault } from '../src/core/errors'
+import { Turns } from '../src/core/turns'
+import { request, route, temporary } from './helpers'
+
+const text = (value: string): StreamEvent => ({ kind: 'text', text: value })
+const complete: StreamEvent = { kind: 'end', status: 'completed', reportedModel: 'actually-used' }
+
+function fixture(t: TestContext) {
+  const temp = temporary(t)
+  const changes: Change[] = []
+  const calls: { route: Route; input: readonly Input[]; signal: AbortSignal }[] = []
+  const plans: (() => AsyncIterable<StreamEvent>)[] = []
+  const provider: Provider = {
+    async models() { return [route.model] },
+    async inspect() { return { context: route.context, reserve: route.reserve, overhead: 0, digest: route.digest } },
+    stream(route, input, signal) {
+      calls.push({ route, input, signal })
+      return plans.shift()!()
+    }
+  }
+  const connections = new Connections(temp.store, provider)
+  const turns = new Turns(temp.store, connections, e => changes.push(e))
+  t.after(() => turns.shutdown())
+  async function prepare(r: TurnRequest) {
+    return { ...r, stamp: (await turns.preview(r)).stamp, operationId: randomUUID() }
+  }
+  function events(...items: StreamEvent[]) {
+    plans.push(async function* () { yield* items })
+  }
+  function pause(first = 'before') {
+    const gate = Promise.withResolvers<void>()
+    plans.push(async function* () {
+      yield text(first)
+      await gate.promise
+      yield text('late')
+      yield complete
+    })
+    return () => gate.resolve()
+  }
+  return { ...temp, changes, calls, plans, events, pause, provider, connections, turns, prepare }
+}
+
+async function eventually(fn: () => boolean) {
+  const before = performance.now()
+  while (!fn()) {
+    assert.ok(performance.now() - before < 2500, 'timed out waiting for lifecycle event')
+    await wait(5)
+  }
+}
+
+test('entire branching fixture: preview = stored path = provider input, with unique sibling markers', async t => {
+  const { id, store, calls, turns, events, changes, filename } = fixture(t)
+  const ids: Record<string, string> = {}
+  const content: Record<string, string> = {}
+  // Windows requires every handle to close before the temporary archive is removed.
+  using db = new DatabaseSync(filename)
+  async function step(label: string, target: string | null, prompt: string, answer: string,
+                      action: TurnRequest['action'], expected: string[]) {
+    db.prepare('UPDATE profiles SET label=?').run(label)
+    content[answer] = randomUUID()
+    content[prompt] ??= randomUUID()
+    const req = request(id, target && ids[target]!, action === 'answer' ? '' : content[prompt]!, action)
+    req.model = label + '-simulated'
+    const preview = await turns.preview(req)
+    const before = calls.length
+    const operationId = randomUUID()
+    events(text(content[answer]!), complete)
+    const ref = await turns.start({ ...req, operationId, stamp: preview.stamp })
+    await eventually(() => !store.hasOpen(id))
+    const attempt = store.byOperation(operationId)!
+    ids[prompt] = attempt.promptId
+    ids[answer] = ref.answerId
+    assert.equal(calls.length, before + 1)
+    const { input } = calls.at(-1)!
+    assert.deepEqual(input, preview.messages.map(({ role, content }) => ({ role, content })))
+    assert.deepEqual(input.map(i => i.content), expected.map(key => content[key]))
+    assert.deepEqual(attempt.inputIds, expected.map(key => ids[key]))
+    assert.deepEqual(attempt.inputIds, preview.messages.map(m => m.id ?? attempt.promptId))
+    assert.equal(attempt.status, 'completed')
+    assert.equal(attempt.reportedModel, 'actually-used')
+    assert.equal(attempt.route.profile.label, label)
+    assert.ok(!JSON.stringify(input).includes(id))
+    return ref
+  }
+  await step('Local', null, 'U1', 'A1', 'continue', ['U1'])
+  await step('Simulated API', 'U1', 'U1', 'A2', 'answer', ['U1'])
+  await step('Simulated plan', 'A1', 'U2', 'A3', 'continue', ['U1','A1','U2'])
+  await step('Simulated API', 'U2', 'U2', 'A4', 'answer', ['U1','A1','U2'])
+  await step('Local', 'A2', 'U3', 'A5', 'continue', ['U1','A2','U3'])
+  await step('Local', 'U2', 'U2prime', 'A6', 'edit', ['U1','A1','U2prime'])
+  await step('Local', 'U1', 'U1prime', 'A7', 'edit', ['U1prime'])
+  store.select(id, ids.A3!)
+  store.saveView(id, { positions: { [ids.U1!]: { x: 1, y: 2 } }, collapsed: [ids.A2!], viewport: { x: 1, y: 1, zoom: 2 } })
+  const { messages, conversation } = turns.open(id)
+  assert.equal(calls.length, 7)
+  assert.equal(conversation.selectedId, ids.A3)
+  assert.equal(messages.filter(m => m.id === ids.U1).length, 1)
+  assert.equal(messages.length, 12)
+  assert.deepEqual(messages.filter(m => m.parentId === ids.U2).map(m => m.id), [ids.A3, ids.A4])
+  assert.equal(messages.find(m => m.id === ids.A3)!.generation?.label, 'Simulated plan')
+  assert.equal(messages.find(m => m.id === ids.U2prime)!.parentId, ids.A1)
+  assert.equal(messages.find(m => m.id === ids.U1prime)!.parentId, null)
+  assert.deepEqual(changes.map(c => c.sequence), changes.map((_,i) => i + 1))
+})
+
+test('double click, operation replay and conflict, isolation across conversations and delayed events', async t => {
+  const { id, store, calls, turns, prepare, pause, events, changes } = fixture(t)
+  const req = await prepare(request(id))
+  const release = pause()
+  const [first, second] = await Promise.all([turns.start(req), turns.start(req)])
+  assert.deepEqual(second, first)
+  assert.equal(calls.length, 1)
+  await eventually(() => changes.at(-1)?.status === 'streaming')
+  const prompt = store.byOperation(req.operationId)!.promptId
+  store.select(id, prompt)
+  const retry = await prepare(request(id, prompt, '', 'answer'))
+  await assert.rejects(turns.start(retry), { issue: 'busy' })
+  await assert.rejects(turns.start({ ...req, text: 'different' }), { issue: 'conflict' })
+  const other = store.create()
+  events(text('other conversation'), complete)
+  await turns.start(await prepare(request(other)))
+  await eventually(() => !store.hasOpen(other))
+  assert.throws(() => turns.cancel({ ...first, conversationId: other }), Fault)
+  assert.throws(() => turns.cancel({ ...first, answerId: prompt }), Fault)
+  turns.cancel(first)
+  assert.ok(calls[0]!.signal.aborted)
+  assert.equal(store.read(id).conversation.selectedId, prompt)
+  events(text('retry'), complete)
+  const next = await turns.start(retry)
+  release()
+  await eventually(() => !store.hasOpen(id))
+  await wait(20)
+  assert.deepEqual(await turns.start(req), first)
+  assert.throws(() => turns.cancel(first), Fault)
+  assert.notEqual(first.attemptId, next.attemptId)
+  assert.equal(calls.length, 3)
+  assert.deepEqual(store.read(id).messages.map(m => [m.text, m.status]),
+    [['First','completed'], ['before','cancelled'], ['retry','completed']])
+  assert.equal(store.read(other).messages[1]!.text, 'other conversation')
+  assert.equal(store.list().currentId, other)
+  assert.ok(!changes.some(e => e.text.includes('late')))
+})
+
+test('a competing operation cannot take a claimed slot, browsing during metadata or a stream is preserved', async t => {
+  const { id, store, turns, prepare, pause, provider, events, calls } = fixture(t)
+  events(text('A1'), complete)
+  const a = await turns.start(await prepare(request(id)))
+  await eventually(() => !store.hasOpen(id))
+  const first = await prepare(request(id, a.answerId, 'U2'))
+  const second = await prepare(request(id, a.answerId, 'U2 too'))
+  const gate = Promise.withResolvers<void>()
+  const inspect = provider.inspect.bind(provider)
+  provider.inspect = async model => { await gate.promise; return inspect(model) }
+  const release = pause()
+  const pending = [turns.start(first), turns.start(second)]
+  const root = store.read(id).messages[0]!.id
+  store.select(id, root)
+  gate.resolve()
+  const result = await Promise.allSettled(pending)
+  assert.equal(result.filter(r => r.status === 'fulfilled').length, 1)
+  assert.equal(result.filter(r => r.status === 'rejected' && r.reason.issue === 'busy').length, 1)
+  assert.equal(store.read(id).conversation.selectedId, root)
+  store.select(id, a.answerId)
+  release()
+  await eventually(() => !store.hasOpen(id))
+  assert.equal(store.read(id).conversation.selectedId, a.answerId)
+  assert.equal(calls.length, 2)
+})
+
+test('changed draft, route, digest, context and profile invalidate consent. No dispatch or new message', async t => {
+  const { id, calls, turns, provider, store, prepare, filename } = fixture(t)
+  const req = await prepare(request(id))
+  for (const patch of [{ text: 'new' }, { model: 'other' }, { stamp: 'bad' }]) {
+    await assert.rejects(turns.start({ ...req, ...patch }), { issue: 'changed' })
+  }
+  const info = await provider.inspect(req.model)
+  provider.inspect = async () => ({ ...info, digest: 'changed' })
+  await assert.rejects(turns.start(req), { issue: 'changed' })
+  provider.inspect = async () => ({ ...info, context: 2048 })
+  await assert.rejects(turns.start(req), { issue: 'changed' })
+  provider.inspect = async () => info
+  const db = new DatabaseSync(filename)
+  db.exec("UPDATE profiles SET label='different'")
+  await assert.rejects(turns.start(req), { issue: 'changed' })
+  let lookups = 0
+  provider.inspect = async () => { lookups++; return info }
+  db.exec("UPDATE profiles SET destination='https://invalid.example'")
+  db.close()
+  await assert.rejects(turns.start(req), { issue: 'profile' })
+  await assert.rejects(turns.start({ ...req, profileId: 'unknown' }), { issue: 'profile' })
+  assert.equal(lookups, 0)
+  assert.equal(store.read(id).messages.length, 0)
+  assert.equal(calls.length, 0)
+})
+
+test('failed initial transaction rolls back prompt and answer before any dispatch', async t => {
+  const { id, store, prepare, turns, calls, filename } = fixture(t)
+  const db = new DatabaseSync(filename)
+  db.exec("CREATE TRIGGER broken BEFORE INSERT ON attempts BEGIN SELECT RAISE(ABORT, 'storage error'); END")
+  const req = await prepare(request(id))
+  await assert.rejects(turns.start(req), { issue: 'storage' })
+  db.close()
+  assert.equal(calls.length, 0)
+  assert.deepEqual(store.read(id).messages, [])
+  assert.equal(store.byOperation(req.operationId), null)
+})
+
+test('failed final save blocks new attempts until explicit save recovery, never re-dispatches', async t => {
+  const { id, store, turns, prepare, events, calls, changes, filename } = fixture(t)
+  const db = new DatabaseSync(filename)
+  db.exec("CREATE TRIGGER broken BEFORE UPDATE ON messages BEGIN SELECT RAISE(ABORT, 'storage error'); END")
+  events(text('precious'), complete)
+  const req = await prepare(request(id))
+  const ref = await turns.start(req)
+  await eventually(() => Boolean(changes.at(-1)?.saveFailed))
+  assert.equal(turns.open(id).live!.text, 'precious')
+  assert.equal(store.byOperation(req.operationId)?.status, 'pending')
+  assert.throws(() => turns.recover(ref), { issue: 'storage' })
+  await assert.rejects(turns.start({ ...req, operationId: randomUUID() }), { issue: 'recovery' })
+  db.exec('DROP TRIGGER broken')
+  db.close()
+  turns.recover(ref)
+  assert.equal(turns.open(id).live, null)
+  assert.equal(store.read(id).messages[1]!.text, 'precious')
+  assert.equal(store.byOperation(req.operationId)?.status, 'completed')
+  assert.equal(calls.length, 1)
+})
+
+test('stream checkpoints are batched and shutdown preserves partial output without automatic retry', async t => {
+  const { id, store, turns, prepare, plans, calls, changes } = fixture(t)
+  const gate = Promise.withResolvers<void>()
+  plans.push(async function* () {
+    for (let i = 0; i < 500; i++) yield text('x')
+    await gate.promise
+    yield complete
+  })
+  const req = await prepare(request(id))
+  await turns.start(req)
+  await eventually(() => store.read(id).messages[1]?.text.length === 500)
+  assert.ok(changes.length < 10)
+  assert.equal(store.byOperation(req.operationId)?.status, 'streaming')
+  turns.shutdown()
+  gate.resolve()
+  await wait(10)
+  assert.equal(store.read(id).messages[1]!.status, 'interrupted')
+  assert.equal(store.read(id).messages[1]!.text.length, 500)
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0]!.signal.aborted)
+})
+
+test('provider terminal, EOF, failure, refusal, empty output and late duplicate terminal cases', async t => {
+  const { id, store, turns, prepare, plans, changes } = fixture(t)
+  const cases: [StreamEvent[], string, string | null][] = [
+    [[text('fragment')], 'interrupted', 'disconnected'],
+    [[complete], 'incomplete', 'empty'],
+    [[text('  '), complete], 'incomplete', 'empty'],
+    [[text('visible'), complete, text('must not append'), complete], 'completed', null],
+    [[text('partial'), { kind: 'end', status: 'incomplete', failure: 'length' }], 'incomplete', 'length'],
+    [[{ kind: 'end', status: 'failed', failure: 'refused' }], 'failed', 'refused'],
+    [[text('start'), { kind: 'end', status: 'failed', failure: 'provider' }], 'failed', 'provider']
+  ]
+  for (const [items, status, failure] of cases) {
+    const req = await prepare(request(id, null, randomUUID()))
+    plans.push(async function* () { yield* items })
+    const ref = await turns.start(req)
+    await eventually(() => !store.hasOpen(id))
+    const message = store.read(id).messages.at(-1)!
+    assert.equal(message.status, status)
+    assert.equal(message.generation?.failure, failure)
+    assert.ok(!message.text.includes('must not append'))
+    assert.equal(changes.filter(e => e.attemptId === ref.attemptId && !isOpen(e.status)).length, 1)
+    if (status !== 'completed') await assert.rejects(turns.preview(request(id, ref.answerId)), { issue: 'unfinished' })
+  }
+})

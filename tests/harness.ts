@@ -1,0 +1,70 @@
+import { _electron, type Page } from 'playwright-core'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { resolve, join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
+import assert from 'node:assert/strict'
+import type { TestContext } from 'node:test'
+
+export function temporaryProfile(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'chatvas-desktop-'))
+  t.after(() => rmSync(dir, { force: true, recursive: true, maxRetries: 5, retryDelay: 200 }))
+  return dir
+}
+
+export async function desktop(dir: string, options: { startupNetLog?: string } = {}) {
+  const exe = process.env.CHATVAS_EXE
+  const args = exe ? [] : [resolve('.')]
+  if (options.startupNetLog) args.push('--log-net-log=' + options.startupNetLog)
+  const errors: string[] = []
+  const external: string[] = []
+  const app = await _electron.launch({
+    executablePath: exe || undefined,
+    args: [...args, '--user-data-dir=' + dir, '--disable-gpu'],
+    chromiumSandbox: true,
+    timeout: 20000
+  })
+  try {
+    const page = await app.firstWindow()
+    page.setDefaultTimeout(9000)
+    page.on('pageerror', e => errors.push(e.name))
+    page.on('request', r => {
+      const url = new URL(r.url())
+      if (!['file:', 'data:'].includes(url.protocol) && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+        external.push(url.protocol)
+      }
+    })
+    await page.locator('main').waitFor()
+    const protections = await app.evaluate(({ app }) => [app.commandLine.hasSwitch('no-sandbox'), app.isPackaged])
+    assert.deepEqual(protections, [false, Boolean(exe)])
+    assert.ok(await page.evaluate(() => typeof window.chatvas === 'object'
+      && !['require','process','ipcRenderer'].some(key => key in window)
+      && !customElements.get('webview') && Object.isFrozen(window.chatvas)))
+    const db = new DatabaseSync(join(dir, 'chatvas.sqlite'), { readOnly: true })
+    const counts = () => Number(db.prepare('SELECT count(*) AS n FROM attempts').get()!.n)
+    const rows = () => db.prepare('SELECT * FROM messages ORDER BY rowid').all()
+    const close = async () => {
+      db.close()
+      await app.close()
+      assert.deepEqual(errors, [])
+      assert.deepEqual(external, [])
+    }
+    return { app, page, db, counts, rows, close }
+  } catch (error) {
+    await app.close()
+    throw error
+  }
+}
+
+export const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+export const card = (page: Page, index: number) => page.locator('.card-target').nth(index)
+export async function settled(page: Page, total: number, status = 'completed', timeout = 15000) {
+  await page.waitForFunction(({ total, status }) => {
+    const cards = document.querySelectorAll('.tree-card')
+    return cards.length === total && cards[total - 1]?.getAttribute('data-status') === status
+  }, { total, status }, { timeout })
+}
+export async function send(page: Page, text: string) {
+  await page.locator('textarea').fill(text)
+  await button(page, 'Send').click()
+}
