@@ -94,7 +94,7 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.025em; }
 .sidebar nav { flex: 1; min-height: 0; overflow-y: auto; padding: 3px; margin: 0 -3px; }
 .sidebar nav button { width: 100%; gap: 10px; padding: 10px; margin-bottom: 3px; justify-content: flex-start; font-weight: 450; }
 .sidebar nav button[aria-current] { background: var(--tint); color: var(--accent); font-weight: 580; }
-.sidebar nav span, .chat-header h2, .picker span, .message-model {
+.sidebar nav span, .chat-header h2, .picker span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -135,7 +135,7 @@ main { flex: 1; container-type: inline-size; }
 .avatar { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 9px; flex: none; }
 .user .avatar, .user-icon { background: var(--userTint); color: var(--user); }
 .assistant .avatar, .assistant-icon { background: var(--tint); color: var(--accent); }
-.message-model { font-size: 12px; color: var(--muted); }
+.message-model { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; user-select: text; }
 .status { font-size: 11.5px; margin-left: auto; border-radius: 5px; padding: 2px 7px; background: var(--faint); color: var(--secondary); }
 .writing { color: var(--accent); background: var(--tint); }
 .message-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 11px; margin-left: -6px; }
@@ -184,7 +184,7 @@ main { flex: 1; container-type: inline-size; }
 .picker { cursor: pointer; border: var(--line); }
 .picker > svg, button.context > svg, button.refresh > svg { width: 15px; height: 15px; }
 .picker > svg:last-of-type { width: 12px; height: 12px; }
-.picker.connection { color: var(--accent); background: var(--tint); border-color: transparent; }
+.picker.connection { color: var(--accent); background: var(--tint); border-color: transparent; flex: 0 1 auto; max-width: 40%; }
 .picker.model { flex: 0 1 auto; max-width: 37%; }
 .picker select { opacity: 0; position: absolute; inset: 0; width: 100%; }
 .picker option { color: var(--text); background: var(--raised); }
@@ -244,10 +244,12 @@ dialog footer span { margin-right: auto; font-size: 12px; color: var(--muted); }
   .welcome { padding: 12px 18px; }
   .destination { padding-bottom: 12px; }
 }
-@container (width < 365px) {
+@container (width < 395px) {
   .composer-tools { flex-wrap: wrap; }
-  .picker.connection { flex-basis: calc(100% - 4px); }
+  .picker.connection { max-width: none; flex-basis: calc(100% - 34px); }
   .picker.model { max-width: none; flex: 1 1 60px; }
+}
+@container (width < 365px) {
   .history { display: none; }
   .destination { font-size: 10.5px; }
 }
@@ -262,3 +264,38 @@ dialog footer span { margin-right: auto; font-size: 12px; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+.picker svg, .destination .dot { flex: none; }
+.destination { flex-wrap: wrap; row-gap: 3px; }
+.destination strong { font-weight: 570; color: var(--secondary); }
+.profile-row strong { overflow-wrap: anywhere; }
+.connections { width: min(92vw, 540px); max-height: 90vh; }
+.connection-list { padding: 0 22px; overflow: auto; }
+.connections h3, .connections strong { display: flex; gap: 7px; align-items: center; font-weight: 600; }
+.connections h3 { margin-bottom: 14px; font-size: 14px; }
+.connections svg { width: 16px; height: 16px; flex: none; }
+.connections h3 svg, .profile-row strong svg, .connections footer svg { color: var(--accent); }
+.connections p { font-size: 12.5px; line-height: 1.6; color: var(--muted); }
+.connections section { padding: 21px 0; }
+.connections section + section, .connections .profile-row + .profile-row { border-top: var(--line); }
+.connections .notice { margin: 18px 0 0; }
+.connections form, .connections label { display: flex; flex-direction: column; gap: 13px; }
+.connections label { font-size: 13px; font-weight: 540; gap: 6px; }
+.connections input { background: var(--raised); padding: 9px 11px; border: var(--line); border-radius: 8px; font-weight: 400; }
+.connections .actions, .connections .profile-row { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.connections .profile-row { padding: 12px 0; gap: 5px; font-size: 13px; }
+.connections .profile-row > div { margin-right: auto; }
+.connections .profile-row + button { margin-top: 8px; }
+.connections .profile-row button { font-size: 12px; padding: 4px 9px; }
+.connections footer { font-size: 12.5px; justify-content: start; align-items: flex-start; background: var(--sidebar); }
+.connections footer svg { margin-top: 2px; }
+.connections footer p { margin-top: 3px; font-size: 12px; }
+.connections .plan-settings { display: flex; flex-direction: column; gap: 12px; }
+.connections .plan-settings h3 { margin-bottom: -6px; }
+.plan-settings select { width: 100%; padding: 8px; border: var(--line); background: var(--raised); border-radius: 8px; font-size: 13px; }
+button.continue-chatgpt { min-height: 44px; border-radius: 99px; font-weight: 550; font-size: 15px; gap: 10px; background: black; color: white; }
+button.continue-chatgpt:hover:not(:disabled) { background: #272727; color: white; }
+button.usage-link { font-size: inherit; font-weight: 550; min-height: 0; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.plan-welcome { padding: 22px; line-height: 1.65; }
+.plan-welcome + footer { justify-content: space-between; }
+.notice .primary { padding: 5px 9px; color: var(--onAccent); }

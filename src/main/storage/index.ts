@@ -2,16 +2,24 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, openSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { indexMessages } from '../../core/conversations'
-import type { Archive, Conversation, Message, Profile, View } from '../../core/contracts'
+import type { Archive, Conversation, Message, PlanState, Profile, View } from '../../core/contracts'
 import { check, Fault } from '../../core/errors'
 import type { Attempt, Prepared, Progress, Repository } from '../../core/repository'
 import { migrate } from './schema'
 
 const summary = 'id, title, selectedId, createdAt, updatedAt'
+export interface Registration {
+  profileId: string
+  clientId: string
+  subjectHash: string
+  state: PlanState
+  welcomed: number
+}
 const messagesQuery = `
   SELECT m.*, a.attemptId, a.reportedModel, a.failure, a.status AS attemptStatus,
     json_extract(a.route, '$.profile.provider') AS provider,
     json_extract(a.route, '$.profile.label') AS label,
+    json_extract(a.route, '$.profile.account') AS account,
     json_extract(a.route, '$.profile.usage') AS usage,
     json_extract(a.route, '$.model') AS model
   FROM messages m LEFT JOIN attempts a ON m.id = a.answerId
@@ -19,9 +27,9 @@ const messagesQuery = `
 
 type Row = Omit<Message, 'generation'> & NonNullable<Message['generation']> & { attemptStatus: string }
 function toMessage(row: Row): Message {
-  const { attemptId, reportedModel, failure, provider, label, usage, model, attemptStatus, ...message } = row
+  const { attemptId, reportedModel, failure, provider, label, account, usage, model, attemptStatus, ...message } = row
   check(message.role === 'user' ? !attemptId : attemptId && message.status === attemptStatus, 'history')
-  return { ...message, generation: attemptId ? { attemptId, reportedModel, failure, provider, label, usage, model } : null }
+  return { ...message, generation: attemptId ? { attemptId, reportedModel, failure, provider, label, account, usage, model } : null }
 }
 
 export class SQLiteStore implements Repository {
@@ -111,8 +119,54 @@ export class SQLiteStore implements Repository {
   }
 
   profiles(): Profile[] {
-    const rows = this.db.prepare('SELECT id,label,provider,destination,authorization,usage,account,available FROM profiles').all()
+    const rows = this.db.prepare('SELECT id,label,provider,destination,authorization,usage,account,available FROM profiles ORDER BY rowid').all()
     return rows.map(row => ({ ...row, available: Boolean(row.available) }) as unknown as Profile)
+  }
+
+  credentialRef(id: string) {
+    return this.db.prepare('SELECT credentialRef FROM profiles WHERE id=?').get(id)?.credentialRef as string | null | undefined
+  }
+
+  saveProfile(profile: Profile, ref: string | null) {
+    check(profile.id !== 'ollama', 'profile')
+    this.db.prepare(`INSERT INTO profiles (id,label,provider,destination,authorization,usage,account,credentialRef,available)
+      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label,account=excluded.account,
+      credentialRef=excluded.credentialRef,available=excluded.available`)
+      .run(profile.id, profile.label, profile.provider, profile.destination, profile.authorization, profile.usage,
+        profile.account, ref, +profile.available)
+  }
+
+  removeKey(id: string) {
+    const result = this.db.prepare("DELETE FROM profiles WHERE id=? AND authorization='apiKey'").run(id)
+    check(result.changes, 'profile')
+  }
+
+  hostId() {
+    const row = this.db.prepare('SELECT hostId FROM workspace WHERE singleton=1').get()
+    if (typeof row?.hostId === 'string') {
+      check(/^urn:uuid:[a-f0-9-]{36}$/.test(row.hostId), 'storage')
+      return row.hostId
+    }
+    const hostId = 'urn:uuid:' + randomUUID()
+    this.db.prepare('UPDATE workspace SET hostId=? WHERE singleton=1').run(hostId)
+    return hostId
+  }
+
+  registrations(): Registration[] {
+    return this.db.prepare('SELECT * FROM registrations ORDER BY rowid').all() as unknown as Registration[]
+  }
+
+  saveRegistration(profile: Profile, registration: Registration, ref: string | null) {
+    this.transaction(() => {
+      const { profileId, clientId, subjectHash, state, welcomed } = registration
+      check(profile.id === profileId && profile.authorization === 'oauth', 'profile')
+      this.saveProfile(profile, ref)
+      const result = this.db.prepare(`INSERT INTO registrations VALUES (?,?,?,?,?)
+        ON CONFLICT(profileId) DO UPDATE SET state=excluded.state, welcomed=excluded.welcomed
+        WHERE clientId=excluded.clientId AND subjectHash=excluded.subjectHash`)
+        .run(profileId, clientId, subjectHash, state, welcomed)
+      check(result.changes, 'signInAccount')
+    })
   }
 
   setAvailability(id: string, available: boolean) {

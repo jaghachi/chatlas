@@ -40,8 +40,9 @@ const Entry = memo(function Entry({ message: m, selected, busy, select, edit, an
     <div className="byline">
       <span className="avatar">{user ? <UserRound size={15} /> : <Sparkle size={15} fill="currentColor" />}</span>
       <strong>{user ? 'You' : 'Assistant'}</strong>
-      {g && <span className="message-model" title={g.reportedModel && g.reportedModel !== g.model ? 'Reported model · ' + g.reportedModel : g.label}>
-        {g.usage} · {g.model}
+      {g && <span className="message-model" title={g.reportedModel && g.reportedModel !== g.model ?
+        'Reported model · ' + g.reportedModel : g.label + ' · ' + g.model}>
+        {g.usage} · {g.provider !== 'ollama' && (g.account ?? g.label) + ' · '}{g.model}
       </span>}
       {m.status !== 'completed' && <span className={isOpen(m.status) ? 'status writing' : 'status'}>
         {statusLabels[m.status]}

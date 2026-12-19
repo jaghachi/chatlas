@@ -35,7 +35,12 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
       <p className={isOpen(m.status) ? 'fixed-preview' : ''}>
         {preview || (isOpen(m.status) ? '…' : 'No visible text')}
       </p>
-      {m.generation && <div className="card-model" title={m.generation.model}>{m.generation.usage} · {m.generation.model}</div>}
+      {m.generation && <div className="card-model"
+        title={[m.generation.usage, m.generation.label, m.generation.model].join(' · ')}>
+        <span>{m.generation.provider === 'ollama' ? m.generation.usage :
+          m.generation.account ? m.generation.label : 'API · ' + m.generation.label}</span>
+        <span>· {m.generation.model}</span>
+      </div>}
     </div>
     {count > 0 && <button className="fold nodrag nopan"
       onClick={() => toggle(id)} title={collapsed ? 'Expand branch' : 'Collapse branch'}

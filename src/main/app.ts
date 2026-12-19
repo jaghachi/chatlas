@@ -1,10 +1,15 @@
-import { app, BrowserWindow, dialog } from 'electron'
+import { app, BrowserWindow, dialog, safeStorage, shell } from 'electron'
 import { join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Connections, type Provider } from '../core/connections'
 import { Turns } from '../core/turns'
 import { installBridge } from './ipc'
 import { SQLiteStore } from './storage'
+import { Vault } from './credentials/vault'
+import { OpenAIConnections } from './providers/openai'
+import { Responses } from './providers/responses'
+import { Accounts } from './credentials/accounts'
+import { OAuth } from './credentials/oauth'
 
 const renderer = join(__dirname, '../renderer')
 function localDevURL() {
@@ -51,6 +56,7 @@ export function runDesktop(provider: Provider) {
   let window: BrowserWindow | null = null
   let store: SQLiteStore | undefined
   let turns: Turns | undefined
+  let cloud: OpenAIConnections | undefined
 
   app.on('second-instance', () => {
     if (window?.isMinimized()) window.restore()
@@ -60,7 +66,10 @@ export function runDesktop(provider: Provider) {
     const dev = localDevURL()
     const url = dev?.href ?? pathToFileURL(join(renderer, 'index.html')).href
     store = new SQLiteStore(join(app.getPath('userData'), 'chatvas.sqlite'))
-    const connections = new Connections(store, provider)
+    const vault = new Vault(join(app.getPath('userData'), 'credentials'), safeStorage)
+    const accounts = new Accounts(store, vault, new OAuth(url => shell.openExternal(url)))
+    cloud = new OpenAIConnections(store, vault, new Responses(), accounts)
+    const connections = new Connections(store, provider, cloud)
     turns = new Turns(store, connections, change => {
       if (!window || window.isDestroyed()) return
       const contents = window.webContents
@@ -78,7 +87,7 @@ export function runDesktop(provider: Provider) {
     })
     window.on('closed', () => { window = null })
     protectWindow(window, dev)
-    installBridge(window, url, store, connections, turns)
+    installBridge(window, url, store, connections, cloud, turns)
     await window.loadURL(url)
   }).catch(() => {
     dialog.showErrorBox('Chatvas could not open', 'Check the app installation and access to your local data directory. Your archive has not been reset.')
@@ -87,6 +96,7 @@ export function runDesktop(provider: Provider) {
   app.on('window-all-closed', () => app.quit())
   app.once('will-quit', () => {
     turns?.shutdown()
+    cloud?.close()
     store?.close()
   })
 }
