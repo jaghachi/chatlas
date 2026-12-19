@@ -1,5 +1,7 @@
 # Chatvas Phase 1A verification
 
+This is the historical local milestone report. See [Phase 1 verification](phase-1-verification.md) for the current implementation, schema migration and connection checks.
+
 **PASS · Local milestone** · 18 December 2026
 
 The offline model run, persisted branch restoration and deterministic branch matrix passed. This report separates simulated routes from real local inference. Windows x64 packaging and runtime checks have narrower coverage than Ubuntu, as detailed below. Work stopped at Phase 1A.

@@ -1,12 +1,12 @@
 # Chatvas
 
-Chatvas is an open-source desktop workspace for branching conversations with **local Ollama models**. A single transcript follows the selected path through a tree of saved messages. Choose a different reply, try a second model or revise a question without overwriting earlier branches.
+Chatvas is an open-source desktop workspace for branching conversations. Compare a local Ollama answer with an OpenAI API answer to the same prompt, then continue either branch with an eligible ChatGPT plan. One transcript follows the selected path through a tree of saved messages.
 
 ![The Chatvas workspace with saved conversations, the composer and the conversation tree](docs/images/phase-1a-workspace.png)
 
-This checkout implements **Phase 1A** for Ubuntu and Windows x64. It retains the existing **Chat Nodes Canvas** installer name and application ID. It needs no cloud account, API key or separate hub. See the [verification report](docs/phase-1a-verification.md) for tested platforms, commands and limitations.
+**Phase 1** targets Ubuntu and Windows x64. The installer retains the **Chat Nodes Canvas** name and application ID. Local chat works without a cloud account, key or separate service beyond Ollama. Both cloud connections are optional. See the [verification report](docs/phase-1-verification.md) for tested platforms and the limits of the cloud fixtures.
 
-## Get started
+## Get started locally
 
 1. Install [Ollama](https://ollama.com/download) and start it on this computer. Chatvas uses `http://127.0.0.1:11434`. The tested server version is **0.40.24**.
 2. If necessary, install a local text model in Ollama before disconnecting from the internet. For example, run `ollama pull qwen2.5:0.5b` once. Check the installed tags with `ollama list`. Chatvas never downloads models.
@@ -14,6 +14,23 @@ This checkout implements **Phase 1A** for Ubuntu and Windows x64. It retains the
 4. Type a question. **Preview context** shows the ordered messages, model, destination, estimated input and reply allowance. **Send** starts a streamed reply. Press Enter to send or Shift+Enter for a new line.
 
 If Ollama is stopped, you can still browse conversations and edit drafts. Start the service and select **Reconnect**. If a model disappears, choose an installed model explicitly. The app refuses cloud aliases, models without verified text and context support, and models with built-in example conversations. It requires Ollama's explicit `:local` source selector. An older installation that rejects this selector may need an update.
+
+## Connect to OpenAI
+
+Open **Manage connections** beside the Connection picker. You can also choose **Add key** or **Sign in** directly from the picker. Ollama can stay offline while you use these connections.
+
+| Connection | Setup and usage |
+| --- | --- |
+| **OpenAI API · separately billed** | Select **Add API key**, name the profile, enter your API key and choose **Save and use**. Each profile has its own key. Replace or remove it from settings. The selected API project pays for inference. |
+| **ChatGPT plan** | Select **Continue with ChatGPT** and approve the connection in your system browser. Plan usage requires an eligible account, workspace and explicit permission. A signed-in account can have plan access disabled. Select that account and continue again to request permission. **Manage usage** opens ChatGPT settings for plan limits and credits. |
+
+Choose the connection and model for your **next** reply. Selecting a remote profile looks up available models. That lookup sends no messages and generates no reply. The app shows a conservative subset of compatible models with a known context budget. Leave secrets out of profile names and chat messages. Chatvas takes keys only in the settings form and does not read a key from the environment.
+
+Every remote send, regeneration and retry opens a sharing preview. Review the exact messages, model, profile, destination and usage source. **Share and send** transmits the displayed branch to OpenAI. **Cancel** preserves the draft and makes no request. Local replies on that path are included. Sibling replies, other branches and local IDs stay on your device.
+
+For example, ask a question locally, select the API profile and click **Regenerate** on the local answer. Select the original local answer in the tree, choose the ChatGPT account and type a follow-up. Its preview should contain the original question, local answer and follow-up. Returning to the API reply starts a different path.
+
+Chatvas starts in **Local** mode on every launch. Switching accounts or billing methods requires your choice. If a grant expires, select the same registered account in settings and sign in again. **Sign out** stops that account’s active replies and attempts to revoke its renewable session. If revocation cannot be confirmed, disconnect Chatvas in ChatGPT settings. Removing a key or signing out preserves previous messages and their model labels.
 
 ## Work with branches
 
@@ -55,8 +72,9 @@ Look for `Ollama cloud disabled: true` in the server output. Disconnect external
 
 - The archive is **plaintext SQLite** at `chatvas.sqlite` under [Electron's per-user data directory](https://www.electronjs.org/docs/latest/api/app#appgetpathname). Treat it and the adjacent `-wal` and `-shm` files as sensitive. Close the app before copying a backup. Use OS storage protection if you need encryption at rest.
 - Selection, message order, attempts, historical models and canvas preferences survive restart. A forced shutdown can lose the newest uncheckpointed text. On restart the app marks abandoned replies **Interrupted**. It never resends an uncertain request. Resolve **Retry save** before closing to keep an unsaved result.
-- The local partition stores appearance and model preferences. The app leaves legacy webview session data untouched. It does not import website conversations or use browser sign-in.
-- The renderer uses bundled assets, blocks remote loads and treats Markdown as untrusted. Links and images are inert. The desktop app has no analytics sender. Only the main process talks to Ollama.
+- Credentials are stored separately using Electron’s OS-backed `safeStorage`. With **Session-only credentials**, secrets stay in memory and must be entered again after quitting. This includes Linux systems offering only `basic_text`. Account labels, registration IDs and the host identifier survive sign-out so the app can recognize a returning account.
+- The local partition stores appearance and local model preferences. The app leaves legacy webview session data untouched. ChatGPT authorization uses your system browser and grants no access to your ChatGPT website history.
+- The renderer uses bundled assets, blocks remote loads and treats Markdown as untrusted. Links and images are inert. The app has no analytics sender. Only the main process contacts providers. Remote generation uses the Responses API with `store: false`. OpenAI’s data handling policies still apply.
 
 ## Run from source
 
@@ -66,6 +84,8 @@ Use [Node.js 24](https://nodejs.org/) with npm and a desktop session. Run these 
 npm ci
 npm run dev
 ```
+
+After pulling an update that changes the lockfile, close Chatvas and run `npm ci` again before `npm run dev`. The manifest permits the locked Electron runtime installer. If an installation policy disabled package scripts and the launcher reports `Electron uninstall`, run `node node_modules/electron/install.js` from this directory to install the runtime.
 
 For a production build and an unpacked application in `release/`, run `npm run pack:dir`. For installers, use the command for your target OS. These commands build locally with publishing disabled.
 
@@ -85,7 +105,7 @@ npm run test:desktop
 npm run test:performance
 ```
 
-- `npm test` runs deterministic TypeScript tests with temporary databases. `npm run build` runs strict type checking before bundling.
+- `npm test` runs TypeScript checks of the conversation engine, temporary databases, request serializers, stream parsing and account recovery. The OAuth fixture uses a local callback and ephemeral signing keys. No OpenAI credentials or paid requests are required. `npm run build` runs strict type checking before bundling.
 - The two graphical suites run real Electron windows in temporary profiles. They require **port 11434 to be free** for a loopback fixture. Run them separately from the real Ollama check. They do not stop an existing service. On a headless Linux test host use `xvfb-run -a -s "-screen 0 1920x1200x24 -nolisten tcp" npm run test:desktop` and the same prefix for the other desktop suites.
 - Set `CHATVAS_EXE` to the full path of an unpacked or installed executable to exercise the package. Leave it unset to use the production bundle in `out/` with the development Electron binary.
 - For live testing, start a real offline Ollama server as above. `CHATVAS_TEST_MODEL` must name an installed chat model. Optionally set `CHATVAS_TEST_SECOND_MODEL` to exercise model switching after restart. All test conversations use temporary data.
@@ -101,8 +121,8 @@ On Windows use PowerShell environment variables such as `$env:CHATVAS_TEST_MODEL
 
 ## Architecture
 
-Electron main hosts a TypeScript conversation engine, a transactional repository using the bundled `node:sqlite` binding and a streaming Ollama adapter. A sandboxed preload exposes validated operations and scoped updates. The React renderer derives the selected transcript and measured React Flow / Dagre layout from stored records. The [verification report](docs/phase-1a-verification.md) describes schema version 1, context budgeting, transport safeguards and extension points.
+Electron main hosts the shared TypeScript conversation engine, bundled `node:sqlite` repository, credential vault, and Ollama and OpenAI adapters. A sandboxed preload exposes validated operations and scoped updates. React derives the transcript and measured React Flow / Dagre layout from stored records. The [verification report](docs/phase-1-verification.md) describes the schema 2 migration, context budgeting and transport safeguards.
 
 ## License
 
-[MIT](LICENSE). Ollama and model weights are obtained separately under their own licenses.
+[MIT](LICENSE). Ollama and model weights are obtained separately under their own licenses. The ChatGPT mark is used solely on the approved sign-in button under [OpenAI’s UI guidance](https://developers.openai.com/siwc/ui-ux-guidelines).
