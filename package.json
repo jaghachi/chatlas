@@ -105,5 +105,8 @@
       "icon": "build/icon.png",
       "category": "Utility"
     }
+  },
+  "allowScripts": {
+    "electron@40.2.1": true
   }
 }
