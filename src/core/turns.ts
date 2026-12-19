@@ -8,6 +8,7 @@ import type { Attempt, Progress, Repository } from './repository'
 
 type End = Extract<StreamEvent, { kind: 'end' }>
 interface Live {
+  profileId: string
   progress: Progress
   controller: AbortController
   uiTimer?: ReturnType<typeof setTimeout>
@@ -26,6 +27,9 @@ function fingerprint(r: TurnRequest) {
 
 export class Turns {
   private readonly active = new Map<string, Live>()
+  // Only one review dialog can be open in the workspace. Its random, single-use
+  // receipt covers the actual history, account, catalog version and model.
+  private review?: { stamp: string; digest: string; expires: number }
   private sequence = 0
   private closing = false
 
@@ -54,7 +58,16 @@ export class Turns {
   }
 
   async preview(request: TurnRequest) {
-    return (await this.prepare(request)).preview
+    const { preview } = await this.prepare(request)
+    this.review = undefined
+    if (preview.route.profile.authorization === 'none') return preview
+    const stamp = hash(randomUUID())
+    this.review = { stamp, digest: preview.stamp, expires: Date.now() + 10 * 60_000 }
+    return { ...preview, stamp }
+  }
+
+  decline(stamp: string) {
+    if (this.review?.stamp === stamp) this.review = undefined
   }
 
   private existing(request: StartRequest) {
@@ -80,7 +93,14 @@ export class Turns {
     const raced = this.existing(request)
     if (raced) return raced
     this.available(request.conversationId)
-    check(preview.stamp === request.stamp, 'changed')
+    if (preview.route.profile.authorization === 'none') {
+      check(preview.stamp === request.stamp, 'changed')
+    } else {
+      check(request.confirmed && this.review?.stamp === request.stamp, 'consent')
+      const receipt = this.review
+      this.review = undefined
+      check(receipt.expires > Date.now() && receipt.digest === preview.stamp, 'changed')
+    }
     const promptId = context.existingPrompt ?? randomUUID()
     const now = Date.now()
     const attempt: Attempt = {
@@ -95,6 +115,7 @@ export class Turns {
     })
     const ref = identity(attempt)
     const live: Live = {
+      profileId: request.profileId,
       progress: { ...ref, status: 'pending', text: '', failure: null, reportedModel: null },
       controller: new AbortController(), savedLength: 0, saveFailed: false
     }
@@ -112,7 +133,7 @@ export class Turns {
 
   private async dispatch(live: Live, attempt: Attempt, input: Input[]) {
     try {
-      const events = this.connections.provider.stream(attempt.route, input, live.controller.signal)
+      const events = this.connections.stream(attempt.route, input, live.controller.signal)
       for await (const event of events) {
         if (!this.owns(live)) return
         if (event.kind === 'end') {
@@ -192,6 +213,12 @@ export class Turns {
     check(!live.saveFailed, 'recovery')
     live.controller.abort()
     this.finish(live, { kind: 'end', status: 'cancelled' })
+  }
+
+  cancelProfile(id: string) {
+    for (const live of this.active.values()) {
+      if (live.profileId === id && this.owns(live)) this.cancel(live.progress)
+    }
   }
 
   recover(ref: AttemptRef) {

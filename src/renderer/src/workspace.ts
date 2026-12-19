@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type AttemptRef, type Catalog, type Change, type Conversation, type Issue, type Preview,
-  type Result, type Snapshot, type TurnRequest, type View, isOpen } from '../../core/contracts'
+  type Profile, type Result, type Snapshot, type TurnRequest, type View, isOpen } from '../../core/contracts'
 import { Fault, publicIssue } from '../../core/errors'
 
 export function unwrap<T>(result: Result<T>): T {
@@ -31,8 +31,12 @@ export function useWorkspace() {
   const api = window.chatvas
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [conversations, setConversations] = useState<Conversation[]>([])
+  const [profiles, setProfiles] = useState<Profile[]>([])
+  const [profileId, setProfileId] = useState('ollama')
   const [catalog, setCatalog] = useState<Catalog>()
-  const [model, setModel] = useState(localStorage.getItem('chatvas.model') ?? '')
+  const [model, setModel] = useState('')
+  const choices = useRef(new Map([['ollama', localStorage.getItem('chatvas.model') ?? '']]))
+  const catalogVersion = useRef(0)
   const [refreshing, setRefreshing] = useState(false)
   const [issue, setIssue] = useState<Issue | null>(null)
   const [working, setWorking] = useState(false)
@@ -44,18 +48,34 @@ export function useWorkspace() {
   const latest = useRef(new Map<string, Change>())
   const report = useCallback((error: unknown) => setIssue(publicIssue(error)), [])
 
-  const refresh = useCallback(async () => {
+  const loadProfiles = useCallback(async () => {
+    const list = unwrap(await api.profiles(undefined))
+    setProfiles(list)
+    return list
+  }, [])
+
+  const chooseConnection = useCallback(async (id: string) => {
+    const token = ++catalogVersion.current
+    setProfileId(id)
+    setCatalog(undefined)
+    setPreview(null)
+    setModel(choices.current.get(id) ?? '')
     setRefreshing(true)
     setIssue(null)
     try {
-      const profile = unwrap(await api.profiles(undefined))[0]
-      if (!profile) throw new Fault('profile')
-      const catalog = unwrap(await api.models(profile.id))
+      const list = await loadProfiles()
+      if (!id || token !== catalogVersion.current) return
+      if (!list.some(p => p.id === id)) throw new Fault('profile')
+      const catalog = unwrap(await api.models(id))
+      if (token !== catalogVersion.current) return
       setCatalog(catalog)
-      setModel(previous => previous || catalog.models[0] || '')
-    } catch (error) { report(error) }
-    finally { setRefreshing(false) }
-  }, [report])
+      setProfiles(previous => previous.map(p => p.id === id ? catalog.profile : p))
+      const name = choices.current.get(id) || catalog.models[0] || ''
+      if (name) choices.current.set(id, name)
+      setModel(name)
+    } catch (error) { if (token === catalogVersion.current) report(error) }
+    finally { if (token === catalogVersion.current) setRefreshing(false) }
+  }, [loadProfiles, report])
 
   const show = useCallback((result: Snapshot) => {
     const change = latest.current.get(result.conversation.id)
@@ -90,9 +110,10 @@ export function useWorkspace() {
       setConversations(conversations)
       if (!nav.current) void open(currentId ?? conversations[0]?.id)
     }).catch(report)
-    void refresh()
+    // Reopening a remote transcript must never contact its provider.
+    void chooseConnection('ollama')
     return cleanup
-  }, [open, refresh, report])
+  }, [open, chooseConnection, report])
 
   const select = useCallback((messageId: string) => {
     const conversationId = current.current?.id
@@ -127,11 +148,13 @@ export function useWorkspace() {
       // Browsing during a slow metadata lookup invalidates the pending preview.
       // Once start has been requested the coordinator owns the exact target.
       if (token !== nav.current || revision !== selectionRevision.current) return false
-      if (mode === 'preview') {
+      const remote = data.route.profile.authorization !== 'none'
+      if (mode === 'preview' || (remote && !reviewed)) {
         setPreview({ request, data })
         return false
       }
-      await api.start({ ...request, operationId: crypto.randomUUID(), stamp: data.stamp }).then(unwrap)
+      await api.start({ ...request, operationId: crypto.randomUUID(), stamp: data.stamp,
+        ...(remote ? { confirmed: true } : {}) }).then(unwrap)
       // A user can leave and reopen this conversation during start's second
       // model check, before the new message exists. Refresh the displayed
       // conversation in that case, but never undo a pending navigation.
@@ -161,13 +184,20 @@ export function useWorkspace() {
     call(ref).then(unwrap).catch(report)
   }
   function chooseModel(value: string) {
-    localStorage.setItem('chatvas.model', value)
+    if (profileId === 'ollama') localStorage.setItem('chatvas.model', value)
+    choices.current.set(profileId, value)
     setModel(value)
     setPreview(null)
     setIssue(null)
   }
-  return { snapshot, conversations, catalog, model, chooseModel, issue, setIssue, refresh, refreshing,
-    open, select, saveView, preview, setPreview, working, submit, control }
+  function closePreview() {
+    if (preview && preview.data.route.profile.authorization !== 'none') void api.decline(preview.data.stamp)
+    setPreview(null)
+  }
+  const profile = profiles.find(p => p.id === profileId)
+  return { snapshot, conversations, catalog, model, chooseModel, issue, setIssue,
+    profiles, profile, profileId, chooseConnection, loadProfiles, refresh: () => chooseConnection(profileId), refreshing,
+    open, select, saveView, preview, closePreview, working, submit, control }
 }
 
 export type Workspace = ReturnType<typeof useWorkspace>

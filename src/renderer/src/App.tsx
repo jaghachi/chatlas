@@ -12,7 +12,7 @@ import Tree from './components/Tree'
 
 function App() {
   const workspace = useWorkspace()
-  const { snapshot, issue, submit, preview, setPreview, working, model, open, select, saveView } = workspace
+  const { snapshot, issue, submit, preview, closePreview, working, model, profileId, open, select, saveView } = workspace
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem('chatvas.theme')
     return saved && Object.hasOwn(themes, saved) ? saved as Theme : 'light'
@@ -36,7 +36,7 @@ function App() {
   const targetId = retry ? selected.parentId : selectedId
   const request: TurnRequest = {
     conversationId: id, targetId, action: answering ? 'answer' : editing ? 'edit' : 'continue',
-    text: answering ? '' : drafts[key] ?? '', model, profileId: 'ollama'
+    text: answering ? '' : drafts[key] ?? '', model, profileId
   }
 
   useEffect(() => {
@@ -70,8 +70,8 @@ function App() {
   }, [navigate])
 
   const answer = useCallback((targetId: string) => {
-    void submit({ conversationId: id, targetId, action: 'answer', text: '', model, profileId: 'ollama' }, 'send')
-  }, [id, model, submit])
+    void submit({ conversationId: id, targetId, action: 'answer', text: '', model, profileId }, 'send')
+  }, [id, model, profileId, submit])
 
   function dismissDraft(key: string) {
     setDrafts(previous => {
@@ -121,7 +121,7 @@ function App() {
     </main>
     {tree && <Tree key={id} conversationId={id} messages={snapshot.messages} selectedId={selectedId}
       view={snapshot.view} saveView={saveView} select={navigate} hide={hideTree} />}
-    {preview && <PreviewDialog preview={preview.data} close={() => setPreview(null)}
+    {preview && <PreviewDialog preview={preview.data} close={closePreview}
       disabled={!!snapshot.live || working} send={() => void send(preview.request, 'send', preview.data)}/>}
   </div>
 }

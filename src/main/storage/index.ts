@@ -111,8 +111,26 @@ export class SQLiteStore implements Repository {
   }
 
   profiles(): Profile[] {
-    const rows = this.db.prepare('SELECT id,label,provider,destination,authorization,usage,account,available FROM profiles').all()
+    const rows = this.db.prepare('SELECT id,label,provider,destination,authorization,usage,account,available FROM profiles ORDER BY rowid').all()
     return rows.map(row => ({ ...row, available: Boolean(row.available) }) as unknown as Profile)
+  }
+
+  credentialRef(id: string) {
+    return this.db.prepare('SELECT credentialRef FROM profiles WHERE id=?').get(id)?.credentialRef as string | null | undefined
+  }
+
+  saveProfile(profile: Profile, ref: string | null) {
+    check(profile.id !== 'ollama', 'profile')
+    this.db.prepare(`INSERT INTO profiles (id,label,provider,destination,authorization,usage,account,credentialRef,available)
+      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label,account=excluded.account,
+      credentialRef=excluded.credentialRef,available=excluded.available`)
+      .run(profile.id, profile.label, profile.provider, profile.destination, profile.authorization, profile.usage,
+        profile.account, ref, +profile.available)
+  }
+
+  removeKey(id: string) {
+    const result = this.db.prepare("DELETE FROM profiles WHERE id=? AND authorization='apiKey'").run(id)
+    check(result.changes, 'profile')
   }
 
   setAvailability(id: string, available: boolean) {

@@ -12,13 +12,15 @@ export function PreviewDialog({ preview, send, close, disabled }: {
     return () => modal.close()
   }, [])
   const { route, messages, estimate } = preview
+  const remote = route.profile.authorization !== 'none'
   return <dialog ref={dialog} aria-labelledby="preview-title" onCancel={close}>
-    <header><h2 id="preview-title">Preview context</h2>
+    <header><h2 id="preview-title">{remote ? 'Share this branch with OpenAI?' : 'Preview context'}</h2>
       <button className="icon" onClick={close} aria-label="Close preview"><X /></button>
     </header>
     <div className="preview-meta">
       <strong><ShieldCheck size={17}/> {route.profile.usage} · {route.profile.label}</strong>
       <span>{route.model} · {route.profile.destination}</span>
+      {remote && <span>Only the messages below will be sent. Review the full path before sharing.</span>}
       <span>Estimated input ≤ {estimate.toLocaleString()} tokens · {route.reserve.toLocaleString()} reserved for reply · {route.context.toLocaleString()} context</span>
     </div>
     <div className="preview-list" tabIndex={0}>
@@ -29,7 +31,7 @@ export function PreviewDialog({ preview, send, close, disabled }: {
     </div>
     <footer><span>{messages.length} {messages.length === 1 ? 'message' : 'messages'}</span>
       <button className="secondary" onClick={close}>Cancel</button>
-      <button className="primary" onClick={send} disabled={disabled}><ArrowUp/>Send</button>
+      <button className="primary" onClick={send} disabled={disabled}><ArrowUp/>{remote ? 'Share and send' : 'Send'}</button>
     </footer>
   </dialog>
 }

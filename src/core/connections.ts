@@ -17,9 +17,21 @@ export interface Provider {
   stream(route: Route, input: readonly Input[], signal: AbortSignal): AsyncIterable<StreamEvent>
 }
 
-// Phase 1A has a single built-in profile. Never resolve an origin supplied by a renderer.
+export interface RemoteConnections {
+  profiles(): Profile[]
+  catalog(id: string): Promise<Catalog>
+  resolve(id: string, model: string): Route
+  stream: Provider['stream']
+}
+
+// Only a trusted adapter can resolve a non-local profile. No caller-provided origins.
 export class Connections {
-  constructor(private readonly store: Repository, readonly provider: Provider) {}
+  constructor(private readonly store: Repository, private readonly local: Provider,
+    private readonly remote?: RemoteConnections) {}
+
+  profiles() {
+    return [this.profile(LOCAL.id), ...this.remote?.profiles() ?? []]
+  }
 
   private profile(id: string): Profile {
     const profile = this.store.profiles().find(p => p.id === id)
@@ -30,11 +42,15 @@ export class Connections {
   }
 
   async catalog(id: string): Promise<Catalog> {
+    if (id !== LOCAL.id) {
+      check(this.remote, 'profile')
+      return this.remote.catalog(id)
+    }
     const profile = this.profile(id)
     let models: string[] = []
     let issue: Issue | null = null
     try {
-      models = await this.provider.models()
+      models = await this.local.models()
       if (!models.length) issue = 'missing'
     } catch (error) {
       issue = publicIssue(error, 'offline')
@@ -45,10 +61,20 @@ export class Connections {
   }
 
   async resolve(profileId: string, model: string): Promise<Route> {
+    if (profileId !== LOCAL.id) {
+      check(this.remote, 'profile')
+      return this.remote.resolve(profileId, model)
+    }
     this.profile(profileId)
     check(model, 'missing')
-    const info = await this.provider.inspect(model)
+    const info = await this.local.inspect(model)
     const profile = this.profile(profileId)
     return { ...info, profile: { ...profile, available: true }, model }
+  }
+
+  stream(route: Route, input: readonly Input[], signal: AbortSignal) {
+    if (route.profile.id === LOCAL.id) return this.local.stream(route, input, signal)
+    check(this.remote, 'profile')
+    return this.remote.stream(route, input, signal)
   }
 }
