@@ -146,7 +146,8 @@ export class Turns {
       this.finish(live, { kind: 'end', status: 'interrupted', failure: 'disconnected' })
     } catch (error) {
       const failure = publicIssue(error, 'disconnected')
-      this.finish(live, { kind: 'end', status: failure === 'disconnected' ? 'interrupted' : 'failed', failure })
+      const lost = failure === 'disconnected' || failure === 'cloudOffline'
+      this.finish(live, { kind: 'end', status: lost ? 'interrupted' : 'failed', failure })
     }
   }
 

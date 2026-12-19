@@ -34,3 +34,28 @@ export function apiModels(body: Record<string, unknown>): Choice[] {
   }
   return [...choices.values()].sort((a, b) => b.id.localeCompare(a.id, 'en', { numeric: true }))
 }
+
+export function planModels(body: Record<string, unknown>): Choice[] {
+  check(Array.isArray(body.models), 'catalog')
+  const choices = new Map<string, Choice>()
+  let unbounded = false
+  for (const entry of body.models) {
+    if (!object(entry) || entry.visibility !== 'list' || typeof entry.slug !== 'string' ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,159}$/.test(entry.slug) || choices.has(entry.slug) ||
+        typeof entry.display_name !== 'string' || !entry.display_name.trim() || entry.display_name.length > 120) continue
+    if (Array.isArray(entry.input_modalities) && !entry.input_modalities.includes('text')) continue
+    if (Array.isArray(entry.output_modalities) && !entry.output_modalities.includes('text')) continue
+    if (entry.supports_streaming === false) continue
+    const advertised = entry.context_window ?? entry.context_length
+    const known = contextFor(entry.slug)
+    const bound = typeof advertised === 'number' && Number.isSafeInteger(advertised) ? advertised : undefined
+    if ((!known && !bound) || (bound !== undefined && bound < 10000)) {
+      unbounded = true
+      continue
+    }
+    const context = Math.min(known ?? 128000, bound ?? Infinity)
+    choices.set(entry.slug, { id: entry.slug, name: entry.display_name, context })
+  }
+  check(choices.size || !unbounded, 'unknownBudget')
+  return [...choices.values()]
+}

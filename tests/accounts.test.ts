@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { readFileSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import test from 'node:test'
+import { Accounts } from '../src/main/credentials/accounts'
+import { Vault } from '../src/main/credentials/vault'
+import { API } from '../src/main/providers/http'
+import { OpenAIConnections } from '../src/main/providers/openai'
+import { Responses } from '../src/main/providers/responses'
+import { temporary } from './helpers'
+import { planFixture } from './plan'
+
+function protection() {
+  // Exercise the protected-storage boundary with opaque in-process handles.
+  const handles = new Map<string, string>()
+  return {
+    isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptString(value: string) {
+      const handle = randomUUID()
+      handles.set(handle, value)
+      return Buffer.from(handle)
+    },
+    decryptString(value: Buffer) { return handles.get(value.toString())! }
+  }
+}
+
+test('loopback state, PKCE, JWT, consent, issued client and account binding, replay and cancellation', async t => {
+  const { store, filename } = temporary(t)
+  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const { state, oauth } = await planFixture()
+  const accounts = new Accounts(store, vault, oauth)
+  t.after(() => accounts.close())
+  for (const [bad, issue] of [
+    ['denied', 'signInDenied'], ['state', 'signInInvalid'], ['sentinel', 'signInInvalid'], ['duplicate', 'signInInvalid']
+  ]) {
+    state.bad = bad!
+    await assert.rejects(accounts.signIn(null, false), { issue })
+    assert.equal(state.exchanges, 0)
+  }
+  for (const bad of ['nonce', 'signature', 'issuer', 'audience', 'expiry']) {
+    state.bad = bad
+    await assert.rejects(accounts.signIn(null, false), { issue: 'signInInvalid' })
+    assert.equal(accounts.profiles().length, 0)
+  }
+  state.bad = 'pause'
+  state.callback = ''
+  const pending = accounts.signIn(null, false)
+  await t.waitFor(() => assert.ok(state.callback))
+  accounts.cancel()
+  await assert.rejects(pending, { issue: 'signInCancelled' })
+  await assert.rejects(fetch(state.callback))
+  const timed = new Accounts(store, vault, oauth, 60)
+  await assert.rejects(timed.signIn(null, false), { issue: 'signInTimeout' })
+  await assert.rejects(fetch(state.callback))
+  timed.close()
+  state.enabled = false
+  state.bad = 'path'
+  const first = await accounts.signIn(null, false)
+  const id = first.profile.id
+  const params = state.current
+  assert.equal(first.profile.planState, 'noPlan')
+  assert.equal(first.welcome, false)
+  await assert.rejects(accounts.access(id), { issue: 'noPlan' })
+  await assert.rejects(fetch(state.callback))
+  state.bad = 'client'
+  await assert.rejects(accounts.signIn(id, true), { issue: 'signInAccount' })
+  state.bad = ''
+  state.enabled = true
+  const original = state.subject
+  state.subject = randomUUID()
+  await assert.rejects(accounts.signIn(id, true), { issue: 'signInAccount' })
+  assert.equal(accounts.profiles()[0]?.planState, 'noPlan')
+  state.subject = original
+  const consent = await accounts.signIn(id, true)
+  assert.ok(consent.profile.available && consent.welcome)
+  assert.equal(state.current.get('prompt'), 'consent')
+  assert.ok(state.current.has('id_token_hint'))
+  assert.ok(state.current.get('client_id') === state.client)
+  for (const key of ['nonce', 'code_challenge', 'state']) assert.ok(state.current.get(key) !== params.get(key))
+  assert.ok(state.current.get('ext_agent_host_id') === params.get('ext_agent_host_id'))
+  const oldAccess = state.access
+  state.client = 'oaiapp_fixture2'
+  const registrations = state.registrations
+  state.bad = 'expiredCode'
+  const other = await accounts.signIn(null, false)
+  assert.equal(state.registrations, registrations + 1)
+  assert.notEqual(other.profile.label, first.profile.label)
+  assert.equal(other.welcome, false)
+  assert.ok(await accounts.access(id) === oldAccess)
+  assert.ok(await accounts.access(other.profile.id) === state.access)
+  assert.ok(!JSON.stringify(accounts.profiles()).includes(oldAccess))
+  await accounts.usage()
+  assert.equal(state.usage, 1)
+})
+
+test('protected restart, single refresh, rotated revocation, expiry and sign-out preserve the registration', async t => {
+  const tmp = temporary(t)
+  const os = protection()
+  const directory = join(dirname(tmp.filename), 'vault')
+  const { state, oauth } = await planFixture()
+  state.lifetime = 30
+  const before = new Accounts(tmp.store, new Vault(directory, os, 'linux'), oauth)
+  const { profile: { id } } = await before.signIn(null, false)
+  const host = tmp.store.hostId()
+  const ref = tmp.store.credentialRef(id)!
+  const file = join(directory, ref + '.bin')
+  if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.ok(!readFileSync(file).includes(state.access))
+  before.close()
+  const store = tmp.reopen()
+  assert.ok(!readFileSync(tmp.filename).includes(state.refresh))
+  assert.ok(store.hostId() === host)
+  const vault = new Vault(directory, os, 'linux')
+  const accounts = new Accounts(store, vault, oauth)
+  t.after(() => accounts.close())
+  state.bad = 'temporary'
+  await assert.rejects(accounts.access(id), { issue: 'cloudBusy' })
+  assert.ok(vault.has(ref))
+  state.bad = ''
+  const result = await Promise.all([accounts.access(id), accounts.access(id)])
+  assert.ok(result.every(token => token === state.access))
+  assert.equal(state.rotations, 2)
+  const rotated = vault.get(ref)
+  assert.ok(rotated?.kind === 'oauth' && rotated.grant.refresh === state.refresh)
+  assert.ok((await accounts.signOut(id)).revoked)
+  assert.equal(state.revocations, 1)
+  assert.equal(vault.has(ref), false)
+  assert.equal(accounts.profiles()[0]?.planState, 'disconnected')
+  assert.equal((await accounts.signIn(id, false)).welcome, false)
+  assert.equal(state.current.has('id_token_hint'), false)
+  assert.equal(state.current.has('prompt'), false)
+  state.bad = 'expired'
+  await assert.rejects(accounts.access(id), { issue: 'signInExpired' })
+  assert.equal(accounts.profiles()[0]?.planState, 'expired')
+  assert.equal(store.credentialRef(id), null)
+  state.bad = 'revoke'
+  await accounts.signIn(id, false)
+  assert.equal((await accounts.signOut(id)).revoked, false)
+  assert.equal(store.credentialRef(id), null)
+  assert.equal(state.registrations, 1)
+})
+
+test('plan limits and unavailable grants never silently retry or change billing', async t => {
+  const { store, filename } = temporary(t)
+  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const { state, oauth } = await planFixture()
+  const accounts = new Accounts(store, vault, oauth)
+  let calls = 0
+  let limited = false
+  const provider = new Responses(async (url, init) => {
+    assert.ok(new Headers(init.headers).get('authorization') === 'Bearer ' + state.access)
+    calls++
+    if (url === API + '/models') {
+      if (limited) return Response.json({ detail: 'private' }, { status: 403 })
+      return Response.json({ models: [{ slug: 'gpt-6.1-sol', visibility: 'list', display_name: 'Sol' }] })
+    }
+    limited = true
+    const error = { code: 'subscription_sharing_usage_limit_exceeded' }
+    return new Response('data: ' + JSON.stringify({ type: 'response.failed', response: { error } }) + '\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } })
+  })
+  const cloud = new OpenAIConnections(store, vault, provider, accounts)
+  t.after(() => cloud.close())
+  state.enabled = false
+  const { profile: { id } } = await cloud.signIn(null, false)
+  assert.equal((await cloud.catalog(id)).issue, 'noPlan')
+  assert.equal(calls, 0)
+  state.enabled = true
+  await cloud.signIn(id, true)
+  const [model] = (await cloud.catalog(id)).models
+  const route = cloud.resolve(id, model!)
+  const signal = new AbortController().signal
+  for await (const event of cloud.stream(route, [], signal)) assert.ok(event.kind === 'end' && event.failure === 'planLimit')
+  assert.throws(() => cloud.resolve(id, model!), { issue: 'planLimit' })
+  assert.equal(calls, 2)
+  assert.equal((await cloud.catalog(id)).issue, 'planUnsupported')
+  await assert.rejects(accounts.access(id), { issue: 'planUnsupported' })
+  assert.equal(calls, 3)
+})

@@ -6,12 +6,14 @@ import { Connections, type StreamEvent } from '../src/core/connections'
 import type { Input, Issue, TurnRequest } from '../src/core/contracts'
 import { Turns } from '../src/core/turns'
 import { Vault } from '../src/main/credentials/vault'
+import { Accounts } from '../src/main/credentials/accounts'
 import { validate } from '../src/main/ipc/validate'
 import { API } from '../src/main/providers/http'
 import { Ollama } from '../src/main/providers/ollama'
 import { OpenAIConnections } from '../src/main/providers/openai'
 import { Responses } from '../src/main/providers/responses'
 import { request, temporary } from './helpers'
+import { planFixture } from './plan'
 
 const sessionOnly = {
   isEncryptionAvailable: () => true,
@@ -81,6 +83,7 @@ test('actual serializers keep preview, input IDs and branches identical across c
   const vault = new Vault(dirname(filename), sessionOnly, 'linux')
   assert.equal(vault.mode, 'session')
   const key = randomUUID()
+  const { oauth, state } = await planFixture()
   const calls: Input[][] = []
   let lookups = 0
   let reply = ''
@@ -93,20 +96,28 @@ test('actual serializers keep preview, input IDs and branches identical across c
   })
   const transport = new Responses(async (url, init) => {
     assert.equal(init.redirect, 'error')
-    assert.ok(new Headers(init.headers).get('authorization') === 'Bearer ' + key)
+    const auth = new Headers(init.headers).get('authorization')
+    const plan = auth === 'Bearer ' + state.access
+    assert.ok(plan || auth === 'Bearer ' + key)
     if (url === API + '/models') {
       assert.equal(init.method, 'GET')
       lookups++
+      if (plan) return Response.json({ models: [
+        { slug: 'gpt-6.2-sol', display_name: 'Sol', visibility: 'list' },
+        { slug: 'gpt-5-mini', display_name: 'Hidden', visibility: 'hide' },
+        { slug: 'gpt-6.1-sol', display_name: 'Earlier', visibility: 'list' }
+      ] })
       return Response.json({ data: ['gpt-5-mini', 'gpt-4o-audio', 'unknown', 'text-embedding-3-small'].map(id => ({ id })) })
     }
     assert.equal(url, API + '/responses')
     assert.equal(init.method, 'POST')
     const body = JSON.parse(String(init.body))
-    assert.deepEqual(body, { model: 'gpt-5-mini', input: body.input, stream: true, store: false })
+    assert.deepEqual(body, { model: plan ? 'gpt-6.2-sol' : 'gpt-5-mini', input: body.input, stream: true, store: false })
     calls.push(body.input)
     return stream(delta(reply) + done(reply))
   })
-  const cloud = new OpenAIConnections(store, vault, transport)
+  const accounts = new Accounts(store, vault, oauth)
+  const cloud = new OpenAIConnections(store, vault, transport, accounts)
   const connections = new Connections(store, local, cloud)
   const turns = new Turns(store, connections, () => {})
   const api = cloud.saveKey({ profileId: null, label: 'Work', key })
@@ -119,7 +130,7 @@ test('actual serializers keep preview, input IDs and branches identical across c
   async function step(profileId: string, target: string, prompt: string, answer: string,
                       action: TurnRequest['action'], expected: string[]) {
     const remote = profileId !== 'ollama'
-    const model = remote ? 'gpt-5-mini' : 'test:1'
+    const model = remote ? profileId === api.id ? 'gpt-5-mini' : 'gpt-6.2-sol' : 'test:1'
     if (!texts.has(prompt)) texts.set(prompt, randomUUID())
     reply = randomUUID()
     texts.set(answer, reply)
@@ -154,7 +165,11 @@ test('actual serializers keep preview, input IDs and branches identical across c
   assert.equal(lookups, 1)
   assert.equal(calls.length, 1)
   await step(api.id, 'U1', 'U1', 'A2', 'answer', ['U1'])
-  await step(api.id, 'A1', 'U2', 'A3', 'continue', ['U1', 'A1', 'U2'])
+  const { profile } = await cloud.signIn(null, false)
+  const catalog = await connections.catalog(profile.id)
+  assert.deepEqual(catalog.models, ['gpt-6.2-sol', 'gpt-6.1-sol'])
+  assert.equal(catalog.names?.['gpt-6.2-sol'], 'Sol')
+  await step(profile.id, 'A1', 'U2', 'A3', 'continue', ['U1', 'A1', 'U2'])
   await step(api.id, 'U2', 'U2', 'A4', 'answer', ['U1', 'A1', 'U2'])
   await step('ollama', 'A2', 'U3', 'A5', 'continue', ['U1', 'A2', 'U3'])
   await step(api.id, 'U2', 'U2prime', 'A6', 'edit', ['U1', 'A1', 'U2prime'])
@@ -164,10 +179,12 @@ test('actual serializers keep preview, input IDs and branches identical across c
   await assert.rejects(turns.start({ ...unconfirmed, stamp: old.stamp, confirmed: true }), { issue: 'changed' })
   assert.equal(calls.length, 6)
   cloud.removeKey(api.id)
+  await cloud.signOut(profile.id)
   turns.shutdown()
   cloud.close()
   const { messages } = reopen().read(id)
   assert.equal(messages.filter(m => m.id === ids.get('U1')).length, 1)
   assert.equal(messages.find(m => m.id === ids.get('A2'))?.generation?.label, 'Work')
+  assert.equal(messages.find(m => m.id === ids.get('A3'))?.generation?.usage, 'Using ChatGPT plan')
   assert.deepEqual(messages.filter(m => m.parentId === ids.get('U2')).map(m => m.id), [ids.get('A3'), ids.get('A4')])
 })

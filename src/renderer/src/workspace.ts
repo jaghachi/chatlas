@@ -105,6 +105,9 @@ export function useWorkspace() {
     const cleanup = api.subscribe(change => {
       latest.current.set(change.conversationId, change)
       setSnapshot(previous => previous ? applyChange(previous, change) : null)
+      // A provider failure can pause a plan or expire its grant. Re-read
+      // only local profile metadata, never refetch or switch the catalog.
+      if (change.failure && !isOpen(change.status)) void loadProfiles().catch(report)
     })
     api.list(undefined).then(unwrap).then(({ conversations, currentId }) => {
       setConversations(conversations)
@@ -113,7 +116,7 @@ export function useWorkspace() {
     // Reopening a remote transcript must never contact its provider.
     void chooseConnection('ollama')
     return cleanup
-  }, [open, chooseConnection, report])
+  }, [open, chooseConnection, loadProfiles, report])
 
   const select = useCallback((messageId: string) => {
     const conversationId = current.current?.id
@@ -195,7 +198,12 @@ export function useWorkspace() {
     setPreview(null)
   }
   const profile = profiles.find(p => p.id === profileId)
+  const ready = Boolean(catalog?.models.includes(model) && profile?.available)
+  function manageUsage() {
+    api.manageUsage(undefined).then(unwrap).catch(report)
+  }
   return { snapshot, conversations, catalog, model, chooseModel, issue, setIssue,
+    ready, manageUsage,
     profiles, profile, profileId, chooseConnection, loadProfiles, refresh: () => chooseConnection(profileId), refreshing,
     open, select, saveView, preview, closePreview, working, submit, control }
 }

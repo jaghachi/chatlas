@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, safeStorage } from 'electron'
+import { app, BrowserWindow, dialog, safeStorage, shell } from 'electron'
 import { join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Connections, type Provider } from '../core/connections'
@@ -7,6 +7,9 @@ import { installBridge } from './ipc'
 import { SQLiteStore } from './storage'
 import { Vault } from './credentials/vault'
 import { OpenAIConnections } from './providers/openai'
+import { Responses } from './providers/responses'
+import { Accounts } from './credentials/accounts'
+import { OAuth } from './credentials/oauth'
 
 const renderer = join(__dirname, '../renderer')
 function localDevURL() {
@@ -64,7 +67,8 @@ export function runDesktop(provider: Provider) {
     const url = dev?.href ?? pathToFileURL(join(renderer, 'index.html')).href
     store = new SQLiteStore(join(app.getPath('userData'), 'chatvas.sqlite'))
     const vault = new Vault(join(app.getPath('userData'), 'credentials'), safeStorage)
-    cloud = new OpenAIConnections(store, vault)
+    const accounts = new Accounts(store, vault, new OAuth(url => shell.openExternal(url)))
+    cloud = new OpenAIConnections(store, vault, new Responses(), accounts)
     const connections = new Connections(store, provider, cloud)
     turns = new Turns(store, connections, change => {
       if (!window || window.isDestroyed()) return

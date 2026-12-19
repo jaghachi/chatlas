@@ -40,7 +40,9 @@
   color: var(--secondary); font-size: 13px; line-height: 18px; margin: 9px 0 2px; overflow-wrap: anywhere;
 }
 .tree-card .fixed-preview { height: 36px; }
-.card-model { margin-top: 9px; width: 100%; color: var(--muted); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card-model { display: flex; gap: 3px; margin-top: 9px; width: 100%; color: var(--muted); font-size: 11px; }
+.card-model span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card-model span:last-child { max-width: 68%; flex: none; }
 .tree-card .fold {
   position: absolute; bottom: -12px; right: 14px;
   min-height: 0; min-width: 23px; height: 23px; padding: 0 4px; gap: 1px;

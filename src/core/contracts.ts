@@ -1,18 +1,22 @@
-// Data crossing the preload bridge. No provider clients, SQL or credentials.
+// Plain data crossing the preload bridge. KeyInput is a one-way settings
+// submission. No saved secret, provider client or SQL crosses back.
 export type Role = 'user' | 'assistant'
 export type Terminal = 'completed' | 'cancelled' | 'failed' | 'incomplete' | 'interrupted'
 export type Status = 'pending' | 'streaming' | Terminal
 export const isOpen = (status: Status) => status === 'pending' || status === 'streaming'
+
+export type PlanState = 'disconnected' | 'authorized' | 'noPlan' | 'expired' | 'denied' | 'unsupported' | 'limited'
 
 export interface Profile {
   id: string
   label: string
   provider: string
   destination: string
-  authorization: 'none' | 'apiKey'
+  authorization: 'none' | 'apiKey' | 'oauth'
   usage: string
   account: string | null
   available: boolean
+  planState?: PlanState
 }
 
 export interface Route {
@@ -38,6 +42,7 @@ export interface Message {
     attemptId: string
     provider: string
     label: string
+    account: string | null
     usage: string
     model: string
     reportedModel: string | null
@@ -135,6 +140,10 @@ export type Requests = {
   protection: { input: undefined; output: 'protected' | 'session' }
   saveKey: { input: KeyInput; output: Profile }
   removeKey: { input: string; output: void }
+  signIn: { input: { profileId: string | null; enablePlan: boolean }; output: { profile: Profile; welcome: boolean } }
+  cancelSignIn: { input: undefined; output: void }
+  signOut: { input: string; output: { revoked: boolean } }
+  manageUsage: { input: undefined; output: void }
   models: { input: string; output: Catalog }
   preview: { input: TurnRequest; output: Preview }
   decline: { input: string; output: void }
@@ -177,6 +186,22 @@ export const issues = {
   cloudBusy: 'OpenAI is temporarily unavailable. Try again later.',
   cloudError: 'OpenAI rejected the request. Check the model and prompt before retrying.',
   cloudStream: 'OpenAI returned an invalid or inconsistent response stream.',
+  signIn: 'Sign in to this ChatGPT account to use its plan.',
+  signInBusy: 'An account change is in progress. Finish or cancel it first.',
+  signInCancelled: 'Sign-in cancelled. Your connection has not changed.',
+  signInTimeout: 'Sign-in timed out. Start again from Manage connections.',
+  signInDenied: 'ChatGPT authorization was declined. You can try again in Manage connections.',
+  signInCode: 'The authorization code expired. Start a new ChatGPT sign-in.',
+  signInInvalid: 'The ChatGPT sign-in could not be verified. Start a new sign-in.',
+  signInAccount: 'This sign-in doesn’t match the selected ChatGPT registration. Choose the matching account.',
+  signInExpired: 'The ChatGPT session expired or was revoked. Sign in again.',
+  browser: 'Could not open the system browser. Check your default browser and try again.',
+  noPlan: 'Signed in without plan access. Enable ChatGPT plan usage in Manage connections.',
+  planUnsupported: 'ChatGPT plan usage is unavailable for this account, workspace or region.',
+  planConfiguration: 'This ChatGPT registration or route is unsupported. Check the integration.',
+  planFeature: 'This ChatGPT plan connection does not support the selected model or request.',
+  planLimit: 'ChatGPT usage limit reached. Review your plan or this app’s limit in ChatGPT settings.',
+  revocation: 'Signed out locally. Remote revocation could not be confirmed. Disconnect Chatvas in ChatGPT settings.',
   offline: 'Can’t reach Ollama. Start Ollama on this computer and refresh models.',
   missing: 'No matching local chat model. Install a model in Ollama and refresh.',
   remote: 'Cloud-backed models are unavailable in Local mode.',

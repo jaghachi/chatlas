@@ -27,7 +27,7 @@ test('versioned archive restores selection, sibling order, model snapshots, view
   assert.deepEqual(snapshot.messages.map(m => m.text), ['👋 π', 'Hello', 'Hi'])
   const db = new DatabaseSync(filename)
   db.exec("UPDATE profiles SET label='New profile'")
-  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 1)
+  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 2)
   assert.equal(db.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok')
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
   db.close()

@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Check, KeyRound, Plus, ShieldCheck, X } from 'lucide-react'
-import { issues, type Issue, type Profile } from '../../../core/contracts'
+import { Check, KeyRound, LoaderCircle, Plus, ShieldCheck, UserRound, X } from 'lucide-react'
+import { issues, type Issue, type PlanState, type Profile } from '../../../core/contracts'
 import { publicIssue } from '../../../core/errors'
 import { unwrap, type Workspace } from '../workspace'
+import chatgptLogo from './chatgpt-logo-white.svg'
 
-export type SettingsPage = 'settings' | 'add'
+export type SettingsPage = 'settings' | 'add' | 'plan'
+const status: Record<PlanState, string> = {
+  authorized: 'Plan access enabled', disconnected: 'Signed out', noPlan: 'Signed in without plan access',
+  expired: 'Session expired', denied: 'Permission denied', unsupported: 'Plan unavailable', limited: 'Usage limit reached'
+}
 
 export function ConnectionsDialog({ initial, workspace, close }: {
   initial: SettingsPage; workspace: Workspace; close: () => void
@@ -14,9 +19,15 @@ export function ConnectionsDialog({ initial, workspace, close }: {
   const [edit, setEdit] = useState<Profile | 'new' | null>(initial === 'add' ? 'new' : null)
   const [removing, setRemoving] = useState('')
   const [busy, setBusy] = useState(false)
+  const [signingIn, setSigningIn] = useState(false)
+  const [welcome, setWelcome] = useState<Profile>()
+  const [account, setAccount] = useState(initial === 'plan' ? '' :
+    workspace.profile?.authorization === 'oauth' ? workspace.profileId : '')
   const [issue, setIssue] = useState<Issue | null>(null)
   const api = window.chatvas
   const keys = workspace.profiles.filter(profile => profile.authorization === 'apiKey')
+  const plans = workspace.profiles.filter(profile => profile.authorization === 'oauth')
+  const selected = plans.find(p => p.id === account)
   const report = (error: unknown) => setIssue(publicIssue(error))
 
   useEffect(() => {
@@ -30,6 +41,45 @@ export function ConnectionsDialog({ initial, workspace, close }: {
   function useProfile(id: string) {
     void workspace.chooseConnection(id)
     close()
+  }
+
+  function dismiss() {
+    if (signingIn) void api.cancelSignIn(undefined)
+    else if (welcome) useProfile(welcome.id)
+    else if (!busy) close()
+  }
+
+  async function signIn() {
+    if (busy) return
+    setBusy(true)
+    setIssue(null)
+    setSigningIn(true)
+    try {
+      const enablePlan = selected?.planState === 'noPlan' || selected?.planState === 'denied'
+      const result = unwrap(await api.signIn({ profileId: account || null, enablePlan }))
+      setAccount(result.profile.id)
+      await workspace.loadProfiles()
+      if (!result.profile.available) {
+        if (workspace.profileId === account) await workspace.chooseConnection('')
+        setIssue('noPlan')
+      } else if (result.welcome) setWelcome(result.profile)
+      else useProfile(result.profile.id)
+    } catch (error) {
+      report(error)
+      void workspace.loadProfiles().catch(report)
+    } finally { setBusy(false); setSigningIn(false) }
+  }
+
+  async function signOut() {
+    setBusy(true)
+    setIssue(null)
+    try {
+      const { revoked } = unwrap(await api.signOut(account))
+      if (workspace.profileId === account) await workspace.chooseConnection('')
+      else await workspace.loadProfiles()
+      if (!revoked) setIssue('revocation')
+    } catch (error) { report(error) }
+    finally { setBusy(false) }
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -62,13 +112,50 @@ export function ConnectionsDialog({ initial, workspace, close }: {
   }
 
   return <dialog ref={dialog} aria-labelledby="connections-title" className="connections"
-    onCancel={e => { e.preventDefault(); if (!busy) close() }}>
-    <header><h2 id="connections-title">Manage connections</h2>
-      <button className="icon" aria-label="Close settings" disabled={busy} onClick={close}><X/></button>
+    onCancel={e => { e.preventDefault(); dismiss() }}>
+    <header><h2 id="connections-title">{welcome ? 'You’re using your ChatGPT plan' : 'Manage connections'}</h2>
+      <button className="icon" aria-label="Close settings" disabled={busy && !signingIn} onClick={dismiss}><X/></button>
     </header>
+    {welcome ? <>
+      <div className="plan-welcome">
+        Eligible requests sent with {welcome.label} use your ChatGPT plan or credits.
+        You can review and manage usage in ChatGPT settings.
+      </div>
+      <footer><button className="usage-link" onClick={workspace.manageUsage}>Manage usage</button>
+        <button className="primary" onClick={dismiss}>Got it</button></footer>
+    </> : <>
     <div className="connection-list">
       {issue && <div className="notice" role="alert">{issues[issue]}</div>}
-      <section>
+      {!edit && <section className="plan-settings">
+        <h3><UserRound/>Use your ChatGPT plan</h3>
+        <p>Eligible requests use your ChatGPT plan or credits. Sign in through your system browser.
+          {' '}<button className="usage-link" onClick={workspace.manageUsage}>Manage usage</button></p>
+        {plans.length > 0 && <select aria-label="ChatGPT account" disabled={busy} value={account}
+          onChange={event => { setAccount(event.target.value); setIssue(null) }}>
+          <option value="">Add a ChatGPT account</option>
+          {plans.map(p => <option key={p.id} value={p.id}>
+            {p.label} · {status[p.planState!]}{workspace.profileId === p.id ? ' (selected)' : ''}
+          </option>)}
+        </select>}
+        {selected && <div className="actions">
+          {selected.planState !== 'disconnected' && selected.planState !== 'denied' &&
+            <button disabled={busy} onClick={signOut}>Sign out</button>}
+          {selected.planState === 'limited' && <button className="primary" disabled={busy}
+            onClick={workspace.manageUsage}>Manage usage</button>}
+          {(selected.available || selected.planState === 'limited') &&
+            <button className="secondary" disabled={busy} onClick={() => useProfile(account)}>
+              {selected.available ? 'Use account' : 'Refresh models'}
+            </button>}
+        </div>}
+        {selected?.planState === 'noPlan' && <p>Continue to request permission to use your ChatGPT plan.</p>}
+        {signingIn ? <div className="profile-row" role="status">
+          <LoaderCircle className="spin"/><div>Waiting for your browser…</div>
+          <button className="secondary" onClick={dismiss}>Cancel sign-in</button>
+        </div> : <button className="continue-chatgpt" onClick={signIn} disabled={busy || !protection}>
+          <img src={chatgptLogo} alt="" width="21" height="21"/>Continue with ChatGPT
+        </button>}
+      </section>}
+      {!signingIn && <section>
         <h3><KeyRound/>OpenAI API · separately billed</h3>
         {edit ? <form onSubmit={save} autoComplete="off">
           <label>Profile name<input name="label" required autoFocus maxLength={40} autoComplete="off"
@@ -97,7 +184,7 @@ export function ConnectionsDialog({ initial, workspace, close }: {
           </div>)}
           <button className="secondary" disabled={busy} onClick={() => { setEdit('new'); setIssue(null) }}><Plus/>Add API key</button>
         </>}
-      </section>
+      </section>}
     </div>
     <footer><ShieldCheck/><div>
       <strong>{protection === 'session' ? 'Session-only credentials' :
@@ -105,5 +192,6 @@ export function ConnectionsDialog({ initial, workspace, close }: {
       <p>{protection === 'session' && 'Secure storage is unavailable. Enter credentials again after quitting. '}
         Chat history is stored locally in an unencrypted database.</p>
     </div></footer>
+    </>}
   </dialog>
 }

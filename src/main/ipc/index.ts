@@ -41,6 +41,18 @@ export function installBridge(window: BrowserWindow, trustedURL: string, store: 
     cloud.removeKey(id)
     turns.cancelProfile(id)
   })
+  handle('signIn', async ({ profileId, enablePlan }) => {
+    const result = await cloud.signIn(profileId, enablePlan)
+    turns.cancelProfile(result.profile.id)
+    return result
+  })
+  handle('cancelSignIn', () => cloud.cancelSignIn())
+  handle('signOut', id => {
+    const signingOut = cloud.signOut(id)
+    turns.cancelProfile(id)
+    return signingOut
+  })
+  handle('manageUsage', () => cloud.usage())
   handle('models', id => connections.catalog(id))
   handle('preview', request => turns.preview(request))
   handle('decline', stamp => turns.decline(stamp))

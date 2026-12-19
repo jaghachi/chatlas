@@ -18,7 +18,7 @@ export function PreviewDialog({ preview, send, close, disabled }: {
       <button className="icon" onClick={close} aria-label="Close preview"><X /></button>
     </header>
     <div className="preview-meta">
-      <strong><ShieldCheck size={17}/> {route.profile.usage} · {route.profile.label}</strong>
+      <strong><ShieldCheck size={17}/> {route.profile.usage} · {route.profile.account ?? route.profile.label}</strong>
       <span>{route.model} · {route.profile.destination}</span>
       {remote && <span>Only the messages below will be sent. Review the full path before sharing.</span>}
       <span>Estimated input ≤ {estimate.toLocaleString()} tokens · {route.reserve.toLocaleString()} reserved for reply · {route.context.toLocaleString()} context</span>

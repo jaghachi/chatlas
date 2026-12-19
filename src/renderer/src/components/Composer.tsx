@@ -1,10 +1,11 @@
 import { useState, type RefObject } from 'react'
-import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, Eye, KeyRound, LoaderCircle, Pencil, RefreshCw, Server, Settings2, Square, X } from 'lucide-react'
+import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, Eye, KeyRound, LoaderCircle, Pencil, RefreshCw, Server, Settings2, Square, UserRound, X } from 'lucide-react'
 import { issues, type Change, type Profile, type TurnRequest } from '../../../core/contracts'
 import type { Workspace } from '../workspace'
 import { ConnectionsDialog, type SettingsPage } from './ConnectionsDialog'
 
 function labelFor(profile: Profile) {
+  if (profile.authorization === 'oauth') return profile.label
   return profile.authorization === 'none' ? 'Local · Ollama' : 'API key · ' + profile.label
 }
 
@@ -24,13 +25,17 @@ export default function Composer({ workspace, input, request, live, setText, can
     profiles, profile, profileId, chooseConnection } = workspace
   const [settings, setSettings] = useState<SettingsPage>()
   const local = profileId === 'ollama'
+  const plan = profile?.authorization === 'oauth'
   const connectionName = profile ? labelFor(profile) : 'Choose connection'
   const modelName = catalog?.names?.[model] ?? model
   const answering = request.action === 'answer'
   const editing = request.action === 'edit'
-  const missing = !catalog?.models.includes(model)
+  const missing = !workspace.ready
   const blocked = missing || working || (!answering && !request.text.trim())
-  const notice = issue ?? catalog?.issue ?? (missing && catalog ? local ? 'missing' : 'cloudModel' : null)
+  const limited = profile?.planState === 'limited'
+  const notice = issue ?? catalog?.issue ?? (limited ? 'planLimit' : missing && catalog ?
+    local ? 'missing' : plan && !profile.available ? 'signIn' : 'cloudModel' : null)
+  const manage = !local && (!profile?.available || notice === 'keyInvalid' || notice === 'signIn')
   const label = answering ? (retry ? 'Retry' : 'Answer again') : (editing ? 'Edit and send' : 'Send')
   return <div className="composer-area">
     {live?.saveFailed && <div className="notice" role="alert">
@@ -38,7 +43,9 @@ export default function Composer({ workspace, input, request, live, setText, can
     </div>}
     {notice && <div className="notice" role="alert">
       <AlertCircle/><span>{issues[notice]}</span>
-      {issue ? <button className="icon" aria-label="Dismiss error" onClick={() => setIssue(null)}><X/></button>
+      {notice === 'planLimit' ? <button className="primary" onClick={workspace.manageUsage}>Manage usage</button>
+        : issue ? <button className="icon" aria-label="Dismiss error" onClick={() => setIssue(null)}><X/></button>
+        : manage ? <button onClick={() => setSettings('settings')}>Settings</button>
         : <button disabled={refreshing} onClick={refresh}>Reconnect</button>}
     </div>}
     <div className="composer">
@@ -60,15 +67,16 @@ export default function Composer({ workspace, input, request, live, setText, can
         }} />}
       <div className="composer-tools">
         <label className="picker connection" title={connectionName}>
-          {local ? <Server/> : <KeyRound/>}<span>{connectionName}</span><ChevronDown/>
+          {local ? <Server/> : plan ? <UserRound/> : <KeyRound/>}<span>{connectionName}</span><ChevronDown/>
           <select aria-label="Connection" value={profileId} disabled={working} onChange={e => {
             const value = e.target.value
-            if (value === 'add') setSettings('add')
+            if (value === 'add' || value === 'plan') setSettings(value)
             else void chooseConnection(value)
           }}>
             {!profile && <option value={profileId} disabled>Choose connection</option>}
             {profiles.map(p => <option key={p.id} value={p.id}>{labelFor(p)}</option>)}
             <option value="add">OpenAI API · Add key…</option>
+            <option value="plan">ChatGPT plan · Sign in…</option>
           </select>
         </label>
         <button className="icon refresh" title="Manage connections" aria-label="Manage connections"
@@ -96,7 +104,8 @@ export default function Composer({ workspace, input, request, live, setText, can
       <span className={missing ? 'dot' : 'dot online'} />
       <span>{profile?.destination ?? (local ? 'http://127.0.0.1:11434' : 'Choose a connection to send')}</span>
       {local ? <span className="privacy"><Check size={13}/> Local only</span>
-        : profile && <strong className="privacy">{profile.usage}</strong>}
+        : profile && <strong className="privacy">{plan && !profile.available ? 'ChatGPT plan' : profile.usage}</strong>}
+      {plan && <button className="usage-link" onClick={workspace.manageUsage}>Manage usage</button>}
     </div>
     {settings && <ConnectionsDialog workspace={workspace} initial={settings} close={() => setSettings(undefined)}/>}
   </div>

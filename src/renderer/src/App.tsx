@@ -114,7 +114,7 @@ function App() {
       </header>
       <Transcript key={id} path={path} select={navigate} edit={edit} answer={answer}
         focusInput={focusInput} hasChildren={!!selectedId && snapshot.messages.some(m => m.parentId === selectedId)}
-        busy={!!snapshot.live || working || !workspace.catalog?.models.includes(model)}/>
+        busy={!!snapshot.live || working || !workspace.ready}/>
       <Composer input={input} workspace={workspace} request={request} live={snapshot.live} retry={!!retry}
         setText={text => setDrafts(previous => ({ ...previous, [key]: text }))}
         cancelEdit={() => dismissDraft(key)} submit={mode => void send(request, mode)}/>

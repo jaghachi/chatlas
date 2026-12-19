@@ -85,12 +85,28 @@ BEGIN SELECT RAISE(ABORT, 'Closed attempt'); END;
 // Called in the same exclusive startup transaction as crash recovery.
 export function migrate(db: DatabaseSync) {
   const version = db.prepare('PRAGMA user_version').get()!.user_version
-  check(version === 0 || version === 1, 'storage')
+  check(version === 0 || version === 1 || version === 2, 'storage')
   if (version === 0) {
     db.exec(schema)
     db.prepare('INSERT INTO profiles VALUES (?,?,?,?,?,?,?,NULL,0)').run(
       LOCAL.id, LOCAL.label, LOCAL.provider, LOCAL.destination, LOCAL.authorization, LOCAL.usage, LOCAL.account
     )
     db.exec('PRAGMA user_version = 1')
+  }
+  if (version !== 2) {
+    // The stable client mapping survives sign-out. No tokens or raw subject
+    // identifiers belong in the conversation archive.
+    db.exec(`
+      ALTER TABLE workspace ADD COLUMN hostId TEXT;
+      CREATE TABLE registrations (
+        profileId TEXT PRIMARY KEY REFERENCES profiles(id),
+        clientId TEXT NOT NULL UNIQUE,
+        subjectHash TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN
+          ('disconnected','authorized','noPlan','expired','denied','unsupported','limited')),
+        welcomed INTEGER NOT NULL CHECK(welcomed IN (0,1))
+      ) STRICT;
+      PRAGMA user_version = 2;
+    `)
   }
 }

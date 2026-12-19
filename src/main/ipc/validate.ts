@@ -17,14 +17,21 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'create':
     case 'profiles':
     case 'protection':
+    case 'cancelSignIn':
+    case 'manageUsage':
       check(value === undefined)
       break
     case 'open':
     case 'removeKey':
+    case 'signOut':
       check(uuid(value))
       break
     case 'decline':
       check(receipt(value))
+      break
+    case 'signIn':
+      record(value, ['profileId', 'enablePlan'])
+      check((uuid(value.profileId) || (value.profileId === null && !value.enablePlan)) && typeof value.enablePlan === 'boolean')
       break
     case 'saveKey':
       record(value, ['profileId', 'label', 'key'])

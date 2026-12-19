@@ -3,11 +3,28 @@ import type { StreamEvent } from '../../core/connections'
 import type { Input, Issue } from '../../core/contracts'
 import { check, Fault } from '../../core/errors'
 import { API, json, object, request, type Transport } from './http'
-import { apiModels } from './models'
+import { apiModels, planModels } from './models'
 
-function failure(value: unknown, status?: number): Issue {
+function failure(value: unknown, plan: boolean, status?: number): Issue {
   const error = object(value) && object(value.error) ? value.error : value
   const code = object(error) ? error.code ?? error.type : null
+  if (plan) {
+    switch (code) {
+      case 'subscription_sharing_user_not_eligible': return 'planUnsupported'
+      case 'subscription_sharing_usage_limit_exceeded': return 'planLimit'
+      case 'subscription_sharing_usage_unavailable':
+      case 'subscription_sharing_user_unavailable': return 'cloudBusy'
+      case 'subscription_sharing_unsupported_capability':
+        return object(error) && error.param === 'model' ? 'cloudModel' : 'planFeature'
+      case 'subscription_sharing_route_not_supported': return 'planConfiguration'
+      case 'chatpass_v2_scope_not_authorized':
+      case 'chatpass_v2_invalid_authorization_context': return 'noPlan'
+      case 'subscription_sharing_invalid_user':
+      case 'invalid_api_key': return 'signIn'
+      case 'token_revoked': return 'signInExpired'
+      case 'insufficient_quota': return 'planLimit'
+    }
+  }
   switch (code) {
     case 'invalid_api_key': return 'keyInvalid'
     case 'insufficient_quota':
@@ -22,18 +39,18 @@ function failure(value: unknown, status?: number): Issue {
     case 'content_filter':
     case 'content_policy_violation': return 'refused'
   }
-  if (status === 401) return 'keyInvalid'
-  if (status === 403) return 'apiDenied'
+  if (status === 401) return plan ? 'signIn' : 'keyInvalid'
+  if (status === 403) return plan ? 'planUnsupported' : 'apiDenied'
   if (status === 404) return 'cloudModel'
   if (status === 429) return 'rate'
   if (status && status >= 500) return 'cloudBusy'
   return 'cloudError'
 }
 
-async function accepted(response: Response) {
+async function accepted(response: Response, plan: boolean) {
   if (response.ok) return
   const body: unknown = await response.json().catch(() => null)
-  throw new Fault(failure(body, response.status))
+  throw new Fault(failure(body, plan, response.status))
 }
 
 async function* sse(body: ReadableStream<Uint8Array>) {
@@ -96,8 +113,9 @@ function safeText(value: unknown): asserts value is string {
   check(typeof value === 'string' && value.isWellFormed() && !value.includes('\0'), 'cloudStream')
 }
 
-async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<StreamEvent> {
+async function* events(body: ReadableStream<Uint8Array>, plan: boolean): AsyncGenerator<StreamEvent> {
   let text = ''
+  let bytes = 0
   let refused = false
   let reportedModel: string | undefined
   for await (const event of sse(body)) {
@@ -109,6 +127,8 @@ async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<StreamE
       case 'response.output_text.delta':
       case 'response.refusal.delta':
         safeText(event.delta)
+        bytes += Buffer.byteLength(event.delta)
+        check(bytes <= 4 * 1024 * 1024, 'cloudStream')
         refused ||= event.type === 'response.refusal.delta'
         text += event.delta
         yield { kind: 'text', text: event.delta, reportedModel }
@@ -116,7 +136,7 @@ async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<StreamE
       case 'error':
       case 'response.error':
       case 'response.failed':
-        yield { kind: 'end', status: 'failed', failure: failure(response ?? event), reportedModel }
+        yield { kind: 'end', status: 'failed', failure: failure(response ?? event, plan), reportedModel }
         return
       case 'response.incomplete':
       case 'response.completed': {
@@ -125,6 +145,7 @@ async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<StreamE
         if (completed || response.output !== undefined) {
           const final = visible(response.output)
           safeText(final.text)
+          check(Buffer.byteLength(final.text) <= 4 * 1024 * 1024, 'cloudStream')
           if (final.text || completed) {
             // Checkpointed partials are append-only. Never duplicate a final
             // snapshot or silently alter already displayed content.
@@ -154,23 +175,24 @@ async function* events(body: ReadableStream<Uint8Array>): AsyncGenerator<StreamE
 export class Responses {
   constructor(private readonly transport: Transport = fetch) {}
 
-  async models(token: string, signal: AbortSignal) {
+  async models(token: string, signal: AbortSignal, plan = false) {
     const response = await request(this.transport, API + '/models', {
       method: 'GET', headers: { Authorization: 'Bearer ' + token }, signal
     }, 20_000)
-    await accepted(response)
-    return apiModels(await json(response, 'catalog'))
+    await accepted(response, plan)
+    const body = await json(response, 'catalog')
+    return plan ? planModels(body) : apiModels(body)
   }
 
-  async *stream(token: string, model: string, input: readonly Input[], signal: AbortSignal) {
+  async *stream(token: string, model: string, input: readonly Input[], signal: AbortSignal, plan = false) {
     // Exactly one fetch, with explicit history. Do not replay an uncertain POST.
     const response = await request(this.transport, API + '/responses', {
       method: 'POST', signal,
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify({ model, input: input.map(({ role, content }) => ({ role, content })), stream: true, store: false })
     }, 10 * 60_000)
-    await accepted(response)
+    await accepted(response, plan)
     check(response.body && /^text\/event-stream(?:;|$)/i.test(response.headers.get('content-type') ?? ''), 'cloudStream')
-    yield* events(response.body)
+    yield* events(response.body, plan)
   }
 }

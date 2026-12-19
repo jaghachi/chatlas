@@ -30,7 +30,7 @@ export class Connections {
     private readonly remote?: RemoteConnections) {}
 
   profiles() {
-    return [this.profile(LOCAL.id), ...this.remote?.profiles() ?? []]
+    return [this.profile(LOCAL.id), ...(this.remote?.profiles() ?? [])]
   }
 
   private profile(id: string): Profile {

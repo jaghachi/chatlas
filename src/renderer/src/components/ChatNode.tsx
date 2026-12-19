@@ -37,7 +37,9 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
       </p>
       {m.generation && <div className="card-model"
         title={[m.generation.usage, m.generation.label, m.generation.model].join(' · ')}>
-        {m.generation.provider === 'ollama' ? m.generation.usage : m.generation.label} · {m.generation.model}
+        <span>{m.generation.provider === 'ollama' ? m.generation.usage :
+          m.generation.account ? m.generation.label : 'API · ' + m.generation.label}</span>
+        <span>· {m.generation.model}</span>
       </div>}
     </div>
     {count > 0 && <button className="fold nodrag nopan"
