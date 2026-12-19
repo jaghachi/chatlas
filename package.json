@@ -11,9 +11,9 @@
   },
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev",
+    "dev": "install-electron && electron-vite dev",
     "build": "npm run typecheck && electron-vite build",
-    "preview": "electron-vite preview",
+    "preview": "install-electron && electron-vite preview",
     "dist": "npm run build && electron-builder",
     "dist:win": "npm run build && electron-builder --win",
     "dist:mac": "npm run build && electron-builder --mac",
@@ -116,7 +116,6 @@
   "overrides": {
     "@electron/rebuild": {
       "node-gyp": "13.2.0"
-    },
-    "electron@40.2.1": true
+    }
   }
 }

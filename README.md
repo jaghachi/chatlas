@@ -78,14 +78,14 @@ Look for `Ollama cloud disabled: true` in the server output. Disconnect external
 
 ## Run from source
 
-Use [Node.js 24](https://nodejs.org/) with npm and a desktop session. Run these commands from the repository root.
+Use [Node.js 24](https://nodejs.org/) (24.15.0 or newer in the 24.x line) with npm and a desktop session. Run these commands from the repository root.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-After pulling an update that changes the lockfile, close Chatvas and run `npm ci` again before `npm run dev`. The manifest permits the locked Electron runtime installer. If an installation policy disabled package scripts and the launcher reports `Electron uninstall`, run `node node_modules/electron/install.js` from this directory to install the runtime.
+After pulling an update that changes the lockfile, close Chatvas and run `npm ci` again before `npm run dev`. Electron 45 downloads its desktop runtime on first use. Both `npm run dev` and `npm run preview` run the bundled `install-electron` command before electron-vite looks for the executable. The first launch needs internet access unless the binary is already cached. Later launches reuse the installed runtime.
 
 For a production build and an unpacked application in `release/`, run `npm run pack:dir`. For installers, use the command for your target OS. These commands build locally with publishing disabled.
 
