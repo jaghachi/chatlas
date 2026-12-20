@@ -110,6 +110,53 @@ test('entire branching fixture: preview = stored path = provider input, with uni
   assert.deepEqual(changes.map(c => c.sequence), changes.map((_,i) => i + 1))
 })
 
+test('custom context is a frozen subset of the tree, independent of its insertion point', async t => {
+  const { id, store, calls, turns, prepare, events, changes } = fixture(t)
+  const run = async (req: TurnRequest, result: string) => {
+    events(text(result), complete)
+    const payload = await prepare(req)
+    await turns.start(payload)
+    await eventually(() => !store.hasOpen(id))
+    return store.byOperation(payload.operationId)!
+  }
+  const first = await run(request(id, null, 'original'), 'answer one')
+  const sibling = await run(request(id, first.promptId, '', 'answer'), 'answer two')
+  const child = await run(request(id, sibling.answerId, 'private prompt'), 'private answer')
+  const foreign = await run(request(store.create()), 'other conversation')
+  const req = { ...request(id, first.answerId, 'combine'), tuning: { instructions: 'Be concise' },
+    contextIds: [sibling.answerId, first.answerId, first.promptId] }
+  const preview = await turns.preview(req)
+  assert.equal(preview.messages[0]!.role, 'system')
+  assert.match(preview.messages[0]!.content, /^Be concise\n\nConversation tree/)
+  assert.match(preview.messages[0]!.content, /1 → root, 2 → 1, 3 → 1, 4 → 2/)
+  assert.deepEqual(preview.messages.slice(1).map(m => m.content), ['original','answer one','answer two','combine'])
+  const payload = { ...req, stamp: preview.stamp, operationId: randomUUID() }
+  await assert.rejects(turns.start({ ...payload, contextIds: [first.promptId] }), { issue: 'changed' })
+  assert.equal(calls.length, 4)
+  events(text('combined'), complete)
+  await turns.start(payload)
+  await eventually(() => !store.hasOpen(id))
+  const attempt = store.byOperation(payload.operationId)!
+  assert.deepEqual(attempt.inputIds, [first.promptId, first.answerId, sibling.answerId, attempt.promptId])
+  assert.equal(store.read(id).messages.find(m => m.id === attempt.promptId)!.parentId, first.answerId)
+  assert.deepEqual(calls.at(-1)!.input, preview.messages.map(({ role, content }) => ({ role, content })))
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)!.input), /private|[a-f0-9]{8}-[a-f0-9]{4}/)
+  await assert.rejects(turns.start({ ...payload, contextIds: [] }), { issue: 'conflict' })
+  const empty = { ...request(id, child.answerId, 'just this'), contextIds: [] }
+  assert.deepEqual((await turns.preview(empty)).messages.map(m => m.content), ['just this'])
+  const edit = { ...request(id, child.promptId, 'replacement', 'edit'), contextIds: [sibling.answerId] }
+  assert.deepEqual((await turns.preview(edit)).messages.map(m => m.content), ['answer two','replacement'])
+  const retry = { ...request(id, first.promptId, '', 'answer'), contextIds: [sibling.answerId] }
+  assert.deepEqual((await turns.preview(retry)).messages.slice(1).map(m => m.content), ['answer two','original'])
+  for (const ids of [[foreign.answerId], [randomUUID()], [first.promptId], [sibling.answerId, sibling.answerId]]) {
+    await assert.rejects(turns.preview({ ...retry, contextIds: ids }), { issue: 'history' })
+  }
+  events(text('partial'), { kind: 'end', status: 'failed', failure: 'provider' })
+  const failed = await turns.start(await prepare(empty))
+  await eventually(() => changes.at(-1)?.status === 'failed')
+  await assert.rejects(turns.preview({ ...empty, contextIds: [failed.answerId] }), { issue: 'unfinished' })
+})
+
 test('double click, operation replay and conflict, isolation across conversations and delayed events', async t => {
   const { id, store, calls, turns, prepare, pause, events, changes } = fixture(t)
   const req = await prepare(request(id))

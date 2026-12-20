@@ -51,7 +51,7 @@ test('real offline Ollama: complete tree, stop, retry and restart', { timeout: 4
     await previewSend('Name a different color in one word.', [0,2])
     await check(8, [0,2,6])
     await pick(3)
-    await button(page, 'Edit and send').last().click()
+    await page.locator('.tree-card.current').getByRole('button', { name: 'Edit', exact: true }).click()
     await previewSend('Use the second color in a short sentence.', [0,1])
     await check(10, [0,1,8])
     assert.equal(rows()[8]!.parentId, rows()[3]!.parentId)
@@ -69,7 +69,7 @@ test('real offline Ollama: complete tree, stop, retry and restart', { timeout: 4
     await button(page, 'Fit to view').click()
     const root = await card(page, 0).boundingBox()
     assert.ok(root)
-    await page.mouse.move(root.x + 10, root.y + 10)
+    await page.mouse.move(root.x + 10, root.y + root.height / 2)
     await page.mouse.down()
     await page.mouse.move(root.x + 34, root.y + 23, { steps: 8 })
     await page.mouse.up()
@@ -92,7 +92,7 @@ test('real offline Ollama: complete tree, stop, retry and restart', { timeout: 4
     await pick(2)
     restoreId = String(rows()[2]!.id)
     assert.equal(counts(), 8)
-    assert.equal(await page.locator('.message').count(), 2)
+    assert.equal(await page.locator('.tree-card.ancestor').count(), 2)
     t.diagnostic('Stop saved a partial reply and explicit retry completed as a sibling.')
   } finally { await close() }
 
@@ -100,14 +100,14 @@ test('real offline Ollama: complete tree, stop, retry and restart', { timeout: 4
   try {
     await settled(restored.page, 13, 'completed')
     assert.equal(restored.counts(), 8)
-    assert.equal(await restored.page.locator('.message').last().getAttribute('data-message-id'), restoreId)
-    assert.equal(await restored.page.locator('.message-model').textContent(), 'Local · ' + model)
+    assert.equal(await restored.page.locator('.tree-card.current').getAttribute('data-message-id'), restoreId)
+    assert.equal(await restored.page.locator('.tree-card.ancestor .message-model').textContent(), 'Local · ' + model)
     assert.equal(restored.rows()[11]!.status, 'cancelled')
     const nextModel = process.env.CHATVAS_TEST_SECOND_MODEL || model
     const modelSelect = restored.page.getByLabel('Model', { exact: true })
     await modelSelect.selectOption(nextModel)
     assert.equal(restored.counts(), 8)
-    assert.equal(await restored.page.locator('.message-model').textContent(), 'Local · ' + model)
+    assert.equal(await restored.page.locator('.tree-card.ancestor .message-model').textContent(), 'Local · ' + model)
     const followUp = 'Name one more color. Reply in one word.'
     await restored.page.fill('textarea', followUp)
     await button(restored.page, 'Preview context').click()
@@ -128,7 +128,7 @@ test('real offline Ollama: complete tree, stop, retry and restart', { timeout: 4
     assert.equal(JSON.parse(String(attempt.route)).model, nextModel)
     assert.equal(attempt.status, 'completed')
     assert.equal(attempt.answerId, after[14]!.id)
-    assert.deepEqual(await restored.page.locator('.message-model').allTextContents(),
+    assert.deepEqual(await restored.page.locator('.tree-card.ancestor .message-model').allTextContents(),
       ['Local · ' + model, 'Local · ' + nextModel])
     assert.equal(restored.db.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok')
     assert.deepEqual(restored.db.prepare('PRAGMA foreign_key_check').all(), [])

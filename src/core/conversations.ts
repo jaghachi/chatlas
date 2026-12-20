@@ -60,14 +60,35 @@ export function buildContext(messages: readonly Message[], request: TurnRequest)
   }
 
   const path = ancestry(byId, parentId)
-  const inputs: (Input & { id: string | null })[] = path.map(m => {
+  let history = path
+  if (request.contextIds !== undefined) {
+    // Resolve IDs against this archive in creation order, regardless of click order.
+    const selected = new Set(request.contextIds)
+    check(selected.size === request.contextIds.length && (!existingPrompt || !selected.has(existingPrompt)), 'history')
+    history = messages.filter(m => selected.has(m.id))
+    check(history.length === selected.size, 'history')
+  }
+  const inputs: (Input & { id: string | null })[] = history.map(m => {
     check(m.status === 'completed', 'unfinished')
     return { id: m.id, role: m.role, content: m.text }
   })
   const text = existingPrompt === null ? request.text : target!.text
   check(text.trim() && !text.includes('\0') && text.isWellFormed(), 'draft')
   inputs.push({ id: existingPrompt, role: 'user', content: text })
-  return { parentId, existingPrompt, inputs }
+  // Keep ordinary paths verbatim. For a handoff across branches, describe the
+  // links with request-local numbers only. Never include an unchecked message.
+  let branchGuide = ''
+  const ancestors = new Set(path.map(m => m.id))
+  if (history.some(m => !ancestors.has(m.id))) {
+    const numbers = new Map(history.map((m, i) => [m.id, i + 1]))
+    if (existingPrompt) numbers.set(existingPrompt, inputs.length)
+    const parent = (id: string | null) => id === null ? 'root' : numbers.get(id) ?? 'omitted'
+    const links = history.map((m, i) => `${i + 1} → ${parent(m.parentId)}`)
+    links.push(`${inputs.length} → ${parent(parentId)}`)
+    branchGuide = 'Conversation tree. Number the non-system messages in order starting at 1. ' +
+      'Each pair is message → parent. Siblings are alternatives. Answer the final user message.\n' + links.join(', ')
+  }
+  return { parentId, existingPrompt, inputs, branchGuide }
 }
 
 const encoder = new TextEncoder()

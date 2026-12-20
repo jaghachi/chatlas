@@ -9,6 +9,118 @@ import { pending } from './helpers'
 import { stub } from './stub'
 import { API } from '../src/main/providers/http'
 import { SQLiteStore } from '../src/main/storage'
+import type { Profile, StartRequest, TurnRequest } from '../src/core/contracts'
+
+test('in-tree draft sends checked branches once, including folded children, without changing parent', async t => {
+  const service = await stub(t)
+  const { page, rows, db, close } = await desktop(temporaryProfile(t))
+  try {
+    const draft = page.locator('.react-flow__node-draft')
+    assert.equal(await draft.locator('.composer').count(), 1)
+    assert.equal(await page.locator('.transcript').count(), 0)
+    await send(page, 'Compare alternatives')
+    await settled(page, 2)
+    await button(page, 'Answer again').click()
+    await settled(page, 3)
+    const first = page.locator('.tree-card').nth(1)
+    const second = page.locator('.tree-card').nth(2)
+    const top = () => first.locator('..').evaluate(el => (el as HTMLElement).style.transform.split(',')[1])
+    const before = await top()
+    await send(page, 'Extra detail')
+    await settled(page, 5)
+    assert.equal(await top(), before)
+    await button(page, 'Fit to view').click()
+    await second.getByRole('button', { name: 'Collapse branch' }).click()
+    await first.getByText('Branch here').click()
+    await page.fill('textarea', 'Handoff')
+    await page.getByLabel('Include node 3', { exact: true }).check()
+    assert.equal(await first.getAttribute('data-message-id'), await page.locator('.tree-card.current').getAttribute('data-message-id'))
+    assert.equal(await page.inputValue('textarea'), 'Handoff')
+    await button(page, 'Choose context').click()
+    const branch = draft.getByLabel('Include branch from message 3')
+    assert.ok(await branch.evaluate(el => (el as HTMLInputElement).indeterminate))
+    await button(page, 'Whole tree').click()
+    assert.ok(await branch.isChecked())
+    await branch.uncheck()
+    assert.ok(!await draft.getByLabel('Include message 5', { exact: false }).isChecked())
+    await branch.check()
+    await draft.getByLabel('Include message 4', { exact: false }).uncheck()
+    await button(page, 'Choose context').click()
+    await second.getByText('Branch here').click()
+    assert.equal(await page.inputValue('textarea'), '')
+    await first.getByText('Branch here').click()
+    assert.equal(await page.inputValue('textarea'), 'Handoff')
+    await button(page, 'Preview context').click()
+    await page.locator('dialog[open]').waitFor()
+    const preview = await page.locator('dialog pre').allTextContents()
+    const prior = rows()
+    assert.match(preview[0]!, /1 → root, 2 → 1, 3 → 1, 4 → omitted, 5 → 2/)
+    assert.deepEqual(preview.slice(1), [prior[0]!.text, prior[1]!.text, prior[2]!.text, prior[4]!.text, 'Handoff'])
+    await button(page, 'Cancel').click()
+    assert.equal(service.requests.length, 3)
+    await page.locator('textarea').press('Enter')
+    await t.waitFor(() => assert.equal(rows()[6]?.status, 'completed'))
+    assert.equal(service.requests.length, 4)
+    assert.deepEqual(service.requests[3]!.messages.map(m => m.content), preview)
+    assert.equal(rows()[5]!.parentId, prior[1]!.id)
+    const saved = db.prepare('SELECT inputIds FROM attempts ORDER BY rowid DESC LIMIT 1').get()!
+    assert.deepEqual(JSON.parse(String(saved.inputIds)), [0,1,2,4,5].map(i => rows()[i]!.id))
+    await button(page, 'Choose context').click()
+    await button(page, 'Clear').click()
+    await page.fill('textarea', 'No history')
+    await button(page, 'Preview context').click()
+    await page.locator('dialog[open]').waitFor()
+    assert.deepEqual(await page.locator('dialog pre').allTextContents(), ['No history'])
+  } finally { await close() }
+})
+
+test('one Send or Enter starts a remote request, preview remains optional and cancel preserves the draft', async t => {
+  await stub(t)
+  const { page, app, close } = await desktop(temporaryProfile(t))
+  try {
+    await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('[aria-label="Model"]')?.value)
+    // Simulate the remote bridge in this disposable app. Exercise the real
+    // renderer without a key, a browser sign-in or a network request.
+    const apiId = randomUUID()
+    const planId = randomUUID()
+    const sent = await app.evaluateHandle(({ ipcMain }, { apiId, planId }) => {
+      const calls: StartRequest[] = []
+      const profiles = [apiId, planId].map((id, i): Profile => ({
+        id, label: i ? 'Test plan' : 'Test key', provider: 'openai', destination: 'fixture.invalid',
+        authorization: i ? 'oauth' : 'apiKey', available: true, usage: 'Test', account: i ? 'Account 1' : null
+      }))
+      for (const name of ['profiles','models','preview','start']) ipcMain.removeHandler('chatvas:' + name)
+      ipcMain.handle('chatvas:profiles', () => ({ ok: true, value: profiles }))
+      ipcMain.handle('chatvas:models', (_, id) => ({ ok: true, value: {
+        profile: profiles.find(p => p.id === id), models: ['test-model'], issue: null
+      } }))
+      ipcMain.handle('chatvas:preview', (_, req: TurnRequest) => ({ ok: true, value: {
+        route: { profile: profiles.find(p => p.id === req.profileId), model: req.model, reserve: 100, context: 8000 },
+        stamp: 'a'.repeat(64), estimate: 10, messages: [{ role: 'user', content: req.text, id: null }]
+      } }))
+      ipcMain.handle('chatvas:start', (_, req: StartRequest) => {
+        calls.push(req)
+        return { ok: false, issue: 'cloudOffline' }
+      })
+      return calls
+    }, { apiId, planId })
+    await button(page, 'Refresh models').click()
+    for (const id of [apiId, planId]) {
+      await page.getByLabel('Connection', { exact: true }).selectOption(id)
+      await page.fill('textarea', 'One click')
+      await button(page, 'Preview context').click()
+      await page.locator('dialog[open]').waitFor()
+      await button(page, 'Cancel').click()
+      assert.equal(await page.inputValue('textarea'), 'One click')
+      if (id === apiId) await button(page, 'Send').click()
+      else await page.locator('textarea').press('Enter')
+      await page.getByRole('alert').waitFor()
+      assert.equal(await page.locator('dialog[open]').count(), 0)
+    }
+    assert.deepEqual((await sent.jsonValue()).map(r => [r.profileId, r.confirmed, r.text, r.stamp]),
+      [apiId, planId].map(id => [id, true, 'One click', 'a'.repeat(64)]))
+  } finally { await close() }
+})
 
 test('a failed plan reply and expired account lead to sign-in for the same account without a resend', async t => {
   const service = await stub(t)
@@ -99,7 +211,7 @@ test('Electron branching, drafts, cancel, retry, restart and immutable history',
     assert.ok(inside, 'siblings should fit at default window size')
     await card(page, 1).focus()
     await page.keyboard.press('Enter')
-    assert.equal(await page.locator('.message-model').textContent(), 'Local · test:1')
+    assert.equal(await page.locator('.tree-card.ancestor .message-model').textContent(), 'Local · test:1')
     await page.fill('textarea', 'U2')
     await card(page, 2).click()
     assert.equal(await page.inputValue('textarea'), '')
@@ -123,7 +235,7 @@ test('Electron branching, drafts, cancel, retry, restart and immutable history',
     await settled(page, 8)
     await button(page, 'Fit to view').click()
     await card(page, 3).click()
-    await button(page, 'Edit and send').last().click()
+    await page.locator('.tree-card.current').getByRole('button', { name: 'Edit', exact: true }).click()
     assert.equal(await page.inputValue('textarea'), 'U2')
     await page.fill('textarea', 'U2 edited')
     await button(page, 'Preview context').click()
@@ -144,19 +256,22 @@ test('Electron branching, drafts, cancel, retry, restart and immutable history',
     await button(page, 'Zoom out').click()
     await button(page, 'Zoom in').click()
     await button(page, 'Fit to view').click()
+    await page.locator('.tree-card').first().waitFor()
+    await card(page, 0).hover()
     const target = await card(page, 0).boundingBox()
     assert.ok(target)
-    await page.mouse.move(target.x + 10, target.y + 10)
+    await page.mouse.move(target.x + 10, target.y + target.height / 2)
     await page.mouse.down()
     await page.mouse.move(target.x + 52, target.y + 20, { steps: 7 })
     await page.mouse.up()
-    await page.waitForTimeout(180)
+    await t.waitFor(() => assert.ok(JSON.parse(String(db.prepare('SELECT data FROM views').get()!.data))
+      .positions[messages[0]!.id as string]))
     const view = JSON.parse(String(db.prepare('SELECT data FROM views').get()!.data))
     assert.ok(view.positions[messages[0]!.id as string])
     assert.equal(counts(), 6)
     assert.deepEqual(rows(), messages)
     await card(page, 1).click()
-    await button(page, 'Continue here').last().click()
+    await page.locator('.tree-card.current').getByRole('button', { name: 'Branch here' }).last().click()
     await send(page, '[slow] U4')
     await settled(page, 12, 'streaming')
     await button(page, 'Fit to view').click()
@@ -166,6 +281,7 @@ test('Electron branching, drafts, cancel, retry, restart and immutable history',
     await settled(page, 12, 'cancelled')
     assert.equal(await page.inputValue('textarea'), 'keep this draft')
     assert.ok(rows()[11]!.text)
+    await button(page, 'Fit to view').click()
     await card(page, 11).click()
     assert.equal(await page.locator('textarea').count(), 0)
     await page.locator('.message-actions').last().getByText('Retry').click()
@@ -190,16 +306,16 @@ test('Electron branching, drafts, cancel, retry, restart and immutable history',
         const row = archive.find(item => item.id === id)!
         return { role: row.role, content: row.text }
       })
-      assert.ok(JSON.stringify(body.messages) === JSON.stringify(expected), 'HTTP request must be the exact frozen path')
+      assert.ok(JSON.stringify(body.messages) === JSON.stringify(expected), 'HTTP request must match the selected context')
       assert.equal(body.model, JSON.parse(String(attempt.route)).model + ':local')
     })
     await button(page, 'New conversation').click()
     await page.waitForFunction(() => document.querySelectorAll('.message').length === 0)
     await page.fill('textarea', 'second draft')
     await page.locator('nav button').filter({ hasText: 'U1' }).click()
-    await page.locator('.message-model').waitFor()
+    await page.locator('.tree-card.ancestor .message-model').waitFor()
     assert.equal((await page.inputValue('textarea')).length, 45000)
-    assert.equal(await page.locator('.message').count(), 2)
+    assert.equal(await page.locator('.tree-card.ancestor').count(), 2)
     await button(page, 'Midnight').click()
     await button(page, 'Hide tree').click()
     await button(page, 'Show tree').click()
@@ -219,8 +335,8 @@ test('Electron branching, drafts, cancel, retry, restart and immutable history',
   try {
     await settled(restored.page, 13, 'cancelled')
     assert.equal(restored.counts(), 8)
-    assert.equal(await restored.page.locator('.message').last().getAttribute('data-message-id'), selected)
-    assert.equal(await restored.page.locator('.message-model').textContent(), 'Local · test:1')
+    assert.equal(await restored.page.locator('.tree-card.current').getAttribute('data-message-id'), selected)
+    assert.equal(await restored.page.locator('.tree-card.ancestor .message-model').textContent(), 'Local · test:1')
     assert.equal(await restored.page.locator('.workspace').getAttribute('data-theme'), 'midnight')
     assert.equal(await restored.page.locator('nav .file-row > button[title]').count(), 2)
     assert.deepEqual(restored.db.prepare('PRAGMA foreign_key_check').all(), [])
@@ -383,13 +499,13 @@ test('returning during the final model check shows the committed turn without an
     await button(page, 'New conversation').click()
     await page.locator('.welcome').waitFor()
     await page.locator('nav button').filter({ hasText: 'First question' }).click()
-    await page.locator('.message-model').waitFor()
+    await page.locator('.tree-card.ancestor .message-model').waitFor()
     assert.equal(counts(), 1)
     gate.resolve()
     await t.waitFor(() => counts() === 2 && rows()[3]?.status === 'completed')
     await settled(page, 4, 'completed', 5000)
     assert.equal(rows()[2]!.parentId, parent)
-    assert.equal(await page.locator('.message').last().getAttribute('data-message-id'), rows()[3]!.id)
+    assert.equal(await page.locator('.tree-card.current').getAttribute('data-message-id'), rows()[3]!.id)
     assert.equal(service.requests.length, 2)
   } finally { gate.resolve(); await close() }
 })

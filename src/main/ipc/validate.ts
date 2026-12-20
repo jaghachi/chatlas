@@ -105,6 +105,11 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'preview':
     case 'start': {
       const remote = typeof value === 'object' && value && 'profileId' in value && value.profileId !== 'ollama'
+      const selected = value && typeof value === 'object' && 'contextIds' in value
+      if (selected) {
+        const ids = value.contextIds
+        check(Array.isArray(ids) && ids.length <= 50000 && ids.every(uuid) && new Set(ids).size === ids.length)
+      }
       const tuned = value && typeof value === 'object' && 'tuning' in value
       if (tuned) {
         const options = value.tuning
@@ -117,7 +122,8 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
             key === 'topK' && Number.isInteger(v) && v >= 1 && v <= 1000), 'tuning')
         }
       }
-      record(value, [...(tuned ? ['tuning'] : []),'conversationId','targetId','action','text','model','profileId',
+      record(value, [...(selected ? ['contextIds'] : []), ...(tuned ? ['tuning'] : []),
+        'conversationId','targetId','action','text','model','profileId',
         ...(method === 'start' ? ['operationId','stamp', ...(remote ? ['confirmed'] : [])] : [])])
       check(uuid(value.conversationId) && (value.targetId === null || uuid(value.targetId)))
       check(value.action === 'continue' || value.action === 'answer' || value.action === 'edit')

@@ -40,11 +40,15 @@ test('1,000 messages: branch selection, typing, streaming, panning and layout co
     assert.equal(await page.locator('.count').textContent(), '1000')
     const visible = await page.locator('.tree-card').count()
     const initial = await metrics()
-    t.diagnostic('Initial visible cards: ' + visible + '. Dagre measurements in ms: ' + initial.join(', '))
+    t.diagnostic('Initial visible cards: ' + visible + '. Tree layout timings in ms: ' + initial.join(', '))
     assert.ok(visible > 1 && visible < 1000)
     const switches = []
     for (const index of [6,5,6,5,6,5]) {
       const id = turns[index]!.answerId
+      // Each saved card now holds the full reply. Include the adjacent
+      // branch and its new draft in the viewport before timing the click.
+      await button(page, 'Zoom out').click()
+      await button(page, 'Zoom out').click()
       await page.locator(`.react-flow__node[data-id="${id}"] .card-target`).waitFor()
       const duration = await page.evaluate(async id => {
         const start = performance.now()
@@ -52,14 +56,16 @@ test('1,000 messages: branch selection, typing, streaming, panning and layout co
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
         return performance.now() - start
       }, id)
-      assert.equal(await page.locator('.message').last().getAttribute('data-message-id'), id)
+      assert.equal(await page.locator('.tree-card.current').getAttribute('data-message-id'), id)
       switches.push(Math.round(duration))
     }
     t.diagnostic('Branch click to second animation frame in ms: ' + switches.join(', '))
     assert.equal(service.requests.length, 0)
     await send(page, '[slow] stream')
     await button(page, 'Stop').waitFor()
-    await button(page, 'Continue here').last().click()
+    await button(page, 'Zoom out').click()
+    await button(page, 'Zoom out').click()
+    await page.locator('.tree-card.ancestor:not(.current)').getByRole('button', { name: 'Branch here' }).last().click()
     await page.locator('textarea').waitFor()
     await page.waitForTimeout(800)
     const before = await metrics()

@@ -162,7 +162,7 @@ export function ConnectionsDialog({ initial, workspace, close }: {
             placeholder="Personal project" defaultValue={edit === 'new' ? '' : edit.label}/></label>
           <label>API key<input name="secret" type="password" spellCheck={false} required maxLength={1024}
             placeholder={edit === 'new' ? 'Enter your API key' : 'Enter a replacement key'} autoComplete="new-password"/></label>
-          <p>Saving checks available models at api.openai.com. Messages are shared only after you confirm a preview.</p>
+          <p>Saving checks available models at api.openai.com. Sending a prompt shares it and your selected context with OpenAI.</p>
           <div className="actions">
             <button type="button" className="secondary" disabled={busy} onClick={() => { setEdit(null); setIssue(null) }}>Cancel</button>
             <button className="primary" disabled={busy || !protection} type="submit">Save and use</button>

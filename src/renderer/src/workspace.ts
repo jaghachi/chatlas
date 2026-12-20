@@ -150,9 +150,12 @@ export function useWorkspace() {
       const data = reviewed ?? unwrap(await api.preview(request))
       // Browsing during a slow metadata lookup invalidates the pending preview.
       // Once start has been requested the coordinator owns the exact target.
-      if (token !== nav.current || revision !== selectionRevision.current) return false
       const remote = data.route.profile.authorization !== 'none'
-      if (mode === 'preview' || (remote && !reviewed)) {
+      if (token !== nav.current || revision !== selectionRevision.current) {
+        if (remote) void api.decline(data.stamp)
+        return false
+      }
+      if (mode === 'preview') {
         setPreview({ request, data })
         return false
       }

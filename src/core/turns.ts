@@ -22,13 +22,14 @@ const identity = ({ conversationId, attemptId, answerId }: AttemptRef): AttemptR
   ({ conversationId, attemptId, answerId })
 
 function fingerprint(r: TurnRequest) {
-  return hash([r.conversationId, r.action, r.targetId, r.text, r.profileId, r.model, r.tuning])
+  return hash([r.conversationId, r.action, r.targetId, r.text, r.profileId, r.model, r.tuning,
+    ...(r.contextIds === undefined ? [] : [r.contextIds])])
 }
 
 export class Turns {
   private readonly active = new Map<string, Live>()
-  // Only one review dialog can be open in the workspace. Its random, single-use
-  // receipt covers the actual history, account, catalog version and model.
+  // A direct send and an optional preview both bind a single-use receipt
+  // to the actual history, account, catalog version and model.
   private review?: { stamp: string; digest: string; expires: number }
   private sequence = 0
   private closing = false
@@ -51,8 +52,8 @@ export class Turns {
     // Validate locally before even asking for model metadata.
     const context = buildContext(messages, request)
     const route = await this.connections.resolve(request.profileId, request.model)
+    const { instructions, ...settings } = request.tuning ?? {}
     if (request.tuning) {
-      const { instructions, ...settings } = request.tuning
       const local = route.profile.authorization === 'none'
       check(!settings.effort || route.efforts?.includes(settings.effort), 'tuning')
       check(local || settings.topK === undefined, 'tuning')
@@ -63,8 +64,9 @@ export class Turns {
         route.reserve = settings.limit
       }
       route.tuning = settings
-      if (instructions) context.inputs.unshift({ id: null, role: 'system', content: instructions })
     }
+    const system = [instructions, context.branchGuide].filter(Boolean).join('\n\n')
+    if (system) context.inputs.unshift({ id: null, role: 'system', content: system })
     const estimate = estimateContext(context.inputs, route)
     const stamp = hash([fingerprint(request), context.inputs, route, estimate])
     const preview: Preview = { messages: context.inputs, route, estimate, stamp }

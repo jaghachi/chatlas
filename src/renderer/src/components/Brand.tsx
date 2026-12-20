@@ -34,6 +34,6 @@ export function EmptyChat() {
       </g>)}
     </svg>
     <h1>Start a conversation</h1>
-    <p>Ask a question, then try different replies and follow each idea on its own branch.</p>
+    <p>Start with a question. Branch from any reply and choose what to send with your next message.</p>
   </div>
 }

@@ -1,8 +1,8 @@
 # Chatvas
 
-Chatvas is an open-source desktop workspace for branching conversations. Compare a local Ollama answer with an OpenAI API answer to the same prompt, then continue either branch with an eligible ChatGPT plan. One transcript follows the selected path through a tree of saved messages.
+Chatvas is an open-source desktop workspace for branching conversations. Read messages directly on the tree, branch from an earlier reply and choose which messages to send to the next model. Each draft is a new node with its own context controls, connection picker and model settings.
 
-![The Chatvas workspace with saved conversations, the composer and the conversation tree](docs/images/phase-1a-workspace.png)
+![A Chatvas draft with two answers checked for context under the same question](docs/images/branch-context.png)
 
 **Phase 1** targets Ubuntu and Windows x64. The installer retains the **Chat Nodes Canvas** name and application ID. Local chat works without a cloud account, key or separate service beyond Ollama. Both cloud connections are optional. See the [verification report](docs/phase-1-verification.md) for tested platforms and the limits of the cloud fixtures.
 
@@ -26,7 +26,7 @@ Open **Manage connections** beside the Connection picker. You can also choose **
 
 Choose the connection and model for your **next** reply. Selecting a remote profile looks up available models. That lookup sends no messages and generates no reply. The app shows a conservative subset of compatible models with a known context budget. Leave secrets out of profile names and chat messages. Chatvas takes keys only in the settings form and does not read a key from the environment.
 
-Every remote send, regeneration and retry opens a sharing preview. Review the exact messages, model, profile, destination and usage source. **Share and send** transmits the displayed branch to OpenAI. **Cancel** preserves the draft and makes no request. Local replies on that path are included. Sibling replies, other branches and local IDs stay on your device.
+**Send**, Enter, **Answer again**, **Regenerate** and **Retry** send immediately to the selected connection. For a remote connection, OpenAI receives the prompt, selected history and any applicable instructions, including inherited folder instructions and notes. Checked local replies can be shared this way. **Preview context** is optional. Use the eye button to inspect the exact request, destination and estimated size. **Cancel** returns to the draft without sending.
 
 For example, ask a question locally, select the API profile and click **Regenerate** on the local answer. Select the original local answer in the tree, choose the ChatGPT account and type a follow-up. Its preview should contain the original question, local answer and follow-up. Returning to the API reply starts a different path.
 
@@ -37,14 +37,23 @@ Chatvas starts in **Local** mode on every launch. Switching accounts or billing 
 | Action | Result |
 | --- | --- |
 | **New conversation** or Ctrl+N | Opens a blank workspace. The first question becomes a root card. |
-| Select a card | Shows its path in the transcript. Focus a card and press Enter or Space to select it with the keyboard. |
+| Select a card header | Highlights its path and places the draft on that branch. Enter and Space also work with a focused header. |
 | **Answer again** or **Regenerate** | Adds a second answer to the same question. Change the model first to compare models. |
-| **Continue here** | Starts a follow-up from a completed reply, keeping its existing children. |
-| **Edit and send** | Creates a sibling question and a new reply. **Cancel edit** discards that edit. |
+| **Branch here** | Opens a draft under a completed answer. The original branch stays in place. |
+| **Edit** | Copies a prompt into the draft. Sending creates a sibling question and a new reply. **Cancel edit** discards the edit. |
 | **Stop** and **Retry** | Preserves the partial reply and starts a fresh answer from the original question. |
 | **Retry save** | Tries to save the existing result again after a storage failure. No additional inference occurs. |
 
-Use the tree controls to collapse branches, locate the selection, fit or zoom. Drag the background to pan and cards to reposition them. These changes affect the view only. You can hide either side pane. The sidebar includes title search and five themes.
+### Choose what the model sees
+
+The highlighted path determines where a reply goes. The checkboxes determine which completed messages the model sees. Change a **Context** checkbox directly on a card or open **Context** in the draft for the full checklist, including folded branches.
+
+- **Current path** restores the default history for this prompt. **Whole tree** checks every completed message in this conversation. **Clear** removes optional history.
+- The checkbox beside a message changes just that message. **Branch** changes that message and all its descendants. A dash indicates a partial selection.
+- The prompt is always sent last, exactly once. A mixed selection includes a short numbered guide to the parent links. Shared messages appear once, in creation order. Local database IDs stay on the device.
+- A custom selection stays with its unsent draft when you switch branches. After a successful send, the next draft starts with its current path. Closing the app discards unsent selections.
+
+Drag the background to pan and card headers to reposition them. Use the canvas controls to locate the draft, fit or zoom. Folding branches changes only the view. The sidebar includes title search and five themes.
 
 Each conversation can have one active reply. You can inspect another branch, switch conversations or change the next model while it streams. Unsent drafts stay attached to their original conversation and target during the session. Closing the app discards unsent drafts.
 
@@ -121,7 +130,7 @@ On Windows use PowerShell environment variables such as `$env:CHATVAS_TEST_MODEL
 
 ## Architecture
 
-Electron main hosts the shared TypeScript conversation engine, bundled `node:sqlite` repository, credential vault, and Ollama and OpenAI adapters. A sandboxed preload exposes validated operations and scoped updates. React derives the transcript and measured React Flow / Dagre layout from stored records. The [verification report](docs/phase-1-verification.md) describes the schema 2 migration, context budgeting and transport safeguards.
+Electron main hosts the shared TypeScript conversation engine, bundled `node:sqlite` repository, credential vault, and Ollama and OpenAI adapters. A sandboxed preload exposes validated operations and scoped updates. React Flow displays measured cards in a tree laid out from the roots down. The [verification report](docs/phase-1-verification.md) describes the schema 2 migration, context budgeting and transport safeguards.
 
 ## License
 

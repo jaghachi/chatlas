@@ -234,11 +234,26 @@ test('actual serializers keep preview, input IDs and branches identical across c
   await step(api.id, 'U2', 'U2', 'A4', 'answer', ['U1', 'A1', 'U2'])
   await step('ollama', 'A2', 'U3', 'A5', 'continue', ['U1', 'A2', 'U3'])
   await step(api.id, 'U2', 'U2prime', 'A6', 'edit', ['U1', 'A1', 'U2prime'])
+  for (const [profileId, model] of [[api.id, 'gpt-5-mini'], [profile.id, 'gpt-6.2-sol']] as const) {
+    const handoff = { ...request(id, ids.get('A2')!, 'Compare both answers'), profileId, model,
+      contextIds: ['U1','A1','A2'].map(label => ids.get(label)!) }
+    const preview = await turns.preview(handoff)
+    const start = { ...handoff, operationId: randomUUID(), stamp: preview.stamp, confirmed: true as const }
+    validate('start', start)
+    await turns.start(start)
+    await t.waitFor(() => assert.equal(store.hasOpen(id), false))
+    assert.deepEqual(calls.at(-1), preview.messages.map(({ role, content }) => ({ role, content })))
+    assert.equal(calls.at(-1)![0]!.role, 'system')
+    assert.deepEqual(calls.at(-1)!.slice(1).map(m => m.content),
+      [texts.get('U1'), texts.get('A1'), texts.get('A2'), 'Compare both answers'])
+    const attempt = store.byOperation(start.operationId)!
+    assert.deepEqual(attempt.inputIds, [...handoff.contextIds, attempt.promptId])
+  }
   const old = await turns.preview(req)
   cloud.saveKey({ profileId: api.id, label: 'Updated', key })
   await connections.catalog(api.id)
   await assert.rejects(turns.start({ ...unconfirmed, stamp: old.stamp, confirmed: true }), { issue: 'changed' })
-  assert.equal(calls.length, 6)
+  assert.equal(calls.length, 8)
   cloud.removeKey(api.id)
   await cloud.signOut(profile.id)
   turns.shutdown()

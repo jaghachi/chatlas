@@ -1,68 +1,125 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Background, BackgroundVariant, MiniMap, ReactFlow, type Edge, type NodeChange, type ReactFlowInstance } from '@xyflow/react'
-import { Crosshair, GitFork, Maximize, Minus, PanelRightClose, Plus, UnfoldVertical } from 'lucide-react'
+import { createContext, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Background, BackgroundVariant, Handle, MiniMap, Position, ReactFlow,
+  type Edge, type Node, type NodeChange, type ReactFlowInstance } from '@xyflow/react'
+import { Crosshair, Maximize, Minus, Plus, UnfoldVertical } from 'lucide-react'
 import type { Message, View } from '../../../core/contracts'
 import { ancestry } from '../../../core/conversations'
-import ChatNode, { type CardNode } from './ChatNode'
-import { cardWidth, positionCards, topology, type Size } from './layout'
+import ChatNode, { type CardNode, type NodeActions } from './ChatNode'
+import type { Selection } from './ContextPicker'
+import { cardWidth, draftId, positionCards, topology, type Size } from './layout'
 
-const nodeTypes = { message: ChatNode }
+// Keep the composer mounted when its parent changes. Keystrokes update only
+// the draft content, without rebuilding the graph or remeasuring history.
+export const DraftContent = createContext<ReactNode>(null)
+type DraftNode = Node<Record<string, never>, 'draft'>
+type CanvasNode = CardNode | DraftNode
+
+function Draft() {
+  const content = useContext(DraftContent)
+  return <section className="draft-node nodrag nopan nowheel" aria-label="Chat node" style={{ width: cardWidth }}>
+    <Handle type="target" position={Position.Top}/>
+    {content}
+  </section>
+}
+
+const nodeTypes = { message: ChatNode, draft: Draft }
 const flowOptions = { hideAttribution: true }
 
-interface Props {
+interface Props extends NodeActions {
   conversationId: string
   messages: Message[]
   selectedId: string | null
   view: View
   saveView: (id: string, view: View) => void
   select: (id: string) => void
-  hide: () => void
+  showTree: boolean
+  parentId: string | null
+  selection: Selection
 }
 
-function Tree({ conversationId, messages, selectedId, view, saveView, select, hide }: Props) {
+function Tree({ conversationId, messages, selectedId, view, saveView, select, showTree, parentId, selection,
+  busy, edit, answer, focusInput }: Props) {
   const container = useRef<HTMLDivElement>(null)
-  const [flow, setFlow] = useState<ReactFlowInstance<CardNode, Edge>>()
+  const [flow, setFlow] = useState<ReactFlowInstance<CanvasNode, Edge>>()
+  const [draftHeight, setDraftHeight] = useState(messages.length ? 225 : 430)
+  const [canvas, setCanvas] = useState({ width: 0, height: 0 })
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setCanvas({ width: entry.contentRect.width, height: entry.contentRect.height })
+    })
+    observer.observe(container.current!)
+    return () => observer.disconnect()
+  }, [])
   const [sizes, setSizes] = useState<Map<string, Size>>(new Map())
   const [drag, setDrag] = useState<{ id: string; position: { x: number; y: number } } | null>(null)
   const viewRef = useRef(view)
-  const selectRef = useRef(select)
-  useLayoutEffect(() => { viewRef.current = view; selectRef.current = select }, [view, select])
+  const actions = useRef({ select, answer })
+  useLayoutEffect(() => { viewRef.current = view; actions.current = { select, answer } }, [view, select, answer])
   const update = useCallback((patch: Partial<View>) => {
     viewRef.current = { ...viewRef.current, ...patch }
     saveView(conversationId, viewRef.current)
   }, [conversationId, saveView])
-  const choose = useCallback((id: string) => selectRef.current(id), [])
+  const [focus, setFocus] = useState(0)
+  const answerHere = useCallback((id: string) => actions.current.answer(id), [])
+  const choose = useCallback((id: string) => {
+    actions.current.select(id)
+    setFocus(n => n + 1)
+  }, [])
   const toggle = useCallback((id: string) => {
     const collapsed = viewRef.current.collapsed
     update({ collapsed: collapsed.includes(id) ? collapsed.filter(other => other !== id) : [...collapsed, id] })
   }, [update])
 
-  // Messages are append-only and their roles and edges are immutable.
   const count = messages.length
-  const tree = useMemo(() => topology(messages, view.collapsed), [count, view.collapsed])
-  const coordinates = useMemo(() => positionCards(tree, sizes), [tree, sizes])
+  const showing = showTree && count > 0
   const byId = useMemo(() => new Map(messages.map(m => [m.id, m])), [messages])
   const path = useMemo(() => new Set(ancestry(byId, selectedId).map(m => m.id)), [selectedId, count])
-  const nodes = useMemo(() => tree.visible.map(({ id, estimate }): CardNode => ({
-    id, type: 'message', initialWidth: estimate.width, initialHeight: estimate.height,
-    measured: sizes.get(id), focusable: false,
-    position: drag?.id === id ? drag.position : view.positions[id] ?? coordinates.get(id)!,
-    data: {
-      message: byId.get(id)!, active: path.has(id), current: selectedId === id,
-      count: tree.counts.get(id) ?? 0, collapsed: view.collapsed.includes(id), toggle, choose
+  // The temporary leaf takes the same space as a message. It never enters
+  // the archive, persisted positions, branch counts or the context picker.
+  const tree = useMemo(() => {
+    const graph = topology(showing ? messages : [], view.collapsed)
+    const visible = new Set(graph.visible.map(m => m.id))
+    let anchor = showing ? parentId : null
+    while (anchor && !visible.has(anchor)) anchor = byId.get(anchor)?.parentId ?? null
+    graph.visible.push({ id: draftId, parentId: anchor, estimate: { width: cardWidth, height: 225 } })
+    return graph
+  }, [count, view.collapsed, parentId, showing])
+  const coordinates = useMemo(() => positionCards(tree, sizes), [tree, sizes])
+  const nodes = useMemo(() => tree.visible.map(({ id, parentId, estimate }): CanvasNode => {
+    const position = drag?.id === id ? drag.position : view.positions[id] ?? coordinates.get(id)!
+    if (id === draftId) {
+      const moved = parentId && (drag?.id === parentId ? drag.position : view.positions[parentId])
+      return {
+        id, type: 'draft', data: {}, draggable: false, focusable: false, zIndex: 2,
+        measured: { width: cardWidth, height: draftHeight }, style: { pointerEvents: 'all' },
+        position: moved ? { x: moved.x, y: moved.y + (sizes.get(parentId!)?.height ?? 166) + 42 } : position
+      }
     }
-  })), [tree, sizes, byId, coordinates, view.positions, view.collapsed, path, selectedId, drag, toggle, choose])
+    return {
+      id, type: 'message', initialWidth: estimate.width, initialHeight: estimate.height,
+      measured: sizes.get(id), focusable: false, position, dragHandle: '.card-target',
+      data: {
+        message: byId.get(id)!, active: path.has(id), current: selectedId === id, selection,
+        count: tree.counts.get(id) ?? 0, collapsed: view.collapsed.includes(id), toggle, choose,
+        busy, edit, answer: answerHere, focusInput
+      }
+    }
+  }), [tree, sizes, byId, coordinates, view.positions, view.collapsed, path, selectedId, drag, toggle, choose,
+    selection, draftHeight, busy, edit, answerHere, focusInput])
   const edges = useMemo(() => tree.visible.flatMap(({ id, parentId }): Edge[] => parentId ? [{
     id: 'edge-' + id, source: parentId, target: id, type: 'default', selectable: false,
-    style: { stroke: path.has(id) ? 'var(--accent)' : 'var(--dot)', strokeWidth: path.has(id) ? 2 : 1.6 }
+    style: { stroke: path.has(id) || id === draftId ? 'var(--accent)' : 'var(--dot)',
+      strokeWidth: 2, strokeDasharray: id === draftId ? '6 5' : undefined }
   }] : []), [tree, path])
 
-  const onNodesChange = useCallback((changes: NodeChange<CardNode>[]) => {
+  const onNodesChange = useCallback((changes: NodeChange<CanvasNode>[]) => {
     const dimensions = changes.filter(change => change.type === 'dimensions')
+    const draft = dimensions.find(change => change.id === draftId)?.dimensions
+    if (draft?.height) setDraftHeight(draft.height)
     if (dimensions.length) setSizes(previous => {
       let next = previous
       for (const { id, dimensions: size } of dimensions) {
-        if (!size?.width || !size.height) continue
+        if (id === draftId || !size?.width || !size.height) continue
         const old = previous.get(id)
         if (old && Math.abs(old.width - size.width) < 2 && Math.abs(old.height - size.height) < 2) continue
         if (next === previous) next = new Map(previous)
@@ -77,88 +134,76 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, hi
     }
   }, [])
 
+  const draft = nodes.at(-1)!.position
   const reveal = useCallback((force: boolean) => {
-    if (!flow || !container.current || !selectedId) return
-    const position = view.positions[selectedId] ?? coordinates.get(selectedId)
-    if (!coordinates.has(selectedId) || !position) {
-      if (force) update({ collapsed: view.collapsed.filter(id => !path.has(id)) })
-      return
+    const { width, height } = canvas
+    if (!flow || !width || !height) return
+    const current = flow.getViewport()
+    const margin = showing ? 70 : 24
+    const selected = nodes.find(n => n.id === selectedId)?.position ?? draft
+    const pairWidth = Math.abs(draft.x - selected.x) + cardWidth
+    const zoom = Math.min(force || !showing || current.zoom < 0.7 ? 1 : current.zoom,
+      Math.max(0.72, (width - 32) / pairWidth), (width - 32) / cardWidth, (height - margin - 12) / draftHeight)
+    let left = draft.x
+    let right = draft.x + cardWidth
+    // Keep short, parallel alternatives in view when they fit.
+    for (const node of nodes) {
+      if (node.id === draftId) continue
+      left = Math.min(left, node.position.x)
+      right = Math.max(right, node.position.x + cardWidth)
     }
-    const { clientWidth: width, clientHeight: height } = container.current
-    const { x, y, zoom } = flow.getViewport()
-    // When two alternatives fit side by side, pan just enough to show both.
-    // Zoom remains under the user's control.
-    const parentId = byId.get(selectedId)?.parentId
-    const siblings = tree.visible.filter(node => node.parentId === parentId)
-    let start = position.x
-    let end = start + cardWidth
-    for (const sibling of siblings) {
-      const siblingX = (view.positions[sibling.id] ?? coordinates.get(sibling.id)!).x
-      start = Math.min(start, siblingX)
-      end = Math.max(end, siblingX + cardWidth)
-    }
-    if ((end - start) * zoom > width - 24) {
-      start = position.x
-      end = start + cardWidth
-    }
-    const left = start * zoom + x
-    const top = position.y * zoom + y
-    if (!force && left > 10 && end * zoom + x < width - 10 && top > 12 && top + 120 * zoom < height - 56) return
-    const next = {
-      x: width / 2 - (start + end) / 2 * zoom,
-      y: Math.min(44, height * 0.6 - (position.y + 54) * zoom),
-      zoom
-    }
-    void flow.setViewport(next)
-  }, [flow, byId, tree, coordinates, selectedId, path, update, view.collapsed, view.positions])
+    const center = (right - left) * zoom <= width - 24 ? (left + right) / 2 :
+      pairWidth * zoom <= width - 24 ? (selected.x + draft.x + cardWidth) / 2 : draft.x + cardWidth / 2
+    const x = width / 2 - center * zoom
+    const y = showing ? Math.min(32, height - margin - (draft.y + draftHeight) * zoom)
+      : (height - draftHeight * zoom) / 2
+    void flow.setViewport({ x, y, zoom })
+  }, [canvas, flow, showing, draft.x, draft.y, draftHeight, nodes, selectedId])
 
-  // Initial positioning and explicit selections may reveal one card. Token
-  // batches, manual drags and measurements must not change the camera.
-  const lastReveal = useRef<string | null>(view.viewport ? selectedId : null)
+  // Pan on navigation and when the active leaf needs more room. Never follow
+  // token updates, a manual drag, or an unrelated measurement on another path.
+  const lastReveal = useRef({ key: '', y: 0, height: 0, focus: 0 })
   useLayoutEffect(() => {
-    if (!flow || !selectedId || lastReveal.current === selectedId) return
-    if (!coordinates.has(selectedId)) {
+    if (!flow || !canvas.width || !canvas.height || drag) return
+    const key = [selectedId, parentId, showing, canvas.width, canvas.height, focus].join('/')
+    const last = lastReveal.current
+    const changed = key !== last.key
+    if (changed && showing && selectedId && !coordinates.has(selectedId)) {
       update({ collapsed: view.collapsed.filter(id => !path.has(id)) })
       return
     }
-    const initial = lastReveal.current === null
-    lastReveal.current = selectedId
-    reveal(initial)
-  }, [flow, selectedId, coordinates, path, view.collapsed, update, reveal])
+    lastReveal.current = { key, y: draft.y, height: draftHeight, focus }
+    if (!last.key && showing && view.viewport) return
+    if (changed || draftHeight !== last.height || draft.y < last.y) {
+      reveal(focus !== last.focus)
+    } else if (draft.y > last.y) {
+      const { zoom, y } = flow.getViewport()
+      if ((draft.y + draftHeight) * zoom + y > canvas.height - 16) reveal(false)
+    }
+  }, [flow, selectedId, parentId, showing, canvas, coordinates, view, path, update, reveal, draft.y, draftHeight, focus, drag])
 
-  return <aside className="tree" aria-label="Conversation tree">
-    <header>
-      <GitFork className="tree-symbol"/><h2>Conversation tree</h2>
-      <span className="count">{count}</span>
-      <button className="icon" title="Hide tree" aria-label="Hide tree" onClick={hide}><PanelRightClose/></button>
-    </header>
-    <div className="graph" ref={container}>
-      <ReactFlow<CardNode, Edge> nodes={nodes} edges={edges} nodeTypes={nodeTypes}
-        minZoom={0.01} maxZoom={2} defaultViewport={view.viewport ?? { x: 0, y: 0, zoom: 0.9 }}
-        onInit={setFlow} onNodesChange={onNodesChange} onNodeDragStop={(_event, node) => {
-          update({ positions: { ...viewRef.current.positions, [node.id]: node.position } })
-          setDrag(null)
-        }}
-        onMoveEnd={(_event, viewport) => update({ viewport })}
-        nodesConnectable={false} edgesFocusable={false} elementsSelectable={false}
-        deleteKeyCode={null} proOptions={flowOptions} onlyRenderVisibleElements={count > 150}>
-        <Background variant={BackgroundVariant.Dots} color="var(--dot)" gap={20} size={1.25}/>
-        {count > 4 && <MiniMap nodeColor="var(--accent)" pannable zoomable maskColor="var(--surface-mask)"
-          position="bottom-left" style={{ width: 104, height: 70, backgroundColor: 'var(--raised)' }}/>}
-      </ReactFlow>
-      {!count && <div className="empty-tree">
-        <GitFork size={25} strokeWidth={1.7}/>
-        <strong>Your tree will appear here</strong>
-        <span>Each message adds a new card.</span>
-      </div>}
-      <div className="canvas-tools">
-        {view.collapsed.length > 0 && <button className="icon" title="Expand all" aria-label="Expand all" onClick={() => update({ collapsed: [] })}><UnfoldVertical/></button>}
-        <button className="icon" disabled={!count} title="Locate selection" aria-label="Locate selection" onClick={() => { lastReveal.current = null; reveal(true) }}><Crosshair/></button>
-        <button className="icon" disabled={!count} title="Fit to view" aria-label="Fit to view" onClick={() => flow?.fitView({ padding: 0.18, maxZoom: 1.2, minZoom: 0.01 })}><Maximize/></button>
-        <button className="icon" disabled={!count} title="Zoom out" aria-label="Zoom out" onClick={() => flow?.zoomOut()}><Minus/></button>
-        <button className="icon" disabled={!count} title="Zoom in" aria-label="Zoom in" onClick={() => flow?.zoomIn()}><Plus/></button>
-      </div>
-    </div>
-  </aside>
+  return <div className="graph" ref={container} role="region" aria-label="Conversation tree">
+    <ReactFlow<CanvasNode, Edge> nodes={nodes} edges={edges} nodeTypes={nodeTypes}
+      minZoom={0.01} maxZoom={2} defaultViewport={view.viewport ?? { x: 0, y: 0, zoom: 1 }}
+      zoomOnScroll={showing} panOnDrag={showing} zoomOnPinch={showing} zoomOnDoubleClick={false} autoPanOnNodeFocus={false}
+      onInit={setFlow} onNodesChange={onNodesChange} onNodeDragStop={(_event, node) => {
+        update({ positions: { ...viewRef.current.positions, [node.id]: node.position } })
+        setDrag(null)
+      }}
+      onMoveEnd={(_event, viewport) => { if (showing) update({ viewport }) }}
+      nodesConnectable={false} edgesFocusable={false} elementsSelectable={false}
+      deleteKeyCode={null} proOptions={flowOptions} onlyRenderVisibleElements={count > 150}>
+      <Background variant={BackgroundVariant.Dots} color="var(--dot)" gap={20} size={1.25}/>
+      {showing && count > 4 && <MiniMap nodeColor="var(--accent)" pannable zoomable maskColor="var(--surface-mask)"
+        position="bottom-left" style={{ width: 104, height: 70, backgroundColor: 'var(--raised)' }}/>}
+    </ReactFlow>
+    {showing && <div className="canvas-tools">
+      {view.collapsed.length > 0 && <button className="icon" title="Expand all" aria-label="Expand all" onClick={() => update({ collapsed: [] })}><UnfoldVertical/></button>}
+      <button className="icon" title="Locate draft" aria-label="Locate selection" onClick={() => setFocus(n => n + 1)}><Crosshair/></button>
+      <button className="icon" title="Fit to view" aria-label="Fit to view" onClick={() => flow?.fitView({ padding: 0.1, maxZoom: 1, minZoom: 0.01 })}><Maximize/></button>
+      <button className="icon" title="Zoom out" aria-label="Zoom out" onClick={() => flow?.zoomOut()}><Minus/></button>
+      <button className="icon" title="Zoom in" aria-label="Zoom in" onClick={() => flow?.zoomIn()}><Plus/></button>
+    </div>}
+  </div>
 }
 export default memo(Tree)

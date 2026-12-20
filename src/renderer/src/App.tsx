@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ArrowLeft, ArrowRight, GitFork, PanelLeft, Plus } from 'lucide-react'
-import { type Message, type Preview, type TurnRequest, issues } from '../../core/contracts'
+import { isOpen, type Message, type Preview, type TurnRequest, issues } from '../../core/contracts'
 import { ancestry } from '../../core/conversations'
 import { useWorkspace } from './workspace'
 import { themes, type Theme } from './themes'
 import { useOrganization } from './organization'
 import Sidebar from './components/Sidebar'
-import Transcript from './components/Transcript'
 import Composer from './components/Composer'
 import { PreviewDialog } from './components/PreviewDialog'
-import Tree from './components/Tree'
+import Tree, { DraftContent } from './components/Tree'
+import { DraftBody, type Selection } from './components/ContextPicker'
 
 function App() {
   const workspace = useWorkspace()
@@ -21,6 +21,7 @@ function App() {
   const [sidebar, setSidebar] = useState(window.innerWidth >= 1100)
   const [tree, setTree] = useState(true)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [selections, setSelections] = useState<Record<string, string[]>>({})
   const [history, setHistory] = useState<{ id: string; back: string[]; next: string[] }>({ id: '', back: [], next: [] })
   const input = useRef<HTMLTextAreaElement>(null)
   const id = snapshot?.conversation.id ?? ''
@@ -32,14 +33,30 @@ function App() {
   const settings = Object.keys(tuning).length ? { tuning } : {}
   const selected = path.at(-1)
   const editing = selected?.role === 'user' && Object.hasOwn(drafts, selected.id)
-  const retry = selected?.role === 'assistant' && selected.status !== 'completed'
+  const retry = selected?.role === 'assistant' && selected.status !== 'completed' && !isOpen(selected.status)
   const answering = (selected?.role === 'user' && !editing) || retry
   // Every message has a globally unique ID. For the logical root use the
   // conversation ID. Selection changes can never retarget an existing draft.
   const key = selectedId ?? id
   const targetId = retry ? selected.parentId : selectedId
+  const action = answering ? 'answer' : editing ? 'edit' : 'continue'
+  const scope = key + '/' + action
+  const contextIds = selections[scope]
+  const selection = useMemo<Selection>(() => ({
+    ids: new Set(contextIds ?? path.filter(m => m.status === 'completed' &&
+      (action === 'continue' || m.id !== targetId)).map(m => m.id)),
+    promptId: action === 'answer' ? targetId : null,
+    disabled: working,
+    change: ids => setSelections(previous => {
+      const next = { ...previous }
+      if (ids) next[scope] = [...ids]
+      else delete next[scope]
+      return next
+    })
+  }), [contextIds, path, action, targetId, scope, working])
+  const parent = editing || retry ? path.at(-2) : selected
   const request: TurnRequest = {
-    ...settings, conversationId: id, targetId, action: answering ? 'answer' : editing ? 'edit' : 'continue',
+    ...settings, ...(contextIds ? { contextIds } : {}), conversationId: id, targetId, action,
     text: answering ? '' : drafts[key] ?? '', model, profileId
   }
 
@@ -57,8 +74,7 @@ function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open])
 
-  const hideTree = useCallback(() => setTree(false), [])
-  const focusInput = useCallback(() => input.current?.focus(), [])
+  const focusInput = useCallback(() => requestAnimationFrame(() => input.current?.focus({ preventScroll: true })), [])
 
   const navigate = useCallback((messageId: string) => {
     if (selectedId && messageId !== selectedId) {
@@ -70,12 +86,15 @@ function App() {
   const edit = useCallback((message: Message) => {
     navigate(message.id)
     setDrafts(previous => ({ ...previous, [message.id]: previous[message.id] ?? message.text }))
-    requestAnimationFrame(() => input.current?.focus())
-  }, [navigate])
+    focusInput()
+  }, [navigate, focusInput])
 
-  const answer = useCallback((targetId: string) => {
-    void submit({ ...settings, conversationId: id, targetId, action: 'answer', text: '', model, profileId }, 'send')
-  }, [id, model, profileId, submit, tuning])
+  function answer(targetId: string) {
+    // Node shortcuts reuse a custom selection. The question being
+    // answered is always the final prompt, never a second copy in history.
+    void send({ ...settings, conversationId: id, targetId, action: 'answer', text: '', model, profileId,
+      ...(contextIds ? { contextIds: contextIds.filter(other => other !== targetId) } : {}) }, 'send')
+  }
 
   function dismissDraft(key: string) {
     setDrafts(previous => {
@@ -87,7 +106,10 @@ function App() {
 
   async function send(turn: TurnRequest, mode: 'preview' | 'send', reviewed?: Preview) {
     const accepted = await submit(turn, mode, reviewed)
-    if (accepted && turn.action !== 'answer') dismissDraft(turn.targetId ?? turn.conversationId)
+    if (!accepted) return
+    setTree(true)
+    if (turn.action !== 'answer') dismissDraft(turn.targetId ?? turn.conversationId)
+    if (turn.contextIds) selection.change(null)
   }
 
   function travel(from: 'back' | 'next') {
@@ -114,17 +136,24 @@ function App() {
           <button className="icon" aria-label="Forward" disabled={history.id !== id || !history.next.length} onClick={() => travel('next')}><ArrowRight/></button>
         </div>
         <h2 title={snapshot.conversation.title}>{snapshot.conversation.title}</h2>
-        {!tree && <button className="secondary" onClick={() => setTree(true)}><GitFork/>Show tree</button>}
+        {!!snapshot.messages.length && <button className="tree-switch" onClick={() => setTree(!tree)}
+          aria-label={tree ? 'Hide tree' : 'Show tree'} aria-expanded={tree}>
+          <GitFork/>{tree ? 'Hide tree' : 'Show tree'}<span className="count">{snapshot.messages.length}</span>
+        </button>}
       </header>
-      <Transcript key={id} path={path} select={navigate} edit={edit} answer={answer}
-        focusInput={focusInput} hasChildren={!!selectedId && snapshot.messages.some(m => m.parentId === selectedId)}
-        busy={!!snapshot.live || working || !org.ready}/>
-      <Composer org={org} input={input} workspace={workspace} request={request} live={snapshot.live} retry={!!retry}
-        setText={text => setDrafts(previous => ({ ...previous, [key]: text }))}
-        cancelEdit={() => dismissDraft(key)} submit={mode => void send(request, mode)}/>
+      <DraftContent value={<>
+        <DraftBody key={scope} messages={snapshot.messages} selection={selection} parent={parent}
+          action={action} instructions={!!tuning.instructions}/>
+        <Composer org={org} input={input} workspace={workspace} request={request} live={snapshot.live} retry={!!retry}
+          setText={text => setDrafts(previous => ({ ...previous, [key]: text }))}
+          cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={mode => void send(request, mode)}/>
+      </>}>
+        <Tree key={id} conversationId={id} messages={snapshot.messages} selectedId={selectedId}
+          view={snapshot.view} saveView={saveView} select={navigate} showTree={tree}
+          parentId={parent?.id ?? null} selection={selection} edit={edit} answer={answer} focusInput={focusInput}
+          busy={!!snapshot.live || working || !org.ready}/>
+      </DraftContent>
     </main>
-    {tree && <Tree key={id} conversationId={id} messages={snapshot.messages} selectedId={selectedId}
-      view={snapshot.view} saveView={saveView} select={navigate} hide={hideTree} />}
     {preview && <PreviewDialog preview={preview.data} close={closePreview}
       disabled={!!snapshot.live || working} send={() => void send(preview.request, 'send', preview.data)}/>}
   </div>

@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { Change, Snapshot } from '../src/core/contracts'
+import type { Change, Message, Snapshot } from '../src/core/contracts'
 import { applyChange } from '../src/renderer/src/workspace'
 import { positionCards, topology } from '../src/renderer/src/components/layout'
+import { contextRows, setChecked, type Selection } from '../src/renderer/src/components/ContextPicker'
 import { pending, temporary } from './helpers'
 
 test('renderer ignores reversed, forged, duplicate and late events without changing selection', t => {
@@ -28,7 +29,7 @@ test('renderer ignores reversed, forged, duplicate and late events without chang
   assert.equal(applyChange(finished, { ...change, sequence: 16 }), finished)
 })
 
-test('Dagre uses measured dimensions, folding excludes descendants only and preserves messages', t => {
+test('Layout uses measured dimensions, folding excludes descendants only and preserves messages', t => {
   const { store, id } = temporary(t)
   const a = pending(id)
   store.commit({ attempt: a, newPrompt: { text: 'start', parentId: null }, selectionAtStart: null })
@@ -38,4 +39,31 @@ test('Dagre uses measured dimensions, folding excludes descendants only and pres
   assert.ok(result.get(a.answerId)!.y > result.get(a.promptId)!.y + 500)
   assert.deepEqual(topology(messages, [a.promptId]).visible.map(n => n.id), [a.promptId])
   assert.deepEqual(store.read(id).messages, messages)
+})
+
+test('short branches stay at the top while later roots and siblings grow', () => {
+  const messages = [null, '0', null, '2', '0', '4', '5', '3', '7'].map((parentId, i) =>
+    ({ id: String(i), parentId, role: [0, 2, 5, 7].includes(i) ? 'user' : 'assistant' } as Message))
+  const sizes = new Map([['4', { width: 544, height: 390 }]])
+  const layout = (n: number) => positionCards(topology(messages.slice(0, n), []), sizes)
+  const before = layout(4)
+  const after = layout(messages.length)
+  for (const id of ['0','1','2','3']) assert.equal(after.get(id)!.y, before.get(id)!.y)
+  assert.equal(after.get('0')!.y, after.get('2')!.y)
+  assert.equal(after.get('1')!.y, after.get('4')!.y)
+  assert.ok(after.get('5')!.y > after.get('4')!.y + 390)
+})
+
+test('subtree checkboxes group interleaved children, excluding failed answers and the fixed prompt', () => {
+  const messages = [null,'0','0','1','2','3','4'].map((parentId, i) =>
+    ({ id: String(i), parentId, status: i === 6 ? 'failed' : 'completed' } as Message))
+  const selection: Selection = { ids: new Set(['1','3']), promptId: '0', disabled: false,
+    change: ids => { selection.ids = ids! } }
+  const rows = contextRows(messages, selection)
+  assert.deepEqual(rows.map(r => r.message.id), ['0','1','3','5','2','4','6'])
+  assert.deepEqual(rows.slice(0, 2).map(r => [r.size, r.checked, r.total]), [[7,2,5],[3,2,3]])
+  setChecked(selection, messages, true)
+  assert.deepEqual([...selection.ids].sort(), ['1','2','3','4','5'])
+  setChecked(selection, rows.slice(1, 1 + rows[1]!.size).map(r => r.message), false)
+  assert.deepEqual([...selection.ids], ['2','4'])
 })

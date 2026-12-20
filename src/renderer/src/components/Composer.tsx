@@ -36,7 +36,7 @@ export default function Composer({ org, workspace, input, request, live, setText
   const answering = request.action === 'answer'
   const editing = request.action === 'edit'
   const missing = !org.ready
-  const blocked = missing || working || (!answering && !request.text.trim())
+  const blocked = missing || working || !!live || (!answering && !request.text.trim())
   const limited = profile?.planState === 'limited'
   const notice = issue ?? catalog?.issue ?? (limited ? 'planLimit' : missing && catalog ?
     local ? 'missing' : plan && !profile.available ? 'signIn' : 'cloudModel' : null)
@@ -62,7 +62,7 @@ export default function Composer({ org, workspace, input, request, live, setText
         <button onClick={cancelEdit}>Cancel edit</button>
       </div>}
       {answering ? <div className="reply-hint">
-        {retry ? 'Retry the original prompt without using the partial reply.' : 'Answer this prompt again or edit it to create a new branch.'}
+        {retry ? 'Retry the original prompt without using the partial reply.' : 'Send this prompt again with the selected context.'}
       </div> : <textarea
         ref={input} rows={1} value={request.text} aria-label={editing ? 'Edit prompt' : 'Message'}
         placeholder={editing ? 'Edit your prompt…' : 'Type a message…'} readOnly={working}
@@ -110,7 +110,7 @@ export default function Composer({ org, workspace, input, request, live, setText
           disabled={blocked} onClick={() => submit('preview')}><Eye/><span>Preview context</span></button>
         {live && !live.saveFailed
           ? <button className="send stop" title="Stop" aria-label="Stop" onClick={() => control(live)}><Square size={15} fill="currentColor"/></button>
-          : <button className="send" title={label} aria-label={label} disabled={blocked || !!live}
+          : <button className="send" title={local ? label : label + ' · ' + connectionName} aria-label={label} disabled={blocked}
               onClick={() => submit('send')}>{working ? <LoaderCircle className="spin"/> : <ArrowUp size={20} strokeWidth={2.3}/>}</button>}
       </div>
     </div>

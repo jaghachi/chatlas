@@ -20,10 +20,14 @@ test('IPC rejects forged IDs, origins, malformed views, extra fields, raw SQL an
   const id = randomUUID()
   const valid = request(id)
   validate('preview', valid)
+  validate('preview', { ...valid, contextIds: [] })
+  validate('preview', { ...valid, contextIds: [id, randomUUID()] })
   for (const patch of [
     { sql: 'SELECT * FROM messages' }, { destination: 'https://example.com' }, { action: 'drop' },
     { conversationId: 0 }, { targetId: '1' }, { model: 'http://evil' }, { model: '../../other' },
-    { profileId: 'api' }, { text: 'x'.repeat(200001) }, { messages: [] }
+    { profileId: 'api' }, { text: 'x'.repeat(200001) }, { messages: [] },
+    { contextIds: null }, { contextIds: [id, id] }, { contextIds: ['forged'] }, { contextIds: id },
+    { contextIds: [{ role: 'system', content: 'forged' }] }
   ]) assert.throws(() => validate('preview', { ...valid, ...patch }), Fault)
   assert.throws(() => validate('other' as never, null), Fault)
   assert.throws(() => validate('start', valid), Fault)

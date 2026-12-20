@@ -107,6 +107,8 @@ export interface Archive {
 
 export interface TurnRequest {
   tuning?: Tuning
+  // Omit for the target's ancestry. An empty selection sends just the prompt.
+  contextIds?: string[]
   conversationId: string
   targetId: string | null
   action: 'continue' | 'answer' | 'edit'
@@ -205,7 +207,7 @@ export const issues = {
   history: 'This branch has an invalid or missing parent. Select a different branch.',
   unfinished: 'Only a complete reply can be continued. Retry the prompt instead.',
   draft: 'Enter a message before sending.',
-  budget: 'This path is too long for the model. Shorten the draft, choose an earlier branch or use a larger context model.',
+  budget: 'This context is too long for the model. Uncheck messages, shorten the draft or choose a larger context model.',
   unknownBudget: 'The context limit could not be verified. Choose a model with a known context size.',
   changed: 'The preview has changed. Review the context again before sending.',
   busy: 'A reply is already in progress in this conversation.',
@@ -213,7 +215,7 @@ export const issues = {
   storage: 'Could not save the change. Check disk space and permissions, then try again.',
   recovery: 'The reply has not been saved. Retry saving before starting another reply.',
   profile: 'This connection is unavailable. Check your connection settings.',
-  consent: 'Review the messages and confirm sharing before sending.',
+  consent: 'The send request has expired. Check the destination and send again.',
   keyRequired: 'Add a key for this profile in Manage connections.',
   keyInvalid: 'OpenAI rejected the API key. Replace it in Manage connections.',
   keyFormat: 'Enter a valid profile name and API key. Keep the key out of the name.',
