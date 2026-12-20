@@ -78,6 +78,62 @@ test('Responses SSE across byte boundaries, terminal reconciliation and sanitize
   }
 })
 
+async function planStream(source: string, contentType: string | null = null, plan = true) {
+  const responses = new Responses(async () => {
+    const response = stream(source)
+    if (contentType === null) response.headers.delete('content-type')
+    else response.headers.set('content-type', contentType)
+    return response
+  })
+  const events: StreamEvent[] = []
+  for await (const event of responses.stream('fixture', 'gpt-6.3-astra', [], new AbortController().signal, plan)) {
+    events.push(event)
+  }
+  const last = events.at(-1)
+  assert.ok(last?.kind === 'end')
+  return { text: events.map(e => e.kind === 'text' ? e.text : '').join(''), ...last }
+}
+
+const itemDone = (output_index: number, item: object) => frame('response.output_item.done', { output_index, item })
+const message = (text: string) => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] })
+const planDone = frame('response.completed', { response: { status: 'completed', model: 'gpt-6.3-astra', output: [] } })
+
+test('ChatGPT plan accepts headerless SSE but still requires valid events and a terminal completion', async () => {
+  assert.equal((await planStream(delta('ok') + done('ok'))).status, 'completed')
+  assert.equal((await planStream(delta('partial') + 'data: [DONE]\n\n')).status, 'interrupted')
+  assert.equal((await planStream(frame('response.failed', {
+    response: { error: { code: 'subscription_sharing_usage_limit_exceeded' } }
+  }))).failure, 'planLimit')
+  await assert.rejects(planStream(done('ok'), null, false), { issue: 'cloudStream' })
+  await assert.rejects(planStream(done('ok'), 'text/html'), { issue: 'cloudStream' })
+  await assert.rejects(planStream('data: malformed\n\n'), { issue: 'cloudStream' })
+  await assert.rejects(planStream(delta('partial') + done('different')), { issue: 'cloudStream' })
+})
+
+test('ChatGPT plan reconciles output items and deltas when the completed response has no snapshot', async () => {
+  const content = itemDone(0, { type: 'reasoning', summary: ['hidden'] }) +
+    delta('π') + frame('response.metadata', {}) + itemDone(1, message('π🤖'))
+  const reply = await planStream(content + planDone, 'text/event-stream')
+  assert.equal(reply.status, 'completed')
+  assert.equal(reply.reportedModel, 'gpt-6.3-astra')
+  assert.equal(reply.text, 'π🤖')
+  assert.equal((await planStream(content + done('π🤖'))).text, 'π🤖')
+  assert.equal((await planStream(delta('ok') + planDone)).text, 'ok')
+  assert.equal((await planStream(itemDone(0, message('item only')) + planDone)).text, 'item only')
+  assert.equal((await planStream(itemDone(1, message('B')) + itemDone(0, message('A')) + planDone)).text, 'AB')
+  const partial = await planStream(delta('A') + itemDone(0, message('A')) + delta('B') +
+    frame('response.incomplete', { response: { status: 'incomplete', output: [], incomplete_details: { reason: 'max_output_tokens' } } }))
+  assert.equal(partial.text, 'AB')
+  assert.equal(partial.failure, 'length')
+  assert.equal((await planStream(itemDone(0, message('unfinished')))).status, 'interrupted')
+  assert.equal((await planStream(planDone)).failure, 'empty')
+  assert.equal((await planStream(itemDone(0, { type: 'function_call' }) + planDone)).failure, 'tool')
+  const refusal = itemDone(0, { type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'No' }] })
+  assert.equal((await planStream(refusal + planDone)).failure, 'refused')
+  await assert.rejects(planStream(delta('a') + itemDone(0, message('b')) + planDone), { issue: 'cloudStream' })
+  await assert.rejects(planStream(delta('a') + planDone, 'text/event-stream', false), { issue: 'cloudStream' })
+})
+
 test('actual serializers keep preview, input IDs and branches identical across connections', async t => {
   const { store, id, filename, reopen } = temporary(t)
   const vault = new Vault(dirname(filename), sessionOnly, 'linux')
@@ -114,6 +170,11 @@ test('actual serializers keep preview, input IDs and branches identical across c
     const body = JSON.parse(String(init.body))
     assert.deepEqual(body, { model: plan ? 'gpt-6.2-sol' : 'gpt-5-mini', input: body.input, stream: true, store: false })
     calls.push(body.input)
+    if (plan) {
+      const response = stream(delta(reply) + itemDone(0, message(reply)) + done(reply))
+      response.headers.delete('content-type')
+      return response
+    }
     return stream(delta(reply) + done(reply))
   })
   const accounts = new Accounts(store, vault, oauth)

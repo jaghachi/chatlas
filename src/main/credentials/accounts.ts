@@ -138,19 +138,26 @@ export class Accounts {
 
   private async rotate(registration: Registration, previous: Grant) {
     const id = registration.profileId
-    try {
-      const grant = await this.oauth.refresh(previous, this.lifetime.signal)
+    const save = (grant: Grant) => {
       this.lifetime.signal.throwIfAborted()
       const ref = this.store.credentialRef(id)
       check(ref && this.read(registration)?.refresh === previous.refresh, 'signInAccount')
-      // One atomic record replaces access, refresh, scopes, identity and expiry.
       this.vault.put(ref, { kind: 'oauth', profileId: id, grant })
+    }
+    try {
+      const grant = await this.oauth.refresh(previous, this.lifetime.signal, save)
+      save(grant)
       if (!grant.scopes.includes(PLAN_SCOPE)) this.state(registration, 'noPlan')
+      else if (registration.state === 'expired') this.state(registration, 'authorized')
       return grant
     } catch (error) {
       if (!this.lifetime.signal.aborted) {
-        if (publicIssue(error) === 'signInExpired') this.state(registration, 'expired', true)
-        if (publicIssue(error) === 'planConfiguration') this.state(registration, 'unsupported')
+        const issue = publicIssue(error)
+        if (issue === 'signInExpired') this.state(registration, 'expired', true)
+        // Pause instead of retrying a consumed grant. Keep the previous
+        // verified identity for reauthorization of this same registration.
+        if (issue === 'signInInvalid' || issue === 'signInAccount' || issue === 'signInDenied') this.state(registration, 'expired')
+        if (issue === 'planConfiguration') this.state(registration, 'unsupported')
       }
       throw error
     } finally {
@@ -162,8 +169,12 @@ export class Accounts {
     check(!this.leaving.has(id) && this.login?.id !== id && !this.lifetime.signal.aborted, 'signInBusy')
     const registration = this.registration(id)
     const state = this.profile(registration).planState
-    if (state !== 'authorized' && !(forCatalog && state === 'limited')) throw new Fault(issueFor[state])
+    // An explicit model refresh can recheck a pending identity after a clock
+    // correction. A paused session cannot dispatch or reuse the old token.
+    const recheck = forCatalog && state === 'expired'
+    if (state !== 'authorized' && !(forCatalog && state === 'limited') && !recheck) throw new Fault(issueFor[state])
     let grant = this.read(registration)
+    if (recheck) check(grant?.pending?.tokens.idToken, 'signInExpired')
     check(grant, 'signIn')
     check(grant.scopes.includes(PLAN_SCOPE), 'noPlan')
     const now = Date.now()
@@ -171,7 +182,7 @@ export class Accounts {
       this.state(registration, 'expired', true)
       throw new Fault('signInExpired')
     }
-    if (now >= grant.expiresAt || (grant.refresh && now >= grant.expiresAt - 60_000 && now >= grant.earliestRefresh)) {
+    if (grant.pending || (grant.refresh && now >= grant.expiresAt - 60_000 && now >= grant.earliestRefresh)) {
       let rotating = this.renewals.get(id)
       if (!rotating) {
         rotating = this.rotate(registration, grant)
@@ -181,13 +192,15 @@ export class Accounts {
     }
     check(!this.leaving.has(id) && !this.lifetime.signal.aborted, 'signIn')
     check(grant.scopes.includes(PLAN_SCOPE), 'noPlan')
+    check(grant.expiresAt > Date.now(), 'cloudBusy')
     return grant.access
   }
 
   observed(id: string, access: string, issue: Issue | null) {
     if (this.lifetime.signal.aborted || this.leaving.has(id)) return
     const registration = this.registration(id)
-    if (this.read(registration)?.access !== access) return
+    const grant = this.read(registration)
+    if (grant?.access !== access || grant.pending) return
     if (!issue && registration.state === 'limited') this.state(registration, 'authorized')
     if (issue === 'planLimit') this.state(registration, 'limited')
     if (issue === 'noPlan') this.state(registration, 'noPlan')

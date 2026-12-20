@@ -1,10 +1,43 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { button, card, desktop, send, settled, temporaryProfile } from './harness'
+import { pending } from './helpers'
 import { stub } from './stub'
+import { API } from '../src/main/providers/http'
+import { SQLiteStore } from '../src/main/storage'
+
+test('a failed plan reply and expired account lead to sign-in for the same account without a resend', async t => {
+  const service = await stub(t)
+  const dir = temporaryProfile(t)
+  const store = new SQLiteStore(join(dir, 'chatvas.sqlite'))
+  const id = randomUUID()
+  try {
+    const profile = { id, label: 'ChatGPT · Account 1', account: 'Account 1', provider: 'openai',
+      destination: API, authorization: 'oauth' as const, usage: 'Using ChatGPT plan', available: false }
+    store.saveRegistration(profile, { profileId: id, clientId: 'oaiapp_fixture', subjectHash: 'fixture',
+      state: 'expired', welcomed: 1 }, null)
+    const attempt = pending(store.create())
+    attempt.route = { ...attempt.route, profile, model: 'gpt-6.3-astra' }
+    store.commit({ attempt, newPrompt: { text: 'Test conversation', parentId: null }, selectionAtStart: null })
+    store.save({ ...attempt, text: '', status: 'failed', failure: 'cloudStream' })
+  } finally { store.close() }
+  const { page, counts, close } = await desktop(dir)
+  try {
+    await page.getByText('OpenAI returned an invalid or inconsistent response stream.').waitFor()
+    await page.getByLabel('Connection', { exact: true }).selectOption(id)
+    await button(page, 'Sign in again').click()
+    assert.equal(await page.getByLabel('ChatGPT account').inputValue(), id)
+    await button(page, 'Continue with ChatGPT').waitFor()
+    await button(page, 'Close settings').click()
+    assert.ok(await page.locator('.composer .send').isDisabled())
+    assert.equal(counts(), 1)
+    assert.equal(service.requests.length, 0)
+  } finally { await close() }
+})
 
 test('a fresh Electron session makes no background dictionary or other external requests', async t => {
   const service = await stub(t)
@@ -189,7 +222,7 @@ test('Electron branching, drafts, cancel, retry, restart and immutable history',
     assert.equal(await restored.page.locator('.message').last().getAttribute('data-message-id'), selected)
     assert.equal(await restored.page.locator('.message-model').textContent(), 'Local · test:1')
     assert.equal(await restored.page.locator('.workspace').getAttribute('data-theme'), 'midnight')
-    assert.equal(await restored.page.locator('nav button').count(), 2)
+    assert.equal(await restored.page.locator('nav .file-row > button[title]').count(), 2)
     assert.deepEqual(restored.db.prepare('PRAGMA foreign_key_check').all(), [])
     assert.equal(restored.db.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok')
   } finally { await restored.close() }
@@ -263,9 +296,12 @@ test('abrupt termination reopens a partial reply as interrupted without resendin
     await settled(session.page, 2, 'streaming')
     await session.page.waitForTimeout(600)
     assert.ok(session.rows()[1]!.text)
+    // On Windows Playwright launches through a shell. Kill the actual app
+    // created for this temporary profile so its database is released.
+    const pid = await session.app.evaluate(() => process.pid)
     const closed = session.app.waitForEvent('close')
     session.db.close()
-    killed = session.app.process().kill('SIGKILL')
+    killed = process.kill(pid, 'SIGKILL')
     await closed
   } finally { if (!killed) await session.close() }
   const restored = await desktop(dir)

@@ -299,3 +299,25 @@ button.usage-link { font-size: inherit; font-weight: 550; min-height: 0; color: 
 .plan-welcome { padding: 22px; line-height: 1.65; }
 .plan-welcome + footer { justify-content: space-between; }
 .notice .primary { padding: 5px 9px; color: var(--onAccent); }
+.file-row, .file-tools { display: flex; align-items: center; min-width: 0; }
+.file-tools { padding: 10px 0 3px; }
+.file-tools select { flex: 1; min-width: 0; font: inherit; font-size: 12px; color: var(--secondary); background: var(--sidebar); border: 0; }
+.file-tools button[aria-pressed=true], .effort { color: var(--accent); background: var(--tint); }
+.effort { padding: 4px 8px; font-size: 12px; }
+.sidebar nav h2 { padding: 10px 6px; }
+.sidebar nav .file-row button { min-width: 0; padding: 8px 5px; gap: 5px; }
+.sidebar nav .file-row button.icon { width: 24px; opacity: .55; }
+.sidebar .children { margin-left: 8px; padding-left: 3px; border-left: var(--line); }
+.sidebar .report { white-space: normal; padding: 6px; font-size: 12px; min-height: fit-content; }
+.organize .fields { padding: 16px 22px; display: flex; flex-direction: column; gap: 12px; overflow: auto; }
+.organize label, .organize form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.organize label, .organize input, .organize select { flex: 1; min-width: 0; }
+.organize input, .organize select, .organize textarea {
+  padding: 7px; border: var(--line); border-radius: 6px; color: var(--text); background: var(--sidebar); font: inherit;
+}
+.organize textarea { width: 100%; resize: vertical; }
+.organize input[type=checkbox], .organize input[type=color] { flex: none; }
+.organize small { color: var(--secondary); line-height: 1.5; }
+.organize h2 { padding: 0; color: var(--text); font-size: 16px; text-transform: none; }
+.organize input:invalid { outline: 1px solid red; }
+@container (width < 530px) { .composer-tools { flex-wrap: wrap; } }

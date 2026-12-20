@@ -5,9 +5,11 @@ import { indexMessages } from '../../core/conversations'
 import type { Archive, Conversation, Message, PlanState, Profile, View } from '../../core/contracts'
 import { check, Fault } from '../../core/errors'
 import type { Attempt, Prepared, Progress, Repository } from '../../core/repository'
+import type { Organizer } from '../../core/contracts'
+import { importBatch } from './import'
 import { migrate } from './schema'
 
-const summary = 'id, title, selectedId, createdAt, updatedAt'
+const summary = 'id, title, selectedId, createdAt, updatedAt, importedArchive, importedProject'
 export interface Registration {
   profileId: string
   clientId: string
@@ -16,18 +18,23 @@ export interface Registration {
   welcomed: number
 }
 const messagesQuery = `
-  SELECT m.*, a.attemptId, a.reportedModel, a.failure, a.status AS attemptStatus,
+  SELECT m.*, i.model AS importedModel, a.attemptId, a.reportedModel, a.failure, a.status AS attemptStatus,
     json_extract(a.route, '$.profile.provider') AS provider,
     json_extract(a.route, '$.profile.label') AS label,
     json_extract(a.route, '$.profile.account') AS account,
     json_extract(a.route, '$.profile.usage') AS usage,
     json_extract(a.route, '$.model') AS model
   FROM messages m LEFT JOIN attempts a ON m.id = a.answerId
+  LEFT JOIN imported_nodes i ON i.messageId=m.id
   WHERE m.conversationId = ? ORDER BY m.ordinal`
 
-type Row = Omit<Message, 'generation'> & NonNullable<Message['generation']> & { attemptStatus: string }
+type Row = Omit<Message, 'generation'> & NonNullable<Message['generation']> & { attemptStatus: string; importedModel: string | null }
 function toMessage(row: Row): Message {
-  const { attemptId, reportedModel, failure, provider, label, account, usage, model, attemptStatus, ...message } = row
+  const { attemptId, reportedModel, failure, provider, label, account, usage, model, attemptStatus, importedModel, ...message } = row
+  if (message.role === 'assistant' && importedModel !== null && !attemptId) {
+    return { ...message, generation: { attemptId: message.id, provider: 'openai', label: 'ChatGPT',
+      account: null, usage: 'Imported', model: importedModel, reportedModel: null, failure: null } }
+  }
   check(message.role === 'user' ? !attemptId : attemptId && message.status === attemptStatus, 'history')
   return { ...message, generation: attemptId ? { attemptId, reportedModel, failure, provider, label, account, usage, model } : null }
 }
@@ -69,6 +76,18 @@ export class SQLiteStore implements Repository {
       this.db.exec('ROLLBACK')
       throw error instanceof Fault ? error : new Fault('storage')
     }
+  }
+
+  organizer(): Organizer {
+    return JSON.parse(String(this.db.prepare('SELECT organizer FROM workspace').get()!.organizer))
+  }
+
+  organize(value: Organizer) {
+    this.db.prepare('UPDATE workspace SET organizer=?').run(JSON.stringify(value))
+  }
+
+  importChats(rows: unknown[]) {
+    return this.transaction(() => importBatch(this.db, rows))
   }
 
   list() {

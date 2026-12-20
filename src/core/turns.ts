@@ -22,7 +22,7 @@ const identity = ({ conversationId, attemptId, answerId }: AttemptRef): AttemptR
   ({ conversationId, attemptId, answerId })
 
 function fingerprint(r: TurnRequest) {
-  return hash([r.conversationId, r.action, r.targetId, r.text, r.profileId, r.model])
+  return hash([r.conversationId, r.action, r.targetId, r.text, r.profileId, r.model, r.tuning])
 }
 
 export class Turns {
@@ -51,6 +51,20 @@ export class Turns {
     // Validate locally before even asking for model metadata.
     const context = buildContext(messages, request)
     const route = await this.connections.resolve(request.profileId, request.model)
+    if (request.tuning) {
+      const { instructions, ...settings } = request.tuning
+      const local = route.profile.authorization === 'none'
+      check(!settings.effort || route.efforts?.includes(settings.effort), 'tuning')
+      check(local || settings.topK === undefined, 'tuning')
+      check(local || route.model.startsWith('gpt-4') ||
+        (settings.temperature === undefined && settings.topP === undefined), 'tuning')
+      if (settings.limit) {
+        check(settings.limit < route.context, 'budget')
+        route.reserve = settings.limit
+      }
+      route.tuning = settings
+      if (instructions) context.inputs.unshift({ id: null, role: 'system', content: instructions })
+    }
     const estimate = estimateContext(context.inputs, route)
     const stamp = hash([fingerprint(request), context.inputs, route, estimate])
     const preview: Preview = { messages: context.inputs, route, estimate, stamp }
@@ -106,7 +120,7 @@ export class Turns {
     const attempt: Attempt = {
       conversationId: request.conversationId, attemptId: randomUUID(), answerId: randomUUID(),
       operationId: request.operationId, requestHash: fingerprint(request), promptId,
-      inputIds: preview.messages.map(m => m.id ?? promptId), route: preview.route,
+      inputIds: preview.messages.filter(m => m.role !== 'system').map(m => m.id ?? promptId), route: preview.route,
       status: 'pending', failure: null, reportedModel: null, createdAt: now, updatedAt: now
     }
     this.store.commit({

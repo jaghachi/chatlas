@@ -2,6 +2,8 @@ import { useState, type RefObject } from 'react'
 import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, Eye, KeyRound, LoaderCircle, Pencil, RefreshCw, Server, Settings2, Square, UserRound, X } from 'lucide-react'
 import { issues, type Change, type Profile, type TurnRequest } from '../../../core/contracts'
 import type { Workspace } from '../workspace'
+import { Controls } from './Controls'
+import type { Organization } from '../organization'
 import { ConnectionsDialog, type SettingsPage } from './ConnectionsDialog'
 
 function labelFor(profile: Profile) {
@@ -10,6 +12,7 @@ function labelFor(profile: Profile) {
 }
 
 interface Props {
+  org: Organization
   workspace: Workspace
   input: RefObject<HTMLTextAreaElement | null>
   request: TurnRequest
@@ -20,9 +23,11 @@ interface Props {
   submit: (mode: 'preview' | 'send') => void
 }
 
-export default function Composer({ workspace, input, request, live, setText, cancelEdit, retry, submit }: Props) {
-  const { issue, catalog, model, chooseModel, control, refresh, refreshing, setIssue, working,
+export default function Composer({ org, workspace, input, request, live, setText, cancelEdit, retry, submit }: Props) {
+  const { issue, catalog, control, refresh, refreshing, setIssue, working,
     profiles, profile, profileId, chooseConnection } = workspace
+  const { model } = org
+  const [controls, setControls] = useState(false)
   const [settings, setSettings] = useState<SettingsPage>()
   const local = profileId === 'ollama'
   const plan = profile?.authorization === 'oauth'
@@ -30,12 +35,14 @@ export default function Composer({ workspace, input, request, live, setText, can
   const modelName = catalog?.names?.[model] ?? model
   const answering = request.action === 'answer'
   const editing = request.action === 'edit'
-  const missing = !workspace.ready
+  const missing = !org.ready
   const blocked = missing || working || (!answering && !request.text.trim())
   const limited = profile?.planState === 'limited'
   const notice = issue ?? catalog?.issue ?? (limited ? 'planLimit' : missing && catalog ?
     local ? 'missing' : plan && !profile.available ? 'signIn' : 'cloudModel' : null)
-  const manage = !local && (!profile?.available || notice === 'keyInvalid' || notice === 'signIn')
+  const signIn = plan && (notice === 'signIn' || notice === 'signInExpired' || notice === 'signInInvalid' ||
+    notice === 'signInAccount' || notice === 'signInDenied')
+  const manage = !local && (!profile?.available || notice === 'keyInvalid')
   const label = answering ? (retry ? 'Retry' : 'Answer again') : (editing ? 'Edit and send' : 'Send')
   return <div className="composer-area">
     {live?.saveFailed && <div className="notice" role="alert">
@@ -44,6 +51,7 @@ export default function Composer({ workspace, input, request, live, setText, can
     {notice && <div className="notice" role="alert">
       <AlertCircle/><span>{issues[notice]}</span>
       {notice === 'planLimit' ? <button className="primary" onClick={workspace.manageUsage}>Manage usage</button>
+        : signIn ? <button onClick={() => setSettings('settings')}>Sign in again</button>
         : issue ? <button className="icon" aria-label="Dismiss error" onClick={() => setIssue(null)}><X/></button>
         : manage ? <button onClick={() => setSettings('settings')}>Settings</button>
         : <button disabled={refreshing} onClick={refresh}>Reconnect</button>}
@@ -84,13 +92,19 @@ export default function Composer({ workspace, input, request, live, setText, can
         <label className="picker model" title={model || 'Model'}>
           <Cpu/><span>{modelName || (refreshing ? 'Checking…' : 'No models')}</span><ChevronDown/>
           <select aria-label="Model" value={model} disabled={!catalog?.models.length || refreshing || working}
-            onChange={e => chooseModel(e.target.value)}>
+            onChange={e => {
+              const scope = org.scopes.at(-1)!
+              org.update(org.preferred(scope) ? scope : request.conversationId, e.target.value)
+            }}>
             {missing && <option value={model} disabled>{model ? model + ' (missing)' : 'Choose a model'}</option>}
             {catalog?.models.map(name => <option value={name} key={name}>{catalog.names?.[name] ?? name}</option>)}
           </select>
         </label>
         <button className="icon refresh" title="Refresh models" aria-label="Refresh models" onClick={refresh} disabled={refreshing || working || !profile}>
           <RefreshCw className={refreshing ? 'spin' : ''}/>
+        </button>
+        <button className="effort" title="Model settings" aria-label="Model settings" disabled={!catalog || working} onClick={() => setControls(true)}>
+          {org.efforts.length ? org.tuning.effort ?? 'Auto' : 'Tune'}
         </button>
         <button className="context" title="Preview context" aria-label="Preview context"
           disabled={blocked} onClick={() => submit('preview')}><Eye/><span>Preview context</span></button>
@@ -107,6 +121,7 @@ export default function Composer({ workspace, input, request, live, setText, can
         : profile && <strong className="privacy">{plan && !profile.available ? 'ChatGPT plan' : profile.usage}</strong>}
       {plan && <button className="usage-link" onClick={workspace.manageUsage}>Manage usage</button>}
     </div>
+    {controls && <Controls org={org} workspace={workspace} close={() => setControls(false)}/>}
     {settings && <ConnectionsDialog workspace={workspace} initial={settings} close={() => setSettings(undefined)}/>}
   </div>
 }

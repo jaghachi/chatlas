@@ -115,7 +115,8 @@ export class OpenAIConnections implements RemoteConnections {
     this.store.setAvailability(id, !issue)
     const models = listing.choices.map(choice => choice.id)
     const names = Object.fromEntries(listing.choices.map(choice => [choice.id, choice.name]))
-    return { profile: this.profile(id), models, names, issue }
+    const efforts = Object.fromEntries(listing.choices.map(choice => [choice.id, choice.efforts ?? []]))
+    return { profile: this.profile(id), models, names, efforts, issue }
   }
 
   // Both preview and commit are network-free. Only an explicit connection
@@ -127,7 +128,7 @@ export class OpenAIConnections implements RemoteConnections {
     const listing = this.catalogs.get(id)
     const choice = listing?.choices.find(option => option.id === model)
     check(listing && choice, 'cloudModel')
-    return { profile, model, digest: listing.digest, context: choice.context, reserve: 8192, overhead: 1024 }
+    return { profile, model, digest: listing.digest, efforts: choice.efforts, context: choice.context, reserve: 8192, overhead: 1024 }
   }
 
   async *stream(route: Route, input: readonly Input[], signal: AbortSignal): AsyncGenerator<StreamEvent> {
@@ -136,7 +137,7 @@ export class OpenAIConnections implements RemoteConnections {
     const plan = route.profile.authorization === 'oauth'
     const token = await this.token(route.profile)
     try {
-      for await (const event of this.responses.stream(token, route.model, input, signal, plan)) {
+      for await (const event of this.responses.stream(token, route.model, input, signal, plan, route.tuning)) {
         if (plan && event.kind === 'end' && event.failure) this.accounts.observed(id, token, event.failure)
         yield event
       }

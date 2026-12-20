@@ -1,13 +1,14 @@
-import { ipcMain, type BrowserWindow } from 'electron'
+import { readExport } from '../storage/exportFile'
+import { dialog, ipcMain, type BrowserWindow } from 'electron'
 import type { Method, Requests, Result } from '../../core/contracts'
-import type { Repository } from '../../core/repository'
+import type { SQLiteStore } from '../storage'
 import type { Connections } from '../../core/connections'
 import type { Turns } from '../../core/turns'
 import type { OpenAIConnections } from '../providers/openai'
 import { check, publicIssue } from '../../core/errors'
 import { trustedFrame, validate } from './validate'
 
-export function installBridge(window: BrowserWindow, trustedURL: string, store: Repository,
+export function installBridge(window: BrowserWindow, trustedURL: string, store: SQLiteStore,
                               connections: Connections, cloud: OpenAIConnections, turns: Turns) {
   const sender = window.webContents
   function handle<K extends Method>(method: K,
@@ -25,6 +26,21 @@ export function installBridge(window: BrowserWindow, trustedURL: string, store: 
     })
     window.once('closed', () => ipcMain.removeHandler(channel))
   }
+  handle('organizer', () => store.organizer())
+  handle('organize', data => store.organize(data))
+  handle('importChats', async () => {
+    const { filePaths } = await dialog.showOpenDialog(window, {
+      title: 'Import ChatGPT conversations', properties: ['openFile'],
+      filters: [{ name: 'ChatGPT export', extensions: ['zip', 'json'] }]
+    })
+    if (!filePaths[0]) return null
+    const report = { added: 0, updated: 0, skipped: 0, omitted: 0 }
+    for await (const rows of readExport(filePaths[0])) {
+      const part = store.importChats(rows)
+      for (const key of Object.keys(report) as (keyof typeof report)[]) report[key] += part[key]
+    }
+    return report
+  })
   handle('list', () => store.list())
   handle('create', () => turns.open(store.create()))
   handle('open', id => turns.open(id))

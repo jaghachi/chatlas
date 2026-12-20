@@ -135,11 +135,130 @@ test('protected restart, single refresh, rotated revocation, expiry and sign-out
   await assert.rejects(accounts.access(id), { issue: 'signInExpired' })
   assert.equal(accounts.profiles()[0]?.planState, 'expired')
   assert.equal(store.credentialRef(id), null)
+  await assert.rejects(accounts.access(id, true), { issue: 'signInExpired' })
   state.bad = 'revoke'
   await accounts.signIn(id, false)
   assert.equal((await accounts.signOut(id)).revoked, false)
   assert.equal(store.credentialRef(id), null)
   assert.equal(state.registrations, 1)
+})
+
+test('an unverifiable refresh pauses the account and signing back in restores the same model picker', async t => {
+  const { store, filename } = temporary(t)
+  const { state, oauth } = await planFixture()
+  state.lifetime = 30
+  state.refreshIdentity = true
+  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const accounts = new Accounts(store, vault, oauth)
+  let calls = 0
+  const provider = new Responses(async (url, init) => {
+    calls++
+    assert.equal(url, API + '/models')
+    assert.ok(new Headers(init.headers).get('authorization') === 'Bearer ' + state.access)
+    return Response.json({ models: [{ slug: 'gpt-6.3-astra', visibility: 'list', display_name: 'Astra' }] })
+  })
+  const cloud = new OpenAIConnections(store, vault, provider, accounts)
+  t.after(() => cloud.close())
+  const { profile: { id } } = await cloud.signIn(null, false)
+  state.bad = 'signature'
+  const failed = await cloud.catalog(id)
+  assert.equal(failed.issue, 'signInInvalid')
+  assert.deepEqual(failed.models, [])
+  assert.equal(failed.profile.available, false)
+  assert.equal(failed.profile.planState, 'expired')
+  await assert.rejects(accounts.access(id), { issue: 'signInExpired' })
+  assert.equal((await cloud.catalog(id)).issue, 'signInInvalid')
+  assert.equal(calls, 0)
+  assert.equal(state.rotations, 1)
+  state.bad = ''
+  assert.equal((await cloud.signIn(id, false)).profile.id, id)
+  assert.equal(state.registrations, 1)
+  assert.deepEqual((await cloud.catalog(id)).models, ['gpt-6.3-astra'])
+  assert.equal(calls, 1)
+  state.bad = 'expiredDetail'
+  assert.equal((await cloud.catalog(id)).issue, 'signInExpired')
+  assert.equal(store.credentialRef(id), null)
+})
+
+test('an eight-hour clock jump blocks verification until sync, then recovers the pending account', async t => {
+  const { store, filename } = temporary(t)
+  const { state, oauth } = await planFixture()
+  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const accounts = new Accounts(store, vault, oauth)
+  t.after(() => accounts.close())
+  const jump = 8 * 60 * 60_000
+  state.clockOffset = jump
+  await assert.rejects(accounts.signIn(null, false), { issue: 'signInClock' })
+  state.clockOffset = 0
+  state.lifetime = 30
+  const { profile: { id } } = await accounts.signIn(null, false)
+  state.refreshIdentity = true
+  state.clockOffset = -jump
+  state.lifetime = 3600
+  await assert.rejects(accounts.access(id, true), { issue: 'signInClock' })
+  assert.equal(state.rotations, 1)
+  state.clockOffset = 0
+  assert.ok(await accounts.access(id, true) === state.access)
+  assert.equal(state.rotations, 1)
+  assert.equal(accounts.profiles()[0]?.planState, 'authorized')
+})
+
+test('after a clock rollback, a paused pending identity must verify before the profile can send', async t => {
+  const { store, filename } = temporary(t)
+  const { state, oauth } = await planFixture()
+  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const accounts = new Accounts(store, vault, oauth)
+  t.after(() => accounts.close())
+  state.lifetime = 30
+  const { profile } = await accounts.signIn(null, false)
+  state.refreshIdentity = true
+  state.lifetime = 3600
+  state.bad = 'keys'
+  await assert.rejects(accounts.access(profile.id), { issue: 'cloudBusy' })
+  // Recreate a checkpoint written eight hours ahead before Windows synced.
+  const ref = store.credentialRef(profile.id)!
+  const saved = vault.get(ref)
+  assert.ok(saved?.kind === 'oauth' && saved.grant.pending)
+  saved.grant.pending.receivedAt += 8 * 60 * 60_000
+  saved.grant.pending.tokens.expiresAt += 8 * 60 * 60_000
+  vault.put(ref, saved)
+  store.saveRegistration({ ...profile, available: false }, { ...store.registrations()[0]!, state: 'expired' }, ref)
+  state.bad = ''
+  await assert.rejects(accounts.access(profile.id), { issue: 'signInExpired' })
+  assert.ok(await accounts.access(profile.id, true) === state.access)
+  assert.equal(accounts.profiles()[0]?.planState, 'authorized')
+  const renewed = vault.get(ref)
+  assert.ok(renewed?.kind === 'oauth' && !renewed.grant.pending)
+  assert.ok(renewed.grant.expiresAt <= Date.now() + 3600_000)
+  assert.equal(state.rotations, 1)
+})
+
+test('a key outage after rotation resumes verification across restart without reusing the refresh token', async t => {
+  const tmp = temporary(t)
+  const directory = dirname(tmp.filename)
+  const os = protection()
+  const { state, oauth } = await planFixture()
+  state.lifetime = 30
+  state.refreshIdentity = true
+  const before = new Accounts(tmp.store, new Vault(directory, os, 'linux'), oauth)
+  const { profile: { id } } = await before.signIn(null, false)
+  state.bad = 'keys'
+  await assert.rejects(before.access(id), { issue: 'cloudBusy' })
+  assert.equal(state.rotations, 1)
+  assert.equal(before.profiles()[0]?.planState, 'authorized')
+  before.close()
+  const store = tmp.reopen()
+  assert.ok(!readFileSync(tmp.filename).includes(state.refresh))
+  const accounts = new Accounts(store, new Vault(directory, os, 'linux'), oauth)
+  t.after(() => accounts.close())
+  state.bad = ''
+  assert.ok(await accounts.access(id) === state.access)
+  assert.equal(state.rotations, 1)
+  state.bad = 'keys'
+  await assert.rejects(accounts.access(id), { issue: 'cloudBusy' })
+  assert.equal(state.rotations, 2)
+  assert.ok((await accounts.signOut(id)).revoked)
+  assert.equal(state.revocations, 1)
 })
 
 test('plan limits and unavailable grants never silently retry or change billing', async t => {

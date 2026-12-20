@@ -202,7 +202,12 @@ export function useWorkspace() {
   function manageUsage() {
     api.manageUsage(undefined).then(unwrap).catch(report)
   }
-  return { snapshot, conversations, catalog, model, chooseModel, issue, setIssue,
+  async function reload() {
+    const { conversations } = unwrap(await api.list(undefined))
+    setConversations(conversations)
+    if (current.current) await open(current.current.id)
+  }
+  return { reload, snapshot, conversations, catalog, model, chooseModel, issue, setIssue,
     ready, manageUsage,
     profiles, profile, profileId, chooseConnection, loadProfiles, refresh: () => chooseConnection(profileId), refreshing,
     open, select, saveView, preview, closePreview, working, submit, control }

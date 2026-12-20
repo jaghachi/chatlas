@@ -1,10 +1,15 @@
-import { MessageSquare, Palette, Plus, Search, ShieldCheck, X } from 'lucide-react'
+import { Palette, Plus, Search, ShieldCheck, X } from 'lucide-react'
 import { useState } from 'react'
 import type { Conversation } from '../../../core/contracts'
 import { type Theme, themes } from '../themes'
 import { Mark } from './Brand'
 
+import { Folders } from './Folders'
+import type { Organization } from '../organization'
+
 interface SidebarProps {
+  org: Organization
+  reload: () => Promise<void>
   conversations: Conversation[]
   current: string
   open: (id?: string) => void
@@ -12,9 +17,8 @@ interface SidebarProps {
   setTheme: (value: Theme) => void
 }
 
-export default function Sidebar({ conversations, current, open, theme, setTheme }: SidebarProps) {
+export default function Sidebar({ org, reload, conversations, current, open, theme, setTheme }: SidebarProps) {
   const [search, setSearch] = useState('')
-  const filtered = conversations.filter(c => c.title.toLocaleLowerCase().includes(search.toLocaleLowerCase().trim()))
   return <aside className="sidebar" aria-label="Conversations">
     <div className="brand"><Mark/>Chatvas</div>
     <button className="new-chat primary" onClick={() => { setSearch(''); open() }}>
@@ -24,13 +28,7 @@ export default function Sidebar({ conversations, current, open, theme, setTheme 
       <Search size={16}/><input aria-label="Search conversations" placeholder="Search conversations" value={search} onChange={e => setSearch(e.target.value)}/>
       {search && <button className="icon" onClick={() => setSearch('')} aria-label="Clear search"><X/></button>}
     </label>
-    <h2>Conversations</h2>
-    <nav>{filtered.map(c => <button key={c.id} aria-current={c.id === current ? 'page' : undefined} title={c.title}
-        onClick={() => open(c.id)}>
-        <MessageSquare size={16}/><span>{c.title}</span>
-      </button>)}
-      {!filtered.length && <p>No matches</p>}
-    </nav>
+    <Folders org={org} conversations={conversations} current={current} open={open} search={search} reload={reload}/>
     <section className="appearance">
       <div><Palette size={16}/> Theme <span>{themes[theme].label}</span></div>
       <div className="swatches">

@@ -1,6 +1,6 @@
 import { createParser, type EventSourceMessage } from 'eventsource-parser'
 import type { StreamEvent } from '../../core/connections'
-import type { Input, Issue } from '../../core/contracts'
+import type { Input, Issue, Tuning } from '../../core/contracts'
 import { check, Fault } from '../../core/errors'
 import { API, json, object, request, type Transport } from './http'
 import { apiModels, planModels } from './models'
@@ -113,10 +113,15 @@ function safeText(value: unknown): asserts value is string {
   check(typeof value === 'string' && value.isWellFormed() && !value.includes('\0'), 'cloudStream')
 }
 
+const maxTextBytes = 4 * 1024 * 1024
+
 async function* events(body: ReadableStream<Uint8Array>, plan: boolean): AsyncGenerator<StreamEvent> {
   let text = ''
   let bytes = 0
   let refused = false
+  let tool = false
+  const items = new Map<number, string>()
+  let itemBytes = 0
   let reportedModel: string | undefined
   for await (const event of sse(body)) {
     const response = object(event.response) ? event.response : undefined
@@ -128,11 +133,27 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean): AsyncGe
       case 'response.refusal.delta':
         safeText(event.delta)
         bytes += Buffer.byteLength(event.delta)
-        check(bytes <= 4 * 1024 * 1024, 'cloudStream')
+        check(bytes <= maxTextBytes, 'cloudStream')
         refused ||= event.type === 'response.refusal.delta'
         text += event.delta
         yield { kind: 'text', text: event.delta, reportedModel }
         break
+      case 'response.output_item.done': {
+        if (!plan) break
+        // Plan streams can leave response.output empty. Keep only the visible
+        // snapshot of each item until the terminal event confirms the result.
+        const item = visible([event.item])
+        refused ||= item.refused
+        tool ||= item.tool
+        if (!item.text) break
+        safeText(item.text)
+        const index = event.output_index
+        check(typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && !items.has(index), 'cloudStream')
+        itemBytes += Buffer.byteLength(item.text)
+        check(itemBytes <= maxTextBytes, 'cloudStream')
+        items.set(index, item.text)
+        break
+      }
       case 'error':
       case 'response.error':
       case 'response.failed':
@@ -142,22 +163,31 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean): AsyncGe
       case 'response.completed': {
         const completed = event.type === 'response.completed'
         check(response && response.status === (completed ? 'completed' : 'incomplete'), 'cloudStream')
-        if (completed || response.output !== undefined) {
-          const final = visible(response.output)
-          safeText(final.text)
-          check(Buffer.byteLength(final.text) <= 4 * 1024 * 1024, 'cloudStream')
-          if (final.text || completed) {
-            // Checkpointed partials are append-only. Never duplicate a final
-            // snapshot or silently alter already displayed content.
-            check(final.text.startsWith(text), 'cloudStream')
-            if (final.text.length > text.length) yield { kind: 'text', text: final.text.slice(text.length), reportedModel }
-            text = final.text
+        let snapshot: string | undefined
+        const output = response.output
+        if (plan && (output === undefined || (Array.isArray(output) && !output.length))) {
+          if (items.size) {
+            snapshot = [...items].sort(([a], [b]) => a - b).map(([, value]) => value).join('')
+            // An incomplete response may have deltas for a still-open item.
+            if (!completed && text.startsWith(snapshot)) snapshot = undefined
           }
+        } else if (completed || output !== undefined) {
+          const final = visible(output)
+          snapshot = final.text
           refused ||= final.refused
-          if (final.tool) {
-            yield { kind: 'end', status: 'incomplete', failure: 'tool', reportedModel }
-            return
-          }
+          tool ||= final.tool
+        }
+        if (snapshot !== undefined && (snapshot || completed)) {
+          // Checkpointed partials are append-only. Never duplicate a final
+          // snapshot or silently alter already displayed content.
+          safeText(snapshot)
+          check(Buffer.byteLength(snapshot) <= maxTextBytes && snapshot.startsWith(text), 'cloudStream')
+          if (snapshot.length > text.length) yield { kind: 'text', text: snapshot.slice(text.length), reportedModel }
+          text = snapshot
+        }
+        if (tool) {
+          yield { kind: 'end', status: 'incomplete', failure: 'tool', reportedModel }
+          return
         }
         const reason = object(response.incomplete_details) ? response.incomplete_details.reason : null
         const issue = refused || reason === 'content_filter' ? 'refused'
@@ -184,15 +214,23 @@ export class Responses {
     return plan ? planModels(body) : apiModels(body)
   }
 
-  async *stream(token: string, model: string, input: readonly Input[], signal: AbortSignal, plan = false) {
+  async *stream(token: string, model: string, input: readonly Input[], signal: AbortSignal, plan = false, tuning?: Tuning) {
     // Exactly one fetch, with explicit history. Do not replay an uncertain POST.
     const response = await request(this.transport, API + '/responses', {
       method: 'POST', signal,
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ model, input: input.map(({ role, content }) => ({ role, content })), stream: true, store: false })
+      body: JSON.stringify({ model, input: input.map(({ role, content }) => ({ role, content })), stream: true, store: false,
+        reasoning: tuning?.effort ? { effort: tuning.effort } : undefined,
+        max_output_tokens: tuning?.limit, temperature: tuning?.temperature, top_p: tuning?.topP })
     }, 10 * 60_000)
     await accepted(response, plan)
-    check(response.body && /^text\/event-stream(?:;|$)/i.test(response.headers.get('content-type') ?? ''), 'cloudStream')
+    // The ChatGPT plan route can omit Content-Type on a valid SSE response.
+    // An explicit incompatible type is still an error on either route.
+    const type = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+    if (!response.body || (type !== 'text/event-stream' && !(plan && type === undefined))) {
+      await response.body?.cancel().catch(() => {})
+      throw new Fault('cloudStream')
+    }
     yield* events(response.body, plan)
   }
 }

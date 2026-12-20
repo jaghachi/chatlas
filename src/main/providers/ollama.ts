@@ -138,7 +138,8 @@ export class Ollama implements Provider {
     check(route.profile.destination === LOCAL.destination && route.profile.id === LOCAL.id, 'profile')
     const body = {
       model: localRef(route.model), messages, stream: true, think: false,
-      truncate: false, shift: false, options: { num_ctx: route.context, num_predict: route.reserve }
+      truncate: false, shift: false, options: { num_ctx: route.context, num_predict: route.reserve,
+        ...(route.tuning && { temperature: route.tuning.temperature, top_p: route.tuning.topP, top_k: route.tuning.topK }) }
     }
     const response = await this.transport('/api/chat', body, signal)
     yield* parseOllama(response)

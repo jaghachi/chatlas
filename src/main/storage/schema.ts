@@ -85,7 +85,7 @@ BEGIN SELECT RAISE(ABORT, 'Closed attempt'); END;
 // Called in the same exclusive startup transaction as crash recovery.
 export function migrate(db: DatabaseSync) {
   const version = db.prepare('PRAGMA user_version').get()!.user_version
-  check(version === 0 || version === 1 || version === 2, 'storage')
+  check(version === 0 || version === 1 || version === 2 || version === 3, 'storage')
   if (version === 0) {
     db.exec(schema)
     db.prepare('INSERT INTO profiles VALUES (?,?,?,?,?,?,?,NULL,0)').run(
@@ -93,7 +93,7 @@ export function migrate(db: DatabaseSync) {
     )
     db.exec('PRAGMA user_version = 1')
   }
-  if (version !== 2) {
+  if (version === 0 || version === 1) {
     // The stable client mapping survives sign-out. No tokens or raw subject
     // identifiers belong in the conversation archive.
     db.exec(`
@@ -107,6 +107,21 @@ export function migrate(db: DatabaseSync) {
         welcomed INTEGER NOT NULL CHECK(welcomed IN (0,1))
       ) STRICT;
       PRAGMA user_version = 2;
+    `)
+  }
+  if (version !== 3) {
+    db.exec(`
+      ALTER TABLE workspace ADD COLUMN organizer TEXT NOT NULL DEFAULT '{"folders":{},"chats":{}}';
+      ALTER TABLE conversations ADD COLUMN importedProject TEXT;
+      ALTER TABLE conversations ADD COLUMN importedArchive INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE conversations ADD COLUMN source TEXT;
+      CREATE UNIQUE INDEX imported_chat ON conversations(source);
+      CREATE TABLE imported_nodes (
+        conversationId TEXT NOT NULL, source TEXT NOT NULL, messageId TEXT NOT NULL UNIQUE,
+        model TEXT, PRIMARY KEY(conversationId,source),
+        FOREIGN KEY(conversationId,messageId) REFERENCES messages(conversationId,id)
+      ) STRICT;
+      PRAGMA user_version = 3;
     `)
   }
 }

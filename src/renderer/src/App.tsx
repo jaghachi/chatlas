@@ -4,6 +4,7 @@ import { type Message, type Preview, type TurnRequest, issues } from '../../core
 import { ancestry } from '../../core/conversations'
 import { useWorkspace } from './workspace'
 import { themes, type Theme } from './themes'
+import { useOrganization } from './organization'
 import Sidebar from './components/Sidebar'
 import Transcript from './components/Transcript'
 import Composer from './components/Composer'
@@ -12,7 +13,7 @@ import Tree from './components/Tree'
 
 function App() {
   const workspace = useWorkspace()
-  const { snapshot, issue, submit, preview, closePreview, working, model, profileId, open, select, saveView } = workspace
+  const { snapshot, issue, submit, preview, closePreview, working, profileId, open, select, saveView } = workspace
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem('chatvas.theme')
     return saved && Object.hasOwn(themes, saved) ? saved as Theme : 'light'
@@ -26,6 +27,9 @@ function App() {
   const selectedId = snapshot?.conversation.selectedId ?? null
   const messages = snapshot?.messages
   const path = useMemo(() => ancestry(new Map(messages?.map(m => [m.id, m])), selectedId), [messages, selectedId])
+  const org = useOrganization(workspace, path.map(m => m.id))
+  const { model, tuning } = org
+  const settings = Object.keys(tuning).length ? { tuning } : {}
   const selected = path.at(-1)
   const editing = selected?.role === 'user' && Object.hasOwn(drafts, selected.id)
   const retry = selected?.role === 'assistant' && selected.status !== 'completed'
@@ -35,7 +39,7 @@ function App() {
   const key = selectedId ?? id
   const targetId = retry ? selected.parentId : selectedId
   const request: TurnRequest = {
-    conversationId: id, targetId, action: answering ? 'answer' : editing ? 'edit' : 'continue',
+    ...settings, conversationId: id, targetId, action: answering ? 'answer' : editing ? 'edit' : 'continue',
     text: answering ? '' : drafts[key] ?? '', model, profileId
   }
 
@@ -70,8 +74,8 @@ function App() {
   }, [navigate])
 
   const answer = useCallback((targetId: string) => {
-    void submit({ conversationId: id, targetId, action: 'answer', text: '', model, profileId }, 'send')
-  }, [id, model, profileId, submit])
+    void submit({ ...settings, conversationId: id, targetId, action: 'answer', text: '', model, profileId }, 'send')
+  }, [id, model, profileId, submit, tuning])
 
   function dismissDraft(key: string) {
     setDrafts(previous => {
@@ -99,7 +103,7 @@ function App() {
   if (!snapshot) return <div className="startup" style={styles}>{issue ? issues[issue] : 'Opening your conversations…'}</div>
 
   return <div className="workspace" data-theme={theme} style={styles}>
-    {sidebar && <Sidebar conversations={workspace.conversations} current={id} open={open} theme={theme} setTheme={setTheme}/>}
+    {sidebar && <Sidebar org={org} reload={workspace.reload} conversations={workspace.conversations} current={id} open={open} theme={theme} setTheme={setTheme}/>}
     <main>
       <header className="chat-header">
         <button className="icon" aria-label="Toggle conversations" title="Toggle conversations" aria-expanded={sidebar}
@@ -114,8 +118,8 @@ function App() {
       </header>
       <Transcript key={id} path={path} select={navigate} edit={edit} answer={answer}
         focusInput={focusInput} hasChildren={!!selectedId && snapshot.messages.some(m => m.parentId === selectedId)}
-        busy={!!snapshot.live || working || !workspace.ready}/>
-      <Composer input={input} workspace={workspace} request={request} live={snapshot.live} retry={!!retry}
+        busy={!!snapshot.live || working || !org.ready}/>
+      <Composer org={org} input={input} workspace={workspace} request={request} live={snapshot.live} retry={!!retry}
         setText={text => setDrafts(previous => ({ ...previous, [key]: text }))}
         cancelEdit={() => dismissDraft(key)} submit={mode => void send(request, mode)}/>
     </main>

@@ -6,6 +6,9 @@ function operation<K extends Method>(method: K) {
 }
 
 const bridge: Bridge = {
+  organizer: operation('organizer'),
+  organize: operation('organize'),
+  importChats: operation('importChats'),
   list: operation('list'),
   create: operation('create'),
   open: operation('open'),

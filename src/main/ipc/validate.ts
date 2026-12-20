@@ -13,6 +13,39 @@ const receipt = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$
 
 export function validate<K extends Method>(method: K, value: unknown): asserts value is Requests[K]['input'] {
   switch (method) {
+    case 'organize': {
+      record(value, ['folders','chats'])
+      const { folders, chats } = value
+      check(folders && typeof folders === 'object' && !Array.isArray(folders))
+      check(chats && typeof chats === 'object' && !Array.isArray(chats))
+      const parents = new Map<string,string>()
+      for (const [id, folder] of Object.entries(folders)) {
+        record(folder, ['parent','name','color','icon','instructions','notes','isolated'])
+        check(uuid(id) && typeof folder.parent === 'string' && typeof folder.isolated === 'boolean')
+        check(['name','color','icon','instructions','notes'].every(k => typeof folder[k] === 'string' && folder[k].length <= 32000))
+        parents.set(id, folder.parent)
+      }
+      for (let id of parents.keys()) {
+        const seen = new Set<string>()
+        while (id) {
+          check(parents.has(id) && !seen.has(id))
+          seen.add(id)
+          id = parents.get(id)!
+        }
+      }
+      for (const [id, entry] of Object.entries(chats)) {
+        check(uuid(id) && entry && typeof entry === 'object' && !Array.isArray(entry))
+        for (const [k,v] of Object.entries(entry)) {
+          check(k === 'folder' ? typeof v === 'string' && (!v || parents.has(v)) :
+            k === 'state' ? v === '' || v === 'archive' || v === 'trash' :
+            k === 'tags' ? typeof v === 'string' && v.length <= 500 :
+            (k === 'pinned' || k === 'favorite') && typeof v === 'boolean')
+        }
+      }
+      break
+    }
+    case 'organizer':
+    case 'importChats':
     case 'list':
     case 'create':
     case 'profiles':
@@ -72,7 +105,19 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'preview':
     case 'start': {
       const remote = typeof value === 'object' && value && 'profileId' in value && value.profileId !== 'ollama'
-      record(value, ['conversationId','targetId','action','text','model','profileId',
+      const tuned = value && typeof value === 'object' && 'tuning' in value
+      if (tuned) {
+        const options = value.tuning
+        check(options && typeof options === 'object' && !Array.isArray(options))
+        for (const [key,v] of Object.entries(options)) {
+          check(key === 'instructions' ? typeof v === 'string' && v.length <= 100000 && !v.includes('\0') && v.isWellFormed() :
+            key === 'effort' ? typeof v === 'string' && /^[a-z]{1,10}$/.test(v) :
+            typeof v === 'number' && (key === 'limit' ? Number.isInteger(v) && v >= 16 && v <= 128000 :
+            key === 'temperature' ? v >= 0 && v <= 2 : key === 'topP' ? v > 0 && v <= 1 :
+            key === 'topK' && Number.isInteger(v) && v >= 1 && v <= 1000), 'tuning')
+        }
+      }
+      record(value, [...(tuned ? ['tuning'] : []),'conversationId','targetId','action','text','model','profileId',
         ...(method === 'start' ? ['operationId','stamp', ...(remote ? ['confirmed'] : [])] : [])])
       check(uuid(value.conversationId) && (value.targetId === null || uuid(value.targetId)))
       check(value.action === 'continue' || value.action === 'answer' || value.action === 'edit')

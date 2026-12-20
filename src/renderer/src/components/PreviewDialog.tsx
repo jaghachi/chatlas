@@ -20,12 +20,14 @@ export function PreviewDialog({ preview, send, close, disabled }: {
     <div className="preview-meta">
       <strong><ShieldCheck size={17}/> {route.profile.usage} · {route.profile.account ?? route.profile.label}</strong>
       <span>{route.model} · {route.profile.destination}</span>
+      {route.tuning && <span>{Object.entries(route.tuning).map(([k,v]) => k + ' ' + v).join(' / ')}</span>}
+      {route.profile.authorization === 'oauth' && <span>Saved in Chatvas only. Uses your ChatGPT plan.</span>}
       {remote && <span>Only the messages below will be sent. Review the full path before sharing.</span>}
       <span>Estimated input ≤ {estimate.toLocaleString()} tokens · {route.reserve.toLocaleString()} reserved for reply · {route.context.toLocaleString()} context</span>
     </div>
     <div className="preview-list" tabIndex={0}>
       {messages.map((m, i) => <section key={m.id ?? 'draft'}>
-        <h3>{i + 1} · {m.role === 'assistant' ? 'Assistant' : 'User'}{!m.id && ' · Draft'}</h3>
+        <h3>{i + 1} · {m.role === 'system' ? 'Instructions' : m.role === 'assistant' ? 'Assistant' : 'User'}{!m.id && m.role !== 'system' && ' · Draft'}</h3>
         <pre>{m.content}</pre>
       </section>)}
     </div>

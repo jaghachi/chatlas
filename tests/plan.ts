@@ -13,7 +13,7 @@ export async function planFixture() {
   const state = {
     client: 'oaiapp_fixture1', subject: randomUUID() as string, bad: '', enabled: true,
     current: new URLSearchParams(), registrations: 0, exchanges: 0, rotations: 0, revocations: 0,
-    usage: 0, refresh: '', access: '', lifetime: 3600, callback: ''
+    usage: 0, refresh: '', access: '', lifetime: 3600, callback: '', refreshIdentity: false, clockOffset: 0
   }
   const open = async (target: string) => {
     if (target === USAGE) { state.usage++; return }
@@ -52,7 +52,9 @@ export async function planFixture() {
   const transport: Transport = async (url, init) => {
     assert.equal(init.redirect, 'error')
     if (url === ISSUER + '/.well-known/jwks.json') {
-      return Response.json({ keys: [{ ...jwk, kid: 'fixture' }] })
+      if (state.bad === 'keys') return Response.json({ keys: [] })
+      return Response.json({ keys: [{ ...jwk, kid: 'fixture' }] },
+        { headers: { date: new Date(Date.now() + state.clockOffset).toUTCString() } })
     }
     if (url === ISSUER + '/.well-known/openid-configuration') {
       return Response.json({ issuer: ISSUER, revocation_endpoint: ISSUER + '/api/accounts/oauth/revoke' })
@@ -77,6 +79,7 @@ export async function planFixture() {
       assert.equal(body.has('scope'), false)
       assert.ok(body.get('refresh_token') === state.refresh)
       if (state.bad === 'expired') return Response.json({ error: 'invalid_grant' }, { status: 400 })
+      if (state.bad === 'expiredDetail') return Response.json({ detail: { code: 'refresh_token_invalidated' } }, { status: 401 })
       if (state.bad === 'temporary') return new Response(null, { status: 503 })
     } else {
       state.exchanges++
@@ -88,7 +91,9 @@ export async function planFixture() {
       assert.ok(body.get('redirect_uri') === state.current.get('redirect_uri'))
       const challenge = createHash('sha256').update(body.get('code_verifier')!).digest('base64url')
       assert.ok(challenge === state.current.get('code_challenge'))
-      const nonce = state.bad === 'nonce' ? 'different' : state.current.get('nonce')
+    }
+    if (!rotating || state.refreshIdentity) {
+      const nonce = state.bad === 'nonce' ? 'different' : rotating ? undefined : state.current.get('nonce')
       idToken = await new SignJWT({ nonce, email: 'shared@example.invalid' })
         .setProtectedHeader({ alg: 'RS256', kid: 'fixture' })
         .setSubject(state.subject)

@@ -19,7 +19,40 @@ export interface Profile {
   planState?: PlanState
 }
 
+export interface Tuning {
+  effort?: string
+  temperature?: number
+  topP?: number
+  topK?: number
+  limit?: number
+  instructions?: string
+}
+
+export interface Folder {
+  name: string
+  parent: string
+  color: string
+  icon: string
+  instructions: string
+  notes: string
+  isolated: boolean
+}
+export interface Filing {
+  folder?: string
+  favorite?: boolean
+  pinned?: boolean
+  state?: 'archive' | 'trash' | ''
+  tags?: string
+}
+export interface Organizer {
+  folders: Record<string, Folder>
+  chats: Record<string, Filing>
+}
+export interface ImportReport { added: number; updated: number; skipped: number; omitted: number }
+
 export interface Route {
+  tuning?: Tuning
+  efforts?: string[]
   profile: Profile
   model: string
   digest: string
@@ -51,6 +84,8 @@ export interface Message {
 }
 
 export interface Conversation {
+  importedProject?: string | null
+  importedArchive?: number
   id: string
   title: string
   selectedId: string | null
@@ -71,6 +106,7 @@ export interface Archive {
 }
 
 export interface TurnRequest {
+  tuning?: Tuning
   conversationId: string
   targetId: string | null
   action: 'continue' | 'answer' | 'edit'
@@ -80,7 +116,7 @@ export interface TurnRequest {
 }
 
 export interface Input {
-  role: Role
+  role: Role | 'system'
   content: string
 }
 
@@ -120,6 +156,7 @@ export interface Snapshot extends Archive {
 export interface Catalog {
   profile: Profile
   models: string[]
+  efforts?: Record<string, string[]>
   names?: Record<string, string>
   issue: Issue | null
 }
@@ -131,6 +168,9 @@ export interface KeyInput {
 }
 
 export type Requests = {
+  organizer: { input: undefined; output: Organizer }
+  organize: { input: Organizer; output: void }
+  importChats: { input: undefined; output: ImportReport | null }
   list: { input: undefined; output: { currentId: string | null; conversations: Conversation[] } }
   create: { input: undefined; output: Snapshot }
   open: { input: string; output: Snapshot }
@@ -159,6 +199,8 @@ export type Bridge = {
 
 // Only these public diagnostics may leave the trusted side or enter the archive.
 export const issues = {
+  importFailed: 'Choose a ChatGPT ZIP or conversations JSON file. Each JSON part must be under 256 MiB.',
+  tuning: 'These model settings are unavailable. Reset them or select another model.',
   invalid: 'This request is invalid. Reopen the conversation and try again.',
   history: 'This branch has an invalid or missing parent. Select a different branch.',
   unfinished: 'Only a complete reply can be continued. Retry the prompt instead.',
@@ -193,6 +235,7 @@ export const issues = {
   signInDenied: 'ChatGPT authorization was declined. You can try again in Manage connections.',
   signInCode: 'The authorization code expired. Start a new ChatGPT sign-in.',
   signInInvalid: 'The ChatGPT sign-in could not be verified. Start a new sign-in.',
+  signInClock: 'Your device clock differs from OpenAI’s. Sync your date and time, then reconnect.',
   signInAccount: 'This sign-in doesn’t match the selected ChatGPT registration. Choose the matching account.',
   signInExpired: 'The ChatGPT session expired or was revoked. Sign in again.',
   browser: 'Could not open the system browser. Check your default browser and try again.',
