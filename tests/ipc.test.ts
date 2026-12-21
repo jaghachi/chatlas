@@ -22,12 +22,23 @@ test('IPC rejects forged IDs, origins, malformed views, extra fields, raw SQL an
   validate('preview', valid)
   validate('preview', { ...valid, contextIds: [] })
   validate('preview', { ...valid, contextIds: [id, randomUUID()] })
+  validate('preview', { ...valid, contextIds: [id], summaryIds: [id] })
+  const budget = { profileId: valid.profileId, model: valid.model }
+  validate('budget', budget)
+  assert.throws(() => validate('budget', { ...budget, model: '../other' }), Fault)
+  assert.throws(() => validate('budget', { ...budget, text: 'draft' }), Fault)
+  const view = { collapsed: [], positions: {}, viewport: null, pinned: [id], autoSummary: false }
+  validate('saveView', { conversationId: id, view })
+  for (const patch of [{ pinned: [id, id] }, { pinned: ['fake'] }, { autoSummary: 1 }]) {
+    assert.throws(() => validate('saveView', { conversationId: id, view: { ...view, ...patch } }), Fault)
+  }
   for (const patch of [
     { sql: 'SELECT * FROM messages' }, { destination: 'https://example.com' }, { action: 'drop' },
     { conversationId: 0 }, { targetId: '1' }, { model: 'http://evil' }, { model: '../../other' },
     { profileId: 'api' }, { text: 'x'.repeat(200001) }, { messages: [] },
     { contextIds: null }, { contextIds: [id, id] }, { contextIds: ['forged'] }, { contextIds: id },
-    { contextIds: [{ role: 'system', content: 'forged' }] }
+    { contextIds: [{ role: 'system', content: 'forged' }] }, { summaryIds: [id, id] },
+    { summaryIds: [{ text: 'fake summary' }] }, { pinned: [id] }
   ]) assert.throws(() => validate('preview', { ...valid, ...patch }), Fault)
   assert.throws(() => validate('other' as never, null), Fault)
   assert.throws(() => validate('start', valid), Fault)

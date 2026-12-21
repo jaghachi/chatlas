@@ -1,27 +1,48 @@
 import { memo, useMemo, useState } from 'react'
-import { GitBranch, GitFork, ListChecks, MessageSquarePlus, PencilLine, X } from 'lucide-react'
+import { GitBranch, GitFork, ListChecks, ListCollapse, MessageSquarePlus, PencilLine, Pin, PinOff, X } from 'lucide-react'
 import type { Message, TurnRequest } from '../../../core/contracts'
 import { EmptyChat } from './Brand'
 
 export interface Selection {
   ids: ReadonlySet<string>
+  summaries: ReadonlySet<string>
+  pinned: ReadonlySet<string>
+  auto: boolean
+  setAuto: (enabled: boolean) => void
+  pin: (id: string) => void
   promptId: string | null
   disabled: boolean
-  change: (ids: Set<string> | null) => void
+  change: (ids: Set<string> | null, summaries?: Set<string>) => void
 }
 
 export function selectable(message: Message, selection: Selection) {
-  return message.status === 'completed' && message.id !== selection.promptId
+  return message.status === 'completed' && message.id !== selection.promptId && !selection.pinned.has(message.id)
 }
 
-export function setChecked(selection: Selection, messages: Message[], checked: boolean) {
+export function setChecked(selection: Selection, messages: Message[], checked: boolean, summarize?: boolean) {
   const ids = new Set(selection.ids)
+  const summaries = new Set(selection.summaries)
   for (const m of messages) {
     if (!selectable(m, selection)) continue
     if (checked) ids.add(m.id)
     else ids.delete(m.id)
+    if (!checked || summarize === false) summaries.delete(m.id)
+    else if (summarize) summaries.add(m.id)
   }
-  selection.change(ids)
+  selection.change(ids, summaries)
+}
+
+export function PinButton({ message, selection, inPicker = false }: {
+  message: Message; selection: Selection; inPicker?: boolean
+}) {
+  if (message.status !== 'completed') return null
+  const pinned = selection.pinned.has(message.id)
+  return <button className="pin-message nodrag nopan" aria-pressed={pinned} disabled={selection.disabled}
+    aria-label={(pinned ? 'Unpin' : 'Pin') + (inPicker ? ' context message ' : ' message ') + message.ordinal}
+    title={pinned ? 'Unpin from context' : 'Always include this message in full in this conversation'}
+    onClick={() => selection.pin(message.id)}>
+    <Pin className="pin" fill={pinned ? 'currentColor' : 'none'}/>{pinned && <PinOff className="unpin"/>}
+  </button>
 }
 
 // A depth-first list makes every subtree a contiguous range, even when the
@@ -33,13 +54,14 @@ export function contextRows(messages: Message[], selection: Selection) {
     list.push(m)
     children.set(m.parentId, list)
   }
-  const rows: { message: Message; depth: number; size: number; total: number; checked: number }[] = []
+  const rows: { message: Message; depth: number; size: number; total: number; checked: number; summarized: number }[] = []
   const pending = (children.get(null) ?? []).map(message => ({ message, depth: 0 })).reverse()
   const byId = new Map<string, typeof rows[number]>()
   while (pending.length) {
     const { message, depth } = pending.pop()!
     const row = { message, depth, size: 1, total: Number(selectable(message, selection)),
-      checked: Number(selection.ids.has(message.id)) }
+      checked: Number(selectable(message, selection) && selection.ids.has(message.id)),
+      summarized: Number(selection.summaries.has(message.id)) }
     rows.push(row)
     byId.set(message.id, row)
     const list = children.get(message.id) ?? []
@@ -54,6 +76,7 @@ export function contextRows(messages: Message[], selection: Selection) {
     parent.size += row.size
     parent.checked += row.checked
     parent.total += row.total
+    parent.summarized += row.summarized
   }
   return rows
 }
@@ -63,34 +86,52 @@ function ContextPicker({ messages, selection }: { messages: Message[]; selection
   return <section className="context-picker" aria-label="Choose context">
     <div className="context-presets">
       <button disabled={selection.disabled} onClick={() => selection.change(null)}><GitBranch/>Current path</button>
-      <button disabled={selection.disabled} onClick={() => setChecked(selection, messages, true)}><GitFork/>Whole tree</button>
+      <button disabled={selection.disabled} onClick={() => setChecked(selection, messages, true, false)}><GitFork/>Whole tree</button>
+      <button disabled={selection.disabled} onClick={() => setChecked(selection, messages, true, true)}><ListCollapse/>Summarize tree</button>
       <button disabled={selection.disabled} onClick={() => selection.change(new Set())}>Clear</button>
     </div>
-    <p>Check messages or entire branches to include with your prompt.
-      {selection.promptId && ' The original prompt is always sent last.'}</p>
+    <div className="context-options">
+      <label title="At 85% of the input budget, use local excerpts from earlier messages. Pins stay in full.">
+        <input type="checkbox" checked={selection.auto} disabled={selection.disabled}
+          onChange={e => selection.setAuto(e.target.checked)}/>Auto-summarize older messages
+      </label>
+      <span>{selection.promptId ? 'Prompt always sent last' : 'Pins always sent in full'}</span>
+    </div>
     <div className="context-rows">
-      {rows.map(({ message: m, depth, size, checked, total }, index) => {
+      {rows.map(({ message: m, depth, size, checked, total, summarized }, index) => {
         const fixed = m.id === selection.promptId
         const complete = m.status === 'completed'
+        const pinned = selection.pinned.has(m.id)
+        const branch = () => rows.slice(index, index + size).map(r => r.message)
+        const condensed = summarized === total
         const text = m.text.slice(0, 240).replace(/\s+/g, ' ').trim()
         const name = m.role === 'user' ? 'You' : 'Assistant'
         return <div key={m.id} className="context-row" style={{ marginLeft: Math.min(depth, 5) * 14 }}>
           <label className="context-message">
             <input type="checkbox" aria-label={`Include message ${m.ordinal} · ${name}`}
-              checked={fixed || selection.ids.has(m.id)} disabled={selection.disabled || fixed || !complete}
+              checked={fixed || selection.ids.has(m.id)} disabled={selection.disabled || fixed || pinned || !complete}
               onChange={e => setChecked(selection, [m], e.target.checked)}/>
             <span><strong>#{m.ordinal} · {name}</strong>
-              {fixed ? ' · Prompt' : !complete ? ' · Excluded' : m.generation && ' · ' + m.generation.model}
+              {fixed ? ' · Prompt' : !complete ? ' · Excluded' : pinned ? ' · Pinned' :
+                selection.summaries.has(m.id) ? ' · Summary' : m.generation && ' · ' + m.generation.model}
               <span title={text}>{text || 'No visible text'}</span>
             </span>
           </label>
+          <PinButton message={m} selection={selection} inPicker/>
           {size > 1 && total > 0 && <label className="context-branch" title="This message and all its descendants">
             <input type="checkbox" aria-label={'Include branch from message ' + m.ordinal}
               disabled={selection.disabled} checked={checked === total}
               ref={el => { if (el) el.indeterminate = checked > 0 && checked < total }}
-              onChange={e => setChecked(selection, rows.slice(index, index + size).map(r => r.message), e.target.checked)}/>
+              onChange={e => setChecked(selection, branch(), e.target.checked)}/>
             <GitBranch size={13}/>Branch <span>{checked}/{total}</span>
           </label>}
+          {total > 0 && <button className="summary-toggle" disabled={selection.disabled}
+            aria-pressed={condensed || (summarized ? 'mixed' : false)}
+            aria-label={(condensed ? 'Restore branch from message ' : 'Summarize branch from message ') + m.ordinal}
+            title={condensed ? 'Turn off the branch summary' : 'Include this message and its descendants as a local summary'}
+            onClick={() => setChecked(selection, branch(), true, !condensed)}>
+            <ListCollapse/>{condensed ? 'Summary' : 'Summarize'}
+          </button>}
         </div>
       })}
     </div>

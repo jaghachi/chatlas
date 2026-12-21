@@ -1,4 +1,4 @@
-import type { Input, Message, Route, TurnRequest } from './contracts'
+import type { ContextBudget, ContextInput, Input, Message, TurnRequest, View } from './contracts'
 import { check } from './errors'
 
 // Rows must be in creation order. A strictly earlier parent also proves acyclicity.
@@ -34,7 +34,8 @@ export function ancestry(byId: ReadonlyMap<string, Message>, selected: string | 
   return path.reverse()
 }
 
-export function buildContext(messages: readonly Message[], request: TurnRequest) {
+export function buildContext(messages: readonly Message[], request: TurnRequest,
+  settings: Pick<View, 'pinned' | 'autoSummary'> = {}, allowEmptyDraft = false) {
   const byId = indexMessages(messages, request.conversationId)
   const target = request.targetId === null ? null : byId.get(request.targetId)
   check(target !== undefined, 'history')
@@ -60,45 +61,47 @@ export function buildContext(messages: readonly Message[], request: TurnRequest)
   }
 
   const path = ancestry(byId, parentId)
-  let history = path
-  if (request.contextIds !== undefined) {
-    // Resolve IDs against this archive in creation order, regardless of click order.
-    const selected = new Set(request.contextIds)
-    check(selected.size === request.contextIds.length && (!existingPrompt || !selected.has(existingPrompt)), 'history')
-    history = messages.filter(m => selected.has(m.id))
-    check(history.length === selected.size, 'history')
-  }
-  const inputs: (Input & { id: string | null })[] = history.map(m => {
+  // Resolve selections against the archive. Pins survive Clear, branch changes,
+  // edits and retries. A pinned question being retried goes last exactly once.
+  const selected = new Set(request.contextIds ?? path.map(m => m.id))
+  check(selected.size === (request.contextIds ?? path).length && (!existingPrompt || !selected.has(existingPrompt)), 'history')
+  const pinned = new Set(settings.pinned)
+  for (const id of pinned) if (id !== existingPrompt) selected.add(id)
+  const history = messages.filter(m => selected.has(m.id))
+  check(history.length === selected.size, 'history')
+  const summaries = new Set(request.summaryIds)
+  check(summaries.size === (request.summaryIds?.length ?? 0), 'history')
+  for (const id of summaries) check(selected.has(id) && !pinned.has(id), 'history')
+  const inputs: ContextInput[] = history.map(m => {
     check(m.status === 'completed', 'unfinished')
-    return { id: m.id, role: m.role, content: m.text }
+    return { id: m.id, role: m.role, content: m.text, ...(pinned.has(m.id) && { pinned: true }) }
   })
   const text = existingPrompt === null ? request.text : target!.text
-  check(text.trim() && !text.includes('\0') && text.isWellFormed(), 'draft')
-  inputs.push({ id: existingPrompt, role: 'user', content: text })
-  // Keep ordinary paths verbatim. For a handoff across branches, describe the
-  // links with request-local numbers only. Never include an unchecked message.
-  let branchGuide = ''
+  check((allowEmptyDraft || text.trim()) && !text.includes('\0') && text.isWellFormed(), 'draft')
+  inputs.push({ id: existingPrompt, role: 'user', content: text,
+    ...(existingPrompt && pinned.has(existingPrompt) && { pinned: true }) })
   const ancestors = new Set(path.map(m => m.id))
-  if (history.some(m => !ancestors.has(m.id))) {
-    const numbers = new Map(history.map((m, i) => [m.id, i + 1]))
-    if (existingPrompt) numbers.set(existingPrompt, inputs.length)
-    const parent = (id: string | null) => id === null ? 'root' : numbers.get(id) ?? 'omitted'
-    const links = history.map((m, i) => `${i + 1} → ${parent(m.parentId)}`)
-    links.push(`${inputs.length} → ${parent(parentId)}`)
-    branchGuide = 'Conversation tree. Number the non-system messages in order starting at 1. ' +
-      'Each pair is message → parent. Siblings are alternatives. Answer the final user message.\n' + links.join(', ')
-  }
-  return { parentId, existingPrompt, inputs, branchGuide }
+  const branched = history.some(m => !ancestors.has(m.id))
+  return { parentId, existingPrompt, history, inputs, branched, summaries,
+    auto: settings.autoSummary !== false, instructions: request.tuning?.instructions }
 }
 
 const encoder = new TextEncoder()
-export function estimateContext(inputs: readonly Input[], route: Route) {
+export function inputCost(input: Input) {
+  return encoder.encode(input.content).length + 64
+}
+
+export function measureContext(inputs: readonly Input[], route: ContextBudget) {
   const { context, reserve, overhead } = route
   check([context, reserve, overhead].every(Number.isSafeInteger)
     && context > reserve && reserve > 0 && overhead >= 0, 'unknownBudget')
   // Conservative byte-level bound for text, plus role framing, model defaults
   // and a fixed safety margin. The adapter also disables server-side clipping.
-  const estimate = inputs.reduce((total, m) => total + encoder.encode(m.content).length + 64, overhead + 256)
-  check(estimate + reserve <= context, 'budget')
+  return inputs.reduce((total, m) => total + inputCost(m), overhead + 256)
+}
+
+export function estimateContext(inputs: readonly Input[], route: ContextBudget) {
+  const estimate = measureContext(inputs, route)
+  check(estimate + route.reserve <= route.context, 'budget')
   return estimate
 }

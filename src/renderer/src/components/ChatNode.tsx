@@ -3,7 +3,7 @@ import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { ChevronDown, ChevronRight, GitBranchPlus, Pencil, RefreshCw, RotateCcw, Sparkle, UserRound } from 'lucide-react'
 import { isOpen, type Message } from '../../../core/contracts'
 import { MessageText, statusLabels } from './MessageText'
-import { selectable, setChecked, type Selection } from './ContextPicker'
+import { PinButton, selectable, setChecked, type Selection } from './ContextPicker'
 import { cardWidth } from './layout'
 import './ChatNode.css'
 
@@ -50,12 +50,14 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
         </span>}
         {m.status !== 'completed' && <span className={open ? 'status writing' : 'status'}>{statusLabels[m.status]}</span>}
       </div>
-      <label className="card-check nodrag nopan" title={prompt ? 'Original prompt' : m.status !== 'completed'
+      <PinButton message={m} selection={selection}/>
+      <label className="card-check nodrag nopan" title={prompt ? 'Original prompt' : selection.pinned.has(id)
+        ? 'Unpin to exclude this message' : m.status !== 'completed'
         ? 'Only complete messages can be included' : 'Include this message in context'}>
         <input type="checkbox" aria-label={'Include node ' + m.ordinal} checked={included}
           disabled={selection.disabled || !selectable(m, selection)}
           onChange={e => setChecked(selection, [m], e.target.checked)}/>
-        {prompt ? 'Prompt' : 'Context'}
+        {prompt ? 'Prompt' : selection.pinned.has(id) ? 'Pinned' : selection.summaries.has(id) ? 'Summary' : 'Context'}
       </label>
     </div>
     <MessageText message={m}/>

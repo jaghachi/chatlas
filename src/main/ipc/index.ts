@@ -70,6 +70,10 @@ export function installBridge(window: BrowserWindow, trustedURL: string, store: 
   })
   handle('manageUsage', () => cloud.usage())
   handle('models', id => connections.catalog(id))
+  handle('budget', async ({ profileId, model }) => {
+    const { context, reserve, overhead } = await connections.resolve(profileId, model)
+    return { context, reserve, overhead }
+  })
   handle('preview', request => turns.preview(request))
   handle('decline', stamp => turns.decline(stamp))
   handle('start', request => turns.start(request))

@@ -61,6 +61,8 @@ export interface Route {
   overhead: number
 }
 
+export type ContextBudget = Pick<Route, 'context' | 'reserve' | 'overhead'>
+
 export interface Message {
   id: string
   conversationId: string
@@ -94,6 +96,8 @@ export interface Conversation {
 }
 
 export interface View {
+  pinned?: string[]
+  autoSummary?: boolean
   collapsed: string[]
   positions: Record<string, { x: number; y: number }>
   viewport: { x: number; y: number; zoom: number } | null
@@ -107,8 +111,9 @@ export interface Archive {
 
 export interface TurnRequest {
   tuning?: Tuning
-  // Omit for the target's ancestry. An empty selection sends just the prompt.
+  // Omit for the target's ancestry. Pins are always included.
   contextIds?: string[]
+  summaryIds?: string[]
   conversationId: string
   targetId: string | null
   action: 'continue' | 'answer' | 'edit'
@@ -122,8 +127,14 @@ export interface Input {
   content: string
 }
 
+export interface ContextInput extends Input {
+  id: string | null
+  pinned?: true
+  summaryOf?: string[]
+}
+
 export interface Preview {
-  messages: (Input & { id: string | null })[]
+  messages: ContextInput[]
   route: Route
   estimate: number
   stamp: string
@@ -187,6 +198,7 @@ export type Requests = {
   signOut: { input: string; output: { revoked: boolean } }
   manageUsage: { input: undefined; output: void }
   models: { input: string; output: Catalog }
+  budget: { input: { profileId: string; model: string }; output: ContextBudget }
   preview: { input: TurnRequest; output: Preview }
   decline: { input: string; output: void }
   start: { input: StartRequest; output: AttemptRef }
@@ -207,7 +219,7 @@ export const issues = {
   history: 'This branch has an invalid or missing parent. Select a different branch.',
   unfinished: 'Only a complete reply can be continued. Retry the prompt instead.',
   draft: 'Enter a message before sending.',
-  budget: 'This context is too long for the model. Uncheck messages, shorten the draft or choose a larger context model.',
+  budget: 'This context is too long for the model. Summarize a branch, unpin or uncheck messages, shorten the draft or choose a larger model context.',
   unknownBudget: 'The context limit could not be verified. Choose a model with a known context size.',
   changed: 'The preview has changed. Review the context again before sending.',
   busy: 'A reply is already in progress in this conversation.',

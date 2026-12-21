@@ -1,15 +1,26 @@
 import type { Method, Requests } from '../../core/contracts'
 import { check } from '../../core/errors'
 
-function record(value: unknown, keys: string[]): asserts value is Record<string, unknown> {
+function record(value: unknown, keys: string[], optional: string[] = []): asserts value is Record<string, unknown> {
   check(value && typeof value === 'object' && !Array.isArray(value)
-    && Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k)))
+    && keys.every(k => Object.hasOwn(value, k))
+    && Object.keys(value).every(k => keys.includes(k) || optional.includes(k)))
 }
 
 const uuid = (value: unknown) => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
 const coordinate = (value: unknown) => typeof value === 'number' && Math.abs(value) < 10_000_000
 const receipt = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+
+function validateModel(value: Record<string, unknown>) {
+  check(value.profileId === 'ollama' || uuid(value.profileId), 'profile')
+  check(typeof value.model === 'string' && value.model.length <= 240
+    && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*(\/[a-zA-Z0-9][a-zA-Z0-9_.-]*)*(:[a-zA-Z0-9][a-zA-Z0-9_.+-]*)?$/.test(value.model), 'missing')
+}
+
+function validateIds(ids: unknown) {
+  check(Array.isArray(ids) && ids.length <= 50000 && ids.every(uuid) && new Set(ids).size === ids.length)
+}
 
 export function validate<K extends Method>(method: K, value: unknown): asserts value is Requests[K]['input'] {
   switch (method) {
@@ -74,6 +85,10 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
         !/sk-/i.test(value.label) && typeof value.key === 'string' &&
         /^[\x21-\x7e]{10,1024}$/.test(value.key) && !value.label.includes(value.key), 'keyFormat')
       break
+    case 'budget':
+      record(value, ['profileId','model'])
+      validateModel(value)
+      break
     case 'models':
       check(value === 'ollama' || uuid(value), 'profile')
       break
@@ -84,7 +99,9 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'saveView': {
       record(value, ['conversationId', 'view'])
       check(uuid(value.conversationId))
-      record(value.view, ['collapsed', 'positions', 'viewport'])
+      record(value.view, ['collapsed', 'positions', 'viewport'], ['pinned', 'autoSummary'])
+      if ('pinned' in value.view) validateIds(value.view.pinned)
+      if ('autoSummary' in value.view) check(typeof value.view.autoSummary === 'boolean')
       const { collapsed, positions, viewport } = value.view
       check(Array.isArray(collapsed) && collapsed.length <= 50000 && collapsed.every(uuid))
       check(positions && typeof positions === 'object' && !Array.isArray(positions))
@@ -105,13 +122,12 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'preview':
     case 'start': {
       const remote = typeof value === 'object' && value && 'profileId' in value && value.profileId !== 'ollama'
-      const selected = value && typeof value === 'object' && 'contextIds' in value
-      if (selected) {
-        const ids = value.contextIds
-        check(Array.isArray(ids) && ids.length <= 50000 && ids.every(uuid) && new Set(ids).size === ids.length)
-      }
-      const tuned = value && typeof value === 'object' && 'tuning' in value
-      if (tuned) {
+      record(value, ['conversationId','targetId','action','text','model','profileId',
+        ...(method === 'start' ? ['operationId','stamp', ...(remote ? ['confirmed'] : [])] : [])],
+        ['contextIds','summaryIds','tuning'])
+      if ('contextIds' in value) validateIds(value.contextIds)
+      if ('summaryIds' in value) validateIds(value.summaryIds)
+      if ('tuning' in value) {
         const options = value.tuning
         check(options && typeof options === 'object' && !Array.isArray(options))
         for (const [key,v] of Object.entries(options)) {
@@ -122,15 +138,10 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
             key === 'topK' && Number.isInteger(v) && v >= 1 && v <= 1000), 'tuning')
         }
       }
-      record(value, [...(selected ? ['contextIds'] : []), ...(tuned ? ['tuning'] : []),
-        'conversationId','targetId','action','text','model','profileId',
-        ...(method === 'start' ? ['operationId','stamp', ...(remote ? ['confirmed'] : [])] : [])])
       check(uuid(value.conversationId) && (value.targetId === null || uuid(value.targetId)))
       check(value.action === 'continue' || value.action === 'answer' || value.action === 'edit')
       check(typeof value.text === 'string' && value.text.length <= 200_000, 'budget')
-      check(value.profileId === 'ollama' || uuid(value.profileId), 'profile')
-      check(typeof value.model === 'string' && value.model.length <= 240
-        && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*(\/[a-zA-Z0-9][a-zA-Z0-9_.-]*)*(:[a-zA-Z0-9][a-zA-Z0-9_.+-]*)?$/.test(value.model), 'missing')
+      validateModel(value)
       if (method === 'start') check(uuid(value.operationId) && receipt(value.stamp) && (!remote || value.confirmed === true))
       break
     }

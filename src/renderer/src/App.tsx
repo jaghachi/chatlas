@@ -7,6 +7,7 @@ import { themes, type Theme } from './themes'
 import { useOrganization } from './organization'
 import Sidebar from './components/Sidebar'
 import Composer from './components/Composer'
+import { useBudget } from './components/ContextMeter'
 import { PreviewDialog } from './components/PreviewDialog'
 import Tree, { DraftContent } from './components/Tree'
 import { DraftBody, type Selection } from './components/ContextPicker'
@@ -21,7 +22,7 @@ function App() {
   const [sidebar, setSidebar] = useState(window.innerWidth >= 1100)
   const [tree, setTree] = useState(true)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
-  const [selections, setSelections] = useState<Record<string, string[]>>({})
+  const [selections, setSelections] = useState<Record<string, { ids: string[]; summaries: string[] }>>({})
   const [history, setHistory] = useState<{ id: string; back: string[]; next: string[] }>({ id: '', back: [], next: [] })
   const input = useRef<HTMLTextAreaElement>(null)
   const id = snapshot?.conversation.id ?? ''
@@ -30,6 +31,7 @@ function App() {
   const path = useMemo(() => ancestry(new Map(messages?.map(m => [m.id, m])), selectedId), [messages, selectedId])
   const org = useOrganization(workspace, path.map(m => m.id))
   const { model, tuning } = org
+  const budget = useBudget(workspace.catalog, model)
   const settings = Object.keys(tuning).length ? { tuning } : {}
   const selected = path.at(-1)
   const editing = selected?.role === 'user' && Object.hasOwn(drafts, selected.id)
@@ -41,22 +43,42 @@ function App() {
   const targetId = retry ? selected.parentId : selectedId
   const action = answering ? 'answer' : editing ? 'edit' : 'continue'
   const scope = key + '/' + action
-  const contextIds = selections[scope]
-  const selection = useMemo<Selection>(() => ({
-    ids: new Set(contextIds ?? path.filter(m => m.status === 'completed' &&
-      (action === 'continue' || m.id !== targetId)).map(m => m.id)),
-    promptId: action === 'answer' ? targetId : null,
-    disabled: working,
-    change: ids => setSelections(previous => {
-      const next = { ...previous }
-      if (ids) next[scope] = [...ids]
-      else delete next[scope]
-      return next
-    })
-  }), [contextIds, path, action, targetId, scope, working])
+  const custom = selections[scope]
+  const view = snapshot?.view
+  const selection = useMemo<Selection>(() => {
+    const promptId = action === 'answer' ? targetId : null
+    const ids = new Set(custom?.ids ?? path.filter(m => m.status === 'completed' &&
+      (action === 'continue' || m.id !== targetId)).map(m => m.id))
+    const pinned = new Set(view?.pinned)
+    for (const pin of pinned) if (pin !== promptId) ids.add(pin)
+    const summaries = new Set(custom?.summaries.filter(key => !pinned.has(key)))
+    return {
+      ids, summaries, pinned, promptId, disabled: working, auto: view?.autoSummary !== false,
+      setAuto: autoSummary => { if (view) saveView(id, { ...view, autoSummary }) },
+      pin: key => {
+        const next = new Set(pinned)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        if (view) saveView(id, { ...view, pinned: [...next] })
+      },
+      change: (ids, summaries) => setSelections(previous => {
+        const next = { ...previous }
+        if (ids) next[scope] = { ids: [...ids].filter(key => !pinned.has(key)), summaries: [...summaries ?? []] }
+        else delete next[scope]
+        return next
+      })
+    }
+  }, [custom, path, action, targetId, scope, working, id, view, saveView])
+
+  function contextFor(promptId: string | null) {
+    if (!custom) return {}
+    const summaryIds = [...selection.summaries].filter(key => key !== promptId)
+    return { contextIds: custom.ids.filter(key => key !== promptId), ...(summaryIds.length ? { summaryIds } : {}) }
+  }
+
   const parent = editing || retry ? path.at(-2) : selected
   const request: TurnRequest = {
-    ...settings, ...(contextIds ? { contextIds } : {}), conversationId: id, targetId, action,
+    ...settings, ...contextFor(selection.promptId), conversationId: id, targetId, action,
     text: answering ? '' : drafts[key] ?? '', model, profileId
   }
 
@@ -93,7 +115,7 @@ function App() {
     // Node shortcuts reuse a custom selection. The question being
     // answered is always the final prompt, never a second copy in history.
     void send({ ...settings, conversationId: id, targetId, action: 'answer', text: '', model, profileId,
-      ...(contextIds ? { contextIds: contextIds.filter(other => other !== targetId) } : {}) }, 'send')
+      ...contextFor(targetId) }, 'send')
   }
 
   function dismissDraft(key: string) {
@@ -144,7 +166,7 @@ function App() {
       <DraftContent value={<>
         <DraftBody key={scope} messages={snapshot.messages} selection={selection} parent={parent}
           action={action} instructions={!!tuning.instructions}/>
-        <Composer org={org} input={input} workspace={workspace} request={request} live={snapshot.live} retry={!!retry}
+        <Composer org={org} input={input} workspace={workspace} request={request} budget={budget} live={snapshot.live} retry={!!retry}
           setText={text => setDrafts(previous => ({ ...previous, [key]: text }))}
           cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={mode => void send(request, mode)}/>
       </>}>
@@ -154,7 +176,7 @@ function App() {
           busy={!!snapshot.live || working || !org.ready}/>
       </DraftContent>
     </main>
-    {preview && <PreviewDialog preview={preview.data} close={closePreview}
+    {preview && <PreviewDialog preview={preview.data} messages={snapshot.messages} close={closePreview}
       disabled={!!snapshot.live || working} send={() => void send(preview.request, 'send', preview.data)}/>}
   </div>
 }

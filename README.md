@@ -2,7 +2,7 @@
 
 Chatvas is an open-source desktop workspace for branching conversations. Read messages directly on the tree, branch from an earlier reply and choose which messages to send to the next model. Each draft is a new node with its own context controls, connection picker and model settings.
 
-![A Chatvas draft with two answers checked for context under the same question](docs/images/branch-context.png)
+![A Chatvas draft with a pinned question, one summarized answer, one full answer and the live context meter](docs/images/branch-context.png)
 
 **Phase 1** targets Ubuntu and Windows x64. The installer retains the **Chat Nodes Canvas** name and application ID. Local chat works without a cloud account, key or separate service beyond Ollama. Both cloud connections are optional. See the [verification report](docs/phase-1-verification.md) for tested platforms and the limits of the cloud fixtures.
 
@@ -50,8 +50,18 @@ The highlighted path determines where a reply goes. The checkboxes determine whi
 
 - **Current path** restores the default history for this prompt. **Whole tree** checks every completed message in this conversation. **Clear** removes optional history.
 - The checkbox beside a message changes just that message. **Branch** changes that message and all its descendants. A dash indicates a partial selection.
-- The prompt is always sent last, exactly once. A mixed selection includes a short numbered guide to the parent links. Shared messages appear once, in creation order. Local database IDs stay on the device.
-- A custom selection stays with its unsent draft when you switch branches. After a successful send, the next draft starts with its current path. Closing the app discards unsent selections.
+- The prompt is always sent last, exactly once. A mixed selection includes a short numbered guide to the parent links. Shared history appears once. Local database IDs stay on the device.
+- A custom selection stays with its unsent draft when you switch branches. After a successful send, the next draft starts with its current path and any pins. Closing the app discards unsent selections.
+
+### Manage context as a conversation grows
+
+The meter above the text box updates as you type or change the model, reply limit or selected history. It shows a conservative input estimate and how much room remains after reserving space for the reply. Hover for the window size and reply allowance. The estimate uses UTF-8 bytes plus formatting and safety margins, so it can be higher than the provider's token count.
+
+- **Pin** a completed message on a card or in **Context** to include it in full on every branch of this conversation, even after **Clear** or a restart. Unpin it to make it optional again. Pins also go to a newly selected connection.
+- **Auto-summarize older messages** is on by default. Above 85% of the input budget, Chatvas starts shortening older history, keeping the latest exchange in full when possible. The setting is saved per conversation. If the result still exceeds the budget, sending stops and your draft stays intact.
+- **Summarize** includes that message and its descendants as a summary. **Summarize tree** selects all completed branches for a handoff. Forks stay separate and shared history appears once. Uncheck individual messages to exclude them. Click **Summary** to restore that branch or **Whole tree** to remove all manual summaries.
+
+Summaries use locally selected excerpts, including goals, decisions and open questions. They can miss details. Pin anything essential and use [**Preview context**](docs/images/context-preview.png) to inspect the exact excerpts before sending. Summarizing makes no extra model requests and leaves the original messages intact.
 
 Drag the background to pan and card headers to reposition them. Use the canvas controls to locate the draft, fit or zoom. Folding branches changes only the view. The sidebar includes title search and five themes.
 

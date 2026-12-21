@@ -1,0 +1,101 @@
+import type { ContextBudget, ContextInput, Message } from './contracts'
+import { type buildContext, inputCost, measureContext } from './conversations'
+import { summarize } from './summaries'
+
+type Context = ReturnType<typeof buildContext>
+type Segment = { kind: 'branch' | 'older' | 'full'; nodes: Message[] }
+
+// Stop summaries at forks, gaps and pins. Even when two conversations
+// interleave in creation order, an excerpt can belong to only one branch.
+function segments(context: Context, cutoff: number) {
+  const { history, inputs, summaries, parentId } = context
+  const children = new Map<string | null, number>([[parentId, 1]])
+  for (const m of history) children.set(m.parentId, (children.get(m.parentId) ?? 0) + 1)
+  const tails = new Map<string, Segment>()
+  const groups: Segment[] = []
+  history.forEach((m, i) => {
+    const kind = summaries.has(m.id) ? 'branch' : i < cutoff && !inputs[i]!.pinned ? 'older' : 'full'
+    const parent = m.parentId && tails.get(m.parentId)
+    if (kind !== 'full' && parent && parent.kind === kind && children.get(m.parentId) === 1) {
+      parent.nodes.push(m)
+      tails.set(m.id, parent)
+    } else {
+      const group = { kind, nodes: [m] } satisfies Segment
+      groups.push(group)
+      tails.set(m.id, group)
+    }
+  })
+  return groups
+}
+
+function assemble(context: Context, budget: ContextBudget, cutoff: number, limit: number) {
+  const { inputs, history, instructions, branched, parentId } = context
+  const messages: ContextInput[] = []
+  const parents: (string | null)[] = []
+  const numbers = new Map<string, number>()
+  function append(input: ContextInput, parent: string | null) {
+    messages.push(input)
+    parents.push(parent)
+    if (input.id) numbers.set(input.id, messages.length)
+    for (const id of input.summaryOf ?? []) numbers.set(id, messages.length)
+  }
+  if (!cutoff && !context.summaries.size) {
+    history.forEach((m, i) => append(inputs[i]!, m.parentId))
+  } else {
+    const original = new Map(history.map((m, i) => [m.id, inputs[i]!]))
+    for (const { kind, nodes } of segments(context, cutoff)) {
+      if (kind !== 'full') {
+        const label = kind === 'branch' ? 'Branch summary' : 'Earlier conversation summary'
+        const summary: ContextInput = {
+          id: null, role: 'assistant', summaryOf: nodes.map(m => m.id),
+          content: label + '\n' + summarize(nodes, limit)
+        }
+        // Never expand a short exchange just because auto-summary is on.
+        if (kind === 'branch' || inputCost(summary) < nodes.reduce((n, m) => n + inputCost(original.get(m.id)!), 0)) {
+          append(summary, nodes[0]!.parentId)
+          continue
+        }
+      }
+      for (const m of nodes) append(original.get(m.id)!, m.parentId)
+    }
+  }
+  append(inputs.at(-1)!, parentId)
+  // Only request-local numbers go in the guide. A summarized chain counts
+  // as one message, so its children link back to that same summary.
+  let guide = ''
+  if (branched) {
+    const links = parents.map((id, i) => `${i + 1} → ${id === null ? 'root' : numbers.get(id) ?? 'omitted'}`)
+    guide = 'Conversation tree. Number the non-system messages in order starting at 1. ' +
+      'Each pair is message → parent. Siblings are alternatives. Answer the final user message.\n' + links.join(', ')
+  }
+  const system = [instructions, guide].filter(Boolean).join('\n\n')
+  if (system) messages.unshift({ id: null, role: 'system', content: system })
+  return { messages, estimate: measureContext(messages, budget) }
+}
+
+// The meter can report an overflow. Preview and send must reject it. The
+// original archive, system instructions and final prompt are never shortened.
+export function planContext(context: Context, budget: ContextBudget) {
+  const available = budget.context - budget.reserve
+  const limit = Math.max(120, Math.min(840, Math.floor(available * 0.14)))
+  let plan = assemble(context, budget, 0, limit)
+  if (!context.auto || plan.estimate <= available * 0.85) return plan
+
+  // Aim for headroom while keeping the most recent exchange verbatim.
+  const keepRecent = Math.max(0, context.history.length - 2)
+  let needed = plan.estimate - available * 0.7 + limit
+  let cutoff = 0
+  while (cutoff < keepRecent && needed > 0) {
+    const input = context.inputs[cutoff++]!
+    if (!input.pinned && !context.summaries.has(input.id!)) needed -= inputCost(input)
+  }
+  function tryShorter(count: number, size: number) {
+    const candidate = assemble(context, budget, count, size)
+    if (candidate.estimate < plan.estimate) plan = candidate
+  }
+  if (cutoff) tryShorter(cutoff, limit)
+  if (plan.estimate > available) tryShorter(keepRecent, 120)
+  if (plan.estimate > available) tryShorter(context.history.length, limit)
+  if (plan.estimate > available) tryShorter(context.history.length, 120)
+  return plan
+}

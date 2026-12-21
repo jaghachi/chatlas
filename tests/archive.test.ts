@@ -22,7 +22,9 @@ test('versioned archive restores selection, sibling order, model snapshots, view
   store.commit({ attempt: b, newPrompt: null, selectionAtStart: a.answerId })
   store.save({ ...b, status: 'completed', text: 'Hi' })
   store.select(id, a.answerId)
-  store.saveView(id, { viewport: { x: -3, y: 10, zoom: 1 }, positions: { [a.answerId]: { x: 2, y: 4 } }, collapsed: [a.promptId] })
+  store.saveView(id, { viewport: { x: -3, y: 10, zoom: 1 }, positions: { [a.answerId]: { x: 2, y: 4 } },
+    collapsed: [a.promptId], pinned: [b.answerId], autoSummary: false })
+  assert.throws(() => store.saveView(id, { ...store.read(id).view, pinned: [randomUUID()] }), { issue: 'history' })
   const snapshot = store.read(id)
   assert.deepEqual(snapshot.messages.map(m => m.text), ['👋 π', 'Hello', 'Hi'])
   const db = new DatabaseSync(filename)
@@ -44,6 +46,7 @@ test('branch rules derive a path, edit under the original parent and answer exac
   const a = pending(id)
   store.commit({ attempt: a, newPrompt: { parentId: null, text: 'U1' }, selectionAtStart: null })
   assert.throws(() => buildContext(store.read(id).messages, request(id, a.answerId)), { issue: 'unfinished' })
+  assert.throws(() => store.saveView(id, { ...store.read(id).view, pinned: [a.answerId] }), { issue: 'history' })
   store.save({ ...a, status: 'completed', text: 'A1' })
   const b = pending(id, [a.promptId, a.answerId])
   store.commit({ attempt: b, newPrompt: { parentId: a.answerId, text: 'U2' }, selectionAtStart: a.answerId })

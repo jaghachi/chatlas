@@ -131,8 +131,10 @@ export class SQLiteStore implements Repository {
   }
 
   saveView(conversationId: string, view: View) {
-    const ids = new Set(this.db.prepare('SELECT id FROM messages WHERE conversationId=?').all(conversationId).map(row => row.id))
+    const ids = new Map(this.db.prepare('SELECT id, status FROM messages WHERE conversationId=?')
+      .all(conversationId).map(row => [row.id, row.status]))
     check([...view.collapsed, ...Object.keys(view.positions)].every(id => ids.has(id)), 'history')
+    check(view.pinned?.every(id => ids.get(id) === 'completed') ?? true, 'history')
     this.db.prepare(`INSERT INTO views VALUES (?,?) ON CONFLICT(conversationId)
       DO UPDATE SET data=excluded.data`).run(conversationId, JSON.stringify(view))
   }

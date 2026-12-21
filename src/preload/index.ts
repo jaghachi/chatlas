@@ -23,6 +23,7 @@ const bridge: Bridge = {
   signOut: operation('signOut'),
   manageUsage: operation('manageUsage'),
   models: operation('models'),
+  budget: operation('budget'),
   preview: operation('preview'),
   decline: operation('decline'),
   start: operation('start'),

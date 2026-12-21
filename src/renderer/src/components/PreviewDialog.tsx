@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react'
 import { ArrowUp, ShieldCheck, X } from 'lucide-react'
-import type { Preview } from '../../../core/contracts'
+import type { Message, Preview } from '../../../core/contracts'
 
-export function PreviewDialog({ preview, send, close, disabled }: {
-  preview: Preview; send: () => void; close: () => void; disabled: boolean
+export function PreviewDialog({ preview, messages: archive, send, close, disabled }: {
+  preview: Preview; messages: Message[]; send: () => void; close: () => void; disabled: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -12,6 +12,7 @@ export function PreviewDialog({ preview, send, close, disabled }: {
     return () => modal.close()
   }, [])
   const { route, messages, estimate } = preview
+  const ordinals = new Map(archive.map(m => [m.id, m.ordinal]))
   const remote = route.profile.authorization !== 'none'
   return <dialog ref={dialog} aria-labelledby="preview-title" onCancel={close}>
     <header><h2 id="preview-title">Preview context</h2>
@@ -26,9 +27,12 @@ export function PreviewDialog({ preview, send, close, disabled }: {
       <span>Estimated input ≤ {estimate.toLocaleString()} tokens · {route.reserve.toLocaleString()} reserved for reply · {route.context.toLocaleString()} context</span>
     </div>
     <div className="preview-list" tabIndex={0}>
-      {messages.map((m, i) => <section key={m.id ?? 'draft'}>
+      {messages.map((m, i) => <section key={m.id ?? i}>
         <h3>{m.role === 'system' ? 'Instructions' : <>
-          {messages[0]?.role === 'system' ? i : i + 1} · {m.role === 'assistant' ? 'Assistant' : 'User'}{!m.id && ' · Draft'}
+          {messages[0]?.role === 'system' ? i : i + 1} · {m.role === 'assistant' ? 'Assistant' : 'User'}
+          {m.summaryOf ? ' · Local summary of ' + m.summaryOf.slice(0, 8).map(id => '#' + ordinals.get(id)).join(', ') +
+            (m.summaryOf.length > 8 ? ' and ' + (m.summaryOf.length - 8) + ' more' : '') : !m.id && ' · Draft'}
+          {m.pinned && ' · Pinned'}
         </>}</h3>
         <pre>{m.content}</pre>
       </section>)}

@@ -74,6 +74,79 @@ test('in-tree draft sends checked branches once, including folded children, with
   } finally { await close() }
 })
 
+test('live meter, automatic summaries, branch handoff and pins agree with preview and survive restart', async t => {
+  const service = await stub(t)
+  const dir = temporaryProfile(t)
+  const store = new SQLiteStore(join(dir, 'chatvas.sqlite'))
+  const long = 'Background. '.repeat(850) + 'Decision: use the blue route.'
+  const pin = 'Keep the green alternative in full.'
+  try {
+    const id = store.create()
+    const first = pending(id)
+    store.commit({ attempt: first, selectionAtStart: null, newPrompt: { parentId: null, text: 'Compare routes' } })
+    store.save({ ...first, status: 'completed', text: long })
+    const alt = { ...pending(id), promptId: first.promptId, inputIds: [first.promptId] }
+    store.commit({ attempt: alt, selectionAtStart: first.answerId, newPrompt: null })
+    store.save({ ...alt, status: 'completed', text: pin })
+    const second = pending(id, [first.promptId, first.answerId])
+    store.commit({ attempt: second, selectionAtStart: alt.answerId,
+      newPrompt: { parentId: first.answerId, text: 'Private detail' } })
+    store.save({ ...second, status: 'completed', text: 'Most recent answer' })
+    store.select(id, second.answerId)
+  } finally { store.close() }
+  const { page, close } = await desktop(dir)
+  try {
+    const meter = page.getByRole('meter')
+    await meter.waitFor()
+    const used = async () => Number(await meter.getAttribute('aria-valuenow'))
+    const before = await used()
+    assert.equal(await meter.getAttribute('aria-valuemax'), '6144')
+    const inspections = service.shows
+    const draft = 'New agent 🧭'
+    await page.fill('textarea', draft)
+    assert.equal(await used(), before + Buffer.byteLength(draft))
+    assert.match(await page.locator('.context-meter').innerText(), /summarized/)
+    await button(page, 'Choose context').click()
+    const auto = page.getByLabel('Auto-summarize older messages')
+    await auto.uncheck()
+    assert.match(await page.locator('.context-meter').innerText(), /over/)
+    await button(page, 'Pin context message 3').click()
+    await button(page, 'Clear').click()
+    const locked = page.getByLabel('Include message 3 · Assistant')
+    assert.ok(await locked.isDisabled() && await locked.isChecked())
+    await button(page, 'Summarize tree').click()
+    await page.getByLabel('Include message 4 · You').uncheck()
+    await button(page, 'Restore branch from message 5').click()
+    await button(page, 'Summarize branch from message 5').click()
+    assert.equal(service.shows, inspections, 'editing context must not contact the provider')
+    const cost = await used()
+    await button(page, 'Preview context').click()
+    const dialog = page.locator('dialog[open]')
+    await dialog.waitFor()
+    assert.ok((await dialog.innerText()).includes('≤ ' + cost.toLocaleString() + ' tokens'))
+    const preview = await dialog.locator('pre').allTextContents()
+    assert.ok(preview.includes(pin))
+    assert.ok(!preview.join(' ').includes('Private detail'))
+    assert.ok(!preview.includes(long))
+    assert.match(preview.join(' '), /Decision: use the blue route/)
+    assert.equal(preview.at(-1), draft)
+    assert.equal(service.requests.length, 0)
+    await dialog.getByRole('button', { name: 'Send', exact: true }).click()
+    await settled(page, 7)
+    assert.deepEqual(service.requests[0]!.messages.map(m => m.content), preview)
+  } finally { await close() }
+  const restored = await desktop(dir)
+  try {
+    await button(restored.page, 'Choose context').click()
+    assert.ok(!await restored.page.getByLabel('Auto-summarize older messages').isChecked())
+    await button(restored.page, 'Clear').click()
+    assert.ok(await restored.page.getByLabel('Include message 3 · Assistant').isChecked())
+    await button(restored.page, 'Unpin context message 3').click()
+    assert.ok(!await restored.page.getByLabel('Include message 3 · Assistant').isChecked())
+    assert.equal(service.requests.length, 1)
+  } finally { await restored.close() }
+})
+
 test('one Send or Enter starts a remote request, preview remains optional and cancel preserves the draft', async t => {
   await stub(t)
   const { page, app, close } = await desktop(temporaryProfile(t))

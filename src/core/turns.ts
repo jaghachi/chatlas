@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { buildContext, estimateContext } from './conversations'
+import { buildContext } from './conversations'
+import { planContext } from './contextPlan'
 import { type Connections, type StreamEvent } from './connections'
 import { check, publicIssue } from './errors'
 import { isOpen, type AttemptRef, type Change, type Input, type Preview,
@@ -23,7 +24,8 @@ const identity = ({ conversationId, attemptId, answerId }: AttemptRef): AttemptR
 
 function fingerprint(r: TurnRequest) {
   return hash([r.conversationId, r.action, r.targetId, r.text, r.profileId, r.model, r.tuning,
-    ...(r.contextIds === undefined ? [] : [r.contextIds])])
+    ...(r.contextIds === undefined ? [] : [r.contextIds]),
+    ...(r.summaryIds === undefined ? [] : [{ summaryIds: r.summaryIds }])])
 }
 
 export class Turns {
@@ -48,12 +50,12 @@ export class Turns {
   }
 
   private async prepare(request: TurnRequest) {
-    const { messages, conversation } = this.store.read(request.conversationId)
+    const { messages, conversation, view } = this.store.read(request.conversationId)
     // Validate locally before even asking for model metadata.
-    const context = buildContext(messages, request)
+    const context = buildContext(messages, request, view)
     const route = await this.connections.resolve(request.profileId, request.model)
-    const { instructions, ...settings } = request.tuning ?? {}
     if (request.tuning) {
+      const { instructions: _instructions, ...settings } = request.tuning
       const local = route.profile.authorization === 'none'
       check(!settings.effort || route.efforts?.includes(settings.effort), 'tuning')
       check(local || settings.topK === undefined, 'tuning')
@@ -65,11 +67,10 @@ export class Turns {
       }
       route.tuning = settings
     }
-    const system = [instructions, context.branchGuide].filter(Boolean).join('\n\n')
-    if (system) context.inputs.unshift({ id: null, role: 'system', content: system })
-    const estimate = estimateContext(context.inputs, route)
-    const stamp = hash([fingerprint(request), context.inputs, route, estimate])
-    const preview: Preview = { messages: context.inputs, route, estimate, stamp }
+    const plan = planContext(context, route)
+    check(plan.estimate + route.reserve <= route.context, 'budget')
+    const stamp = hash([fingerprint(request), plan.messages, route, plan.estimate, context.auto])
+    const preview: Preview = { ...plan, route, stamp }
     return { preview, context, selectionAtStart: conversation.selectedId }
   }
 
@@ -122,7 +123,8 @@ export class Turns {
     const attempt: Attempt = {
       conversationId: request.conversationId, attemptId: randomUUID(), answerId: randomUUID(),
       operationId: request.operationId, requestHash: fingerprint(request), promptId,
-      inputIds: preview.messages.filter(m => m.role !== 'system').map(m => m.id ?? promptId), route: preview.route,
+      inputIds: preview.messages.filter(m => m.role !== 'system').flatMap(m => m.summaryOf ?? [m.id ?? promptId]),
+      route: preview.route,
       status: 'pending', failure: null, reportedModel: null, createdAt: now, updatedAt: now
     }
     this.store.commit({

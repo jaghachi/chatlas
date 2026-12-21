@@ -1,6 +1,7 @@
 import { useState, type RefObject } from 'react'
 import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, Eye, KeyRound, LoaderCircle, Pencil, RefreshCw, Server, Settings2, Square, UserRound, X } from 'lucide-react'
-import { issues, type Change, type Profile, type TurnRequest } from '../../../core/contracts'
+import { issues, type Change, type ContextBudget, type Profile, type TurnRequest } from '../../../core/contracts'
+import { ContextMeter } from './ContextMeter'
 import type { Workspace } from '../workspace'
 import { Controls } from './Controls'
 import type { Organization } from '../organization'
@@ -16,6 +17,7 @@ interface Props {
   workspace: Workspace
   input: RefObject<HTMLTextAreaElement | null>
   request: TurnRequest
+  budget: ContextBudget | null | undefined
   live: Change | null
   setText: (text: string) => void
   cancelEdit: () => void
@@ -23,7 +25,7 @@ interface Props {
   submit: (mode: 'preview' | 'send') => void
 }
 
-export default function Composer({ org, workspace, input, request, live, setText, cancelEdit, retry, submit }: Props) {
+export default function Composer({ org, workspace, input, request, budget, live, setText, cancelEdit, retry, submit }: Props) {
   const { issue, catalog, control, refresh, refreshing, setIssue, working,
     profiles, profile, profileId, chooseConnection } = workspace
   const { model } = org
@@ -56,6 +58,7 @@ export default function Composer({ org, workspace, input, request, live, setText
         : manage ? <button onClick={() => setSettings('settings')}>Settings</button>
         : <button disabled={refreshing} onClick={refresh}>Reconnect</button>}
     </div>}
+    {org.ready && workspace.snapshot && <ContextMeter snapshot={workspace.snapshot} request={request} budget={budget}/>}
     <div className="composer">
       {editing && <div className="edit-heading">
         <Pencil size={14}/> Editing as a new branch

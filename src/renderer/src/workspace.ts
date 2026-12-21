@@ -135,8 +135,13 @@ export function useWorkspace() {
 
   const saveView = useCallback((conversationId: string, view: View) => {
     setSnapshot(previous => previous?.conversation.id === conversationId ? { ...previous, view } : previous)
-    api.saveView({ conversationId, view }).then(unwrap).catch(report)
-  }, [report])
+    api.saveView({ conversationId, view }).then(unwrap).catch(error => {
+      // Pins affect outbound context. Reconcile a failed optimistic change
+      // with the saved settings rather than showing a stale selection.
+      if (current.current?.id === conversationId) void open(conversationId)
+      report(error)
+    })
+  }, [open, report])
 
   const submit = useCallback(async (request: TurnRequest, mode: 'preview' | 'send', reviewed?: Preview) => {
     if (lock.current) return false
@@ -154,6 +159,12 @@ export function useWorkspace() {
       if (token !== nav.current || revision !== selectionRevision.current) {
         if (remote) void api.decline(data.stamp)
         return false
+      }
+      const pins = new Set(snapshot?.view.pinned)
+      const included = data.messages.filter(m => m.pinned)
+      if (pins.size !== included.length || included.some(m => !m.id || !pins.has(m.id))) {
+        if (remote) void api.decline(data.stamp)
+        throw new Fault('changed')
       }
       if (mode === 'preview') {
         setPreview({ request, data })
@@ -180,7 +191,7 @@ export function useWorkspace() {
       setWorking(false)
       lock.current = false
     }
-  }, [report, show])
+  }, [report, show, snapshot?.view.pinned])
 
   function control(change: Change) {
     const { conversationId, attemptId, answerId } = change

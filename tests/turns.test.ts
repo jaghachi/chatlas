@@ -157,6 +157,69 @@ test('custom context is a frozen subset of the tree, independent of its insertio
   await assert.rejects(turns.preview({ ...empty, contextIds: [failed.answerId] }), { issue: 'unfinished' })
 })
 
+test('automatic excerpts keep pins, instructions and recent turns, with no extra provider calls', async t => {
+  const { id, store, calls, turns, events, prepare } = fixture(t)
+  const run = async (req: TurnRequest, reply: string) => {
+    const payload = await prepare(req)
+    events(text(reply), complete)
+    await turns.start(payload)
+    await eventually(() => !store.hasOpen(id))
+    return store.byOperation(payload.operationId)!
+  }
+  const pinned = 'Keep this entire specification. ' + '📝'.repeat(100)
+  const long = 'Intro. ' + 'Background. '.repeat(700) + 'Decision: keep the red door. ' + 'More. '.repeat(500)
+  const first = await run(request(id, null, pinned), long)
+  const view = { ...store.read(id).view, pinned: [first.promptId] }
+  store.saveView(id, view)
+  const second = await run(request(id, first.answerId, 'Recent goal'), 'Recent answer')
+  const req = { ...request(id, second.answerId, 'Next step?'), tuning: { instructions: 'Use plain text.', limit: 2200 } }
+  const preview = await turns.preview(req)
+  assert.equal(calls.length, 2)
+  assert.equal(preview.route.reserve, 2200)
+  assert.ok(preview.estimate < preview.route.context - 2200)
+  assert.deepEqual(preview.messages.filter(m => !m.summaryOf).map(m => m.content),
+    ['Use plain text.', pinned, 'Recent goal', 'Recent answer', 'Next step?'])
+  const summary = preview.messages.find(m => m.summaryOf)!
+  assert.equal(summary.role, 'assistant')
+  assert.deepEqual(summary.summaryOf, [first.answerId])
+  assert.match(summary.content, /Decision: keep the red door/)
+  assert.ok(summary.content.length < long.length / 5)
+  const short = await run(req, 'Done')
+  assert.deepEqual(short.inputIds, [first.promptId, first.answerId, second.promptId, second.answerId, short.promptId])
+  assert.deepEqual(calls[2]!.input, preview.messages.map(({ role, content }) => ({ role, content })))
+  assert.equal(store.read(id).messages[1]!.text, long)
+  store.saveView(id, { ...view, autoSummary: false })
+  await assert.rejects(turns.preview(req), { issue: 'budget' })
+  store.saveView(id, { ...view, pinned: [first.answerId] })
+  await assert.rejects(turns.preview({ ...req, contextIds: [] }), { issue: 'budget' })
+  assert.equal(calls.length, 3)
+})
+
+test('pinned context survives other branches and Clear, is never duplicated and invalidates stale previews', async t => {
+  const { id, store, calls, turns, events, prepare } = fixture(t)
+  const payload = await prepare(request(id, null, 'Original question'))
+  events(text('Pinned answer'), complete)
+  await turns.start(payload)
+  await eventually(() => !store.hasOpen(id))
+  const first = store.byOperation(payload.operationId)!
+  const empty = { ...request(id, null, 'New root'), contextIds: [] }
+  const stale = await prepare(empty)
+  const view = store.read(id).view
+  store.saveView(id, { ...view, pinned: [first.answerId], collapsed: [first.promptId] })
+  await assert.rejects(turns.start(stale), { issue: 'changed' })
+  const preview = await turns.preview(empty)
+  assert.deepEqual(preview.messages.slice(1).map(m => m.content), ['Pinned answer','New root'])
+  assert.equal(preview.messages[1]!.pinned, true)
+  await assert.rejects(turns.preview({ ...empty, summaryIds: [first.answerId] }), { issue: 'history' })
+  await assert.rejects(turns.preview({ ...empty, summaryIds: [first.promptId] }), { issue: 'history' })
+  store.saveView(id, { ...view, pinned: [first.promptId] })
+  const retry = await turns.preview(request(id, first.promptId, '', 'answer'))
+  assert.deepEqual(retry.messages.map(m => m.content), ['Original question'])
+  assert.equal(retry.messages[0]!.pinned, true)
+  assert.equal((await turns.preview(request(store.create()))).messages.length, 1)
+  assert.equal(calls.length, 1)
+})
+
 test('double click, operation replay and conflict, isolation across conversations and delayed events', async t => {
   const { id, store, calls, turns, prepare, pause, events, changes } = fixture(t)
   const req = await prepare(request(id))

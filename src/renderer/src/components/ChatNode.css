@@ -38,6 +38,11 @@
   flex: none; width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer;
 }
 .card-check input:disabled, .context-picker input:disabled { cursor: default; }
+.pin-message { color: var(--muted); width: 27px; min-height: 27px; flex: none; }
+.pin-message[aria-pressed=true] { color: var(--accent); background: var(--tint); }
+.pin-message svg, .summary-toggle svg { width: 14px; height: 14px; }
+.pin-message .unpin, .pin-message[aria-pressed=true]:hover .pin { display: none; }
+.pin-message:hover .unpin { display: block; }
 .draft-node {
   container-type: inline-size; position: relative; cursor: default;
   display: flex; flex-direction: column; border-radius: 21px; background: var(--surface);
@@ -65,7 +70,25 @@
 .context-presets { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 14px; }
 .context-presets button { font-size: 12px; padding: 4px 9px; background: var(--faint); }
 .context-presets button:last-child { margin-left: auto; }
-.context-picker p { font-size: 12.5px; color: var(--muted); margin: 10px 0 12px; }
+.context-options {
+  display: flex; align-items: center; justify-content: space-between; font-size: 12px;
+  color: var(--secondary); margin: 11px 0 13px;
+}
+.context-options span { font-size: 11.5px; color: var(--muted); }
+.context-meter {
+  display: flex; align-items: center; gap: 10px; min-height: 19px; margin: 0 5px 10px;
+  color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums;
+}
+.context-meter strong { font-weight: 550; color: var(--secondary); }
+.token-track { flex: 1; background: var(--border); height: 5px; border-radius: 4px; overflow: hidden; }
+.token-track span { background: var(--accent); display: block; height: 100%; border-radius: inherit; }
+.context-meter.over, .context-meter.over strong { color: var(--danger); }
+.context-meter.over .token-track span { background: var(--danger); }
+.context-stat { color: var(--accent); display: flex; align-items: center; gap: 4px; font-weight: 520; }
+.context-stat svg { width: 13px; height: 13px; }
+.summary-toggle { min-width: 97px; font-size: 11.5px; gap: 5px; color: var(--muted); }
+.summary-toggle[aria-pressed=mixed] { color: var(--accent); }
+.summary-toggle[aria-pressed=true] { color: var(--accent); background: var(--tint); }
 .context-rows { overflow-y: auto; overscroll-behavior: contain; border-top: var(--line); }
 .context-row {
   position: relative; display: flex; gap: 9px; align-items: center; padding: 3px 6px 3px 12px;
@@ -86,7 +109,8 @@
   .draft-heading { min-height: 44px; padding-block: 5px; }
   .context-picker { max-height: 35vh; }
   .context-presets { margin-top: 8px; }
-  .context-picker p { margin-block: 6px; }
+  .context-options { margin-block: 7px; }
+  .context-meter { margin-bottom: 7px; }
 }
 @media (max-width: 1024px) {
   .canvas-tools .icon { width: 24px; }

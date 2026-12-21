@@ -248,12 +248,27 @@ test('actual serializers keep preview, input IDs and branches identical across c
       [texts.get('U1'), texts.get('A1'), texts.get('A2'), 'Compare both answers'])
     const attempt = store.byOperation(start.operationId)!
     assert.deepEqual(attempt.inputIds, [...handoff.contextIds, attempt.promptId])
+
+    const summaryRequest = { ...handoff, contextIds: [...handoff.contextIds, ids.get('U2')!, ids.get('A3')!],
+      summaryIds: [ids.get('A1')!, ids.get('U2')!, ids.get('A3')!, ids.get('A2')!] }
+    const summary = await turns.preview(summaryRequest)
+    const summaries = summary.messages.filter(m => m.summaryOf)
+    assert.deepEqual(summaries.map(m => m.summaryOf), [summaryRequest.summaryIds.slice(0, 3), [ids.get('A2')]])
+    assert.match(summary.messages[0]!.content, /1 → root, 2 → 1, 3 → 1, 4 → 3/)
+    assert.ok(!summaries[0]!.content.includes(texts.get('A2')!))
+    const payload = { ...summaryRequest, stamp: summary.stamp, operationId: randomUUID(), confirmed: true as const }
+    await turns.start(payload)
+    await t.waitFor(() => assert.equal(store.hasOpen(id), false))
+    assert.deepEqual(calls.at(-1), summary.messages.map(({ role, content }) => ({ role, content })))
+    assert.ok(!JSON.stringify(calls.at(-1)).includes(texts.get('A4')!))
+    assert.ok(!JSON.stringify(calls.at(-1)).includes(ids.get('A1')!))
+    assert.deepEqual(store.byOperation(payload.operationId)!.inputIds.slice(0, -1).sort(), summaryRequest.contextIds.sort())
   }
   const old = await turns.preview(req)
   cloud.saveKey({ profileId: api.id, label: 'Updated', key })
   await connections.catalog(api.id)
   await assert.rejects(turns.start({ ...unconfirmed, stamp: old.stamp, confirmed: true }), { issue: 'changed' })
-  assert.equal(calls.length, 8)
+  assert.equal(calls.length, 10)
   cloud.removeKey(api.id)
   await cloud.signOut(profile.id)
   turns.shutdown()

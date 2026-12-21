@@ -58,7 +58,8 @@ test('subtree checkboxes group interleaved children, excluding failed answers an
   const messages = [null,'0','0','1','2','3','4'].map((parentId, i) =>
     ({ id: String(i), parentId, status: i === 6 ? 'failed' : 'completed' } as Message))
   const selection: Selection = { ids: new Set(['1','3']), promptId: '0', disabled: false,
-    change: ids => { selection.ids = ids! } }
+    pinned: new Set(), summaries: new Set(), auto: true, pin() {}, setAuto() {},
+    change: (ids, summaries) => { selection.ids = ids!; selection.summaries = summaries ?? new Set() } }
   const rows = contextRows(messages, selection)
   assert.deepEqual(rows.map(r => r.message.id), ['0','1','3','5','2','4','6'])
   assert.deepEqual(rows.slice(0, 2).map(r => [r.size, r.checked, r.total]), [[7,2,5],[3,2,3]])
@@ -66,4 +67,13 @@ test('subtree checkboxes group interleaved children, excluding failed answers an
   assert.deepEqual([...selection.ids].sort(), ['1','2','3','4','5'])
   setChecked(selection, rows.slice(1, 1 + rows[1]!.size).map(r => r.message), false)
   assert.deepEqual([...selection.ids], ['2','4'])
+  selection.pinned = new Set(['2'])
+  setChecked(selection, messages, true, true)
+  assert.deepEqual([...selection.summaries].sort(), ['1','3','4','5'])
+  assert.equal(contextRows(messages, selection)[0]!.summarized, 4)
+  setChecked(selection, [messages[3]!], false)
+  assert.equal(selection.summaries.has('3'), false)
+  setChecked(selection, messages, false)
+  assert.deepEqual([...selection.ids], ['2'])
+  assert.equal(selection.summaries.size, 0)
 })
