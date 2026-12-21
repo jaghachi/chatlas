@@ -50,7 +50,7 @@ The highlighted path determines where a reply goes. The checkboxes determine whi
 
 - **Current path** restores the default history for this prompt. **Whole tree** checks every completed message in this conversation. **Clear** removes optional history.
 - The checkbox beside a message changes just that message. **Branch** changes that message and all its descendants. A dash indicates a partial selection.
-- The prompt is always sent last, exactly once. A mixed selection includes a short numbered guide to the parent links. Shared history appears once. Local database IDs stay on the device.
+- The prompt is always sent last, exactly once. Chatvas tells the model which messages are pinned across branches and which messages from other branches you selected for this request. The numbers in these instructions match **Preview context**, where a summary counts as one message. An omitted parent leaves the selected reply available. Shared history appears once. Local database IDs stay on the device.
 - A custom selection stays with its unsent draft when you switch branches. After a successful send, the next draft starts with its current path and any pins. Closing the app discards unsent selections.
 
 ### Manage context as a conversation grows

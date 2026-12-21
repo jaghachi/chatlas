@@ -45,6 +45,30 @@ test('branch excerpts condense short answers, keep Unicode intact and respect ex
   assert.deepEqual(plan, planContext(buildContext(history, turn), budget))
 })
 
+test('a reply from another branch is shared by its preview number, even without its parent', () => {
+  const history = line(['Start', 'Ready', 'Excluded prompt', 'Parcel label CANYON-VIOLIN-583204', 'New thread', 'OK'])
+  history[4]!.parentId = '1'
+  const turn = request('chat', '5', 'What was the parcel label?')
+  const budget = { context: 8192, reserve: 1024, overhead: 0 }
+  const pinned = planContext(buildContext(history, turn, { pinned: ['3'] }), budget)
+  const checked = planContext(buildContext(history, { ...turn, contextIds: ['0','1','4','5','3'] }), budget)
+  for (const plan of [pinned, checked]) {
+    const [guide, ...messages] = plan.messages
+    assert.equal(guide!.role, 'system')
+    assert.match(guide!.content, /3 → omitted/)
+    assert.match(guide!.content, /Use it when relevant even if its parent is omitted/)
+    assert.doesNotMatch(guide!.content, /Siblings are alternatives|CANYON|Excluded prompt/)
+    assert.deepEqual(messages.map(m => m.content), ['Start', 'Ready', history[3]!.text, 'New thread', 'OK', turn.text])
+    assert.equal(messages[2]!.role, 'assistant')
+    assert.equal(plan.estimate, estimateContext(plan.messages, budget))
+  }
+  assert.match(pinned.messages[0]!.content, /Message 3 in the numbered conversation tree is pinned\. It is shared context for every branch/)
+  assert.match(checked.messages[0]!.content, /Message 3 in the numbered conversation tree is selected.*shared context for this request/)
+  assert.doesNotMatch(checked.messages[0]!.content, /pinned/)
+  const plain = planContext(buildContext(history, turn), budget)
+  assert.deepEqual(plain.messages.map(m => m.content), ['Start', 'Ready', 'New thread', 'OK', turn.text])
+})
+
 test('whole-tree summaries separate interleaved alternatives and keep their links to the shared segment', () => {
   const history = line(['Goal', 'Shared', 'Option A', 'Answer A', 'Option B', 'Answer B', 'Follow up A', 'Conclusion A'])
   history[4]!.parentId = '1'
@@ -55,6 +79,7 @@ test('whole-tree summaries separate interleaved alternatives and keep their link
   assert.deepEqual(plan.messages.map(m => m.summaryOf),
     [undefined, ['0','1'], ['2','3','6','7'], ['4','5'], undefined])
   assert.match(plan.messages[0]!.content, /1 → root, 2 → 1, 3 → 1, 4 → 2/)
+  assert.match(plan.messages[0]!.content, /Message 3 in the numbered conversation tree is selected/)
   assert.doesNotMatch(plan.messages[2]!.content, /Option B|Answer B/)
   assert.equal(plan.messages.at(-1)!.content, turn.text)
 })

@@ -28,16 +28,33 @@ function segments(context: Context, cutoff: number) {
   return groups
 }
 
+function referenceNote(positions: number[], kind: 'pinned' | 'selected') {
+  const scope = kind === 'pinned' ? 'every branch, including the current one' : 'this request'
+  if (positions.length === 1) {
+    return `Message ${positions[0]} in the numbered conversation tree is ${kind}. ` +
+      `It is shared context for ${scope}. Use it when relevant even if its parent is omitted.`
+  }
+  return `Messages ${positions.join(', ')} in the numbered conversation tree are ${kind}. ` +
+    `They are shared context for ${scope}. Use them when relevant even if their parents are omitted.`
+}
+
 function assemble(context: Context, budget: ContextBudget, cutoff: number, limit: number) {
-  const { inputs, history, instructions, branched, parentId } = context
+  const { inputs, history, instructions, offPath, parentId } = context
   const messages: ContextInput[] = []
   const parents: (string | null)[] = []
   const numbers = new Map<string, number>()
+  const pins: number[] = []
+  const selected: number[] = []
   function append(input: ContextInput, parent: string | null) {
     messages.push(input)
     parents.push(parent)
     if (input.id) numbers.set(input.id, messages.length)
     for (const id of input.summaryOf ?? []) numbers.set(id, messages.length)
+    // Use the final preview position, including a single position per summary.
+    if (input.pinned) pins.push(messages.length)
+    else if (input.id ? offPath.has(input.id) : input.summaryOf?.some(id => offPath.has(id))) {
+      selected.push(messages.length)
+    }
   }
   if (!cutoff && !context.summaries.size) {
     history.forEach((m, i) => append(inputs[i]!, m.parentId))
@@ -60,15 +77,20 @@ function assemble(context: Context, budget: ContextBudget, cutoff: number, limit
     }
   }
   append(inputs.at(-1)!, parentId)
-  // Only request-local numbers go in the guide. A summarized chain counts
-  // as one message, so its children link back to that same summary.
-  let guide = ''
-  if (branched) {
-    const links = parents.map((id, i) => `${i + 1} → ${id === null ? 'root' : numbers.get(id) ?? 'omitted'}`)
-    guide = 'Conversation tree. Number the non-system messages in order starting at 1. ' +
-      'Each pair is message → parent. Siblings are alternatives. Answer the final user message.\n' + links.join(', ')
+  // Providers receive only roles and text. Describe sharing without copying
+  // message content or database IDs into the system instructions.
+  const guide: string[] = []
+  if (pins.length || selected.length) {
+    guide.push('Conversation tree. Number the non-system messages in order starting at 1.')
+    if (pins.length) guide.push(referenceNote(pins, 'pinned'))
+    if (selected.length) guide.push(referenceNote(selected, 'selected'))
+    guide.push('Answer the final user message.')
   }
-  const system = [instructions, guide].filter(Boolean).join('\n\n')
+  if (offPath.size) {
+    const links = parents.map((id, i) => `${i + 1} → ${id === null ? 'root' : numbers.get(id) ?? 'omitted'}`)
+    guide.push('Each pair is message → parent. Only the parent is absent when a link says “omitted”.', links.join(', '))
+  }
+  const system = [instructions, guide.join('\n')].filter(Boolean).join('\n\n')
   if (system) messages.unshift({ id: null, role: 'system', content: system })
   return { messages, estimate: measureContext(messages, budget) }
 }

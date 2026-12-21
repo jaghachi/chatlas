@@ -237,6 +237,8 @@ test('actual serializers keep preview, input IDs and branches identical across c
   for (const [profileId, model] of [[api.id, 'gpt-5-mini'], [profile.id, 'gpt-6.2-sol']] as const) {
     const handoff = { ...request(id, ids.get('A2')!, 'Compare both answers'), profileId, model,
       contextIds: ['U1','A1','A2'].map(label => ids.get(label)!) }
+    const view = store.read(id).view
+    store.saveView(id, { ...view, pinned: [ids.get('A3')!] })
     const preview = await turns.preview(handoff)
     const start = { ...handoff, operationId: randomUUID(), stamp: preview.stamp, confirmed: true as const }
     validate('start', start)
@@ -244,10 +246,16 @@ test('actual serializers keep preview, input IDs and branches identical across c
     await t.waitFor(() => assert.equal(store.hasOpen(id), false))
     assert.deepEqual(calls.at(-1), preview.messages.map(({ role, content }) => ({ role, content })))
     assert.equal(calls.at(-1)![0]!.role, 'system')
+    const guide = calls.at(-1)![0]!.content
+    assert.match(guide, /Message 2 in the numbered conversation tree is selected/)
+    assert.match(guide, /Message 4 in the numbered conversation tree is pinned/)
+    assert.match(guide, /4 → omitted/)
+    assert.doesNotMatch(guide, /[a-f0-9]{8}-[a-f0-9]{4}/)
     assert.deepEqual(calls.at(-1)!.slice(1).map(m => m.content),
-      [texts.get('U1'), texts.get('A1'), texts.get('A2'), 'Compare both answers'])
+      [texts.get('U1'), texts.get('A1'), texts.get('A2'), texts.get('A3'), 'Compare both answers'])
     const attempt = store.byOperation(start.operationId)!
-    assert.deepEqual(attempt.inputIds, [...handoff.contextIds, attempt.promptId])
+    assert.deepEqual(attempt.inputIds, [...handoff.contextIds, ids.get('A3'), attempt.promptId])
+    store.saveView(id, view)
 
     const summaryRequest = { ...handoff, contextIds: [...handoff.contextIds, ids.get('U2')!, ids.get('A3')!],
       summaryIds: [ids.get('A1')!, ids.get('U2')!, ids.get('A3')!, ids.get('A2')!] }

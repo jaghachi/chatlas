@@ -80,9 +80,9 @@ export function buildContext(messages: readonly Message[], request: TurnRequest,
   check((allowEmptyDraft || text.trim()) && !text.includes('\0') && text.isWellFormed(), 'draft')
   inputs.push({ id: existingPrompt, role: 'user', content: text,
     ...(existingPrompt && pinned.has(existingPrompt) && { pinned: true }) })
-  const ancestors = new Set(path.map(m => m.id))
-  const branched = history.some(m => !ancestors.has(m.id))
-  return { parentId, existingPrompt, history, inputs, branched, summaries,
+  const offPath = new Set(selected)
+  for (const m of path) offPath.delete(m.id)
+  return { parentId, existingPrompt, history, inputs, offPath, summaries,
     auto: settings.autoSummary !== false, instructions: request.tuning?.instructions }
 }
 
