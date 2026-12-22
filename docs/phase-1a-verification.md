@@ -1,6 +1,6 @@
 # Chatvas Phase 1A verification
 
-This is the historical local milestone report. See [Phase 1 verification](phase-1-verification.md) for the current implementation, schema migration and connection checks.
+This historical report covers the local milestone. [Phase 1 verification](phase-1-verification.md) records the later cloud connection checks. See the [README](../README.md#architecture) for the current implementation.
 
 **PASS · Local milestone** · 18 December 2026
 

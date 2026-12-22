@@ -1,4 +1,4 @@
-// Shared palette for the transcript, branch cards and React Flow controls.
+// Shared palette for the sidebar, message cards and React Flow controls.
 export const themes = {
   light: {
     label: 'Light', surface: '#ffffff', canvas: '#f7f9fa', sidebar: '#f4f6f7', raised: '#ffffff',

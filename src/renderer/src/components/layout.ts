@@ -1,40 +1,40 @@
-import type { Message } from '../../../core/contracts'
+import type { Message, Point } from '../../../core/contracts'
 
 export type Size = { width: number; height: number }
-export type Point = { x: number; y: number }
-export const cardWidth = 544
 export const draftId = 'draft'
 
-// Folding is a view preference. Context selection always uses the full tree.
-export function topology(messages: readonly Message[], collapsed: readonly string[]) {
-  const hidden = new Set(collapsed)
+// Keep folded descendants in the layout for subtree moves. The draft moves
+// with its parent but never counts as a saved branch.
+export function topology(messages: readonly Message[], draftParent: string | null, width: number) {
   const counts = new Map<string, number>()
-  const visible: { id: string; parentId: string | null; estimate: Size }[] = []
-  for (const { id, parentId, role } of messages) {
-    if (parentId) {
-      counts.set(parentId, (counts.get(parentId) ?? 0) + 1)
-      if (hidden.has(parentId)) {
-        hidden.add(id)
-        continue
-      }
-    }
-    visible.push({ id, parentId, estimate: { width: cardWidth, height: role === 'user' ? 144 : 166 } })
-  }
-  return { visible, counts }
+  const cards = messages.map(({ id, parentId, role }) => {
+    if (parentId) counts.set(parentId, (counts.get(parentId) ?? 0) + 1)
+    return { id, parentId, estimate: { width, height: role === 'user' ? 144 : 166 } }
+  })
+  cards.push({ id: draftId, parentId: draftParent, estimate: { width, height: messages.length ? 232 : 408 } })
+  return { cards, counts }
 }
 
 export type TreeShape = ReturnType<typeof topology>
 
-export function positionCards(tree: TreeShape, measured: ReadonlyMap<string, Size>, gap = 34) {
+export function visibleIds(tree: TreeShape, collapsed: readonly string[]) {
+  const folded = new Set(collapsed)
+  const visible = new Set<string>()
+  for (const { id, parentId } of tree.cards) {
+    if (id === draftId || !parentId || (visible.has(parentId) && !folded.has(parentId))) visible.add(id)
+  }
+  return visible
+}
+
+export function positionCards(cards: TreeShape['cards'], measured: ReadonlyMap<string, Size>, gap: number) {
   const result = new Map<string, Point>()
-  if (!tree.visible.length) return result
   const start = performance.now()
   // Reserve horizontal space bottom-up. Creation order is parent-first even
   // for imported trees, so neither pass needs recursion or a depth limit.
   const spans = new Map<string, number>()
   const children = new Map<string | null, number>()
-  for (let i = tree.visible.length - 1; i >= 0; i--) {
-    const { id, parentId, estimate } = tree.visible[i]!
+  for (let i = cards.length - 1; i >= 0; i--) {
+    const { id, parentId, estimate } = cards[i]!
     const span = Math.max(measured.get(id)?.width ?? estimate.width, children.get(id) ?? 0)
     spans.set(id, span)
     children.set(parentId, (children.has(parentId) ? children.get(parentId)! + gap : 0) + span)
@@ -43,7 +43,7 @@ export function positionCards(tree: TreeShape, measured: ReadonlyMap<string, Siz
   // longer sibling never pulls an earlier branch down to align their leaves.
   const nextX = new Map<string | null, number>([[null, 0]])
   const nextY = new Map<string | null, number>([[null, 0]])
-  for (const { id, parentId, estimate } of tree.visible) {
+  for (const { id, parentId, estimate } of cards) {
     const span = spans.get(id)!
     const x = nextX.get(parentId)!
     const y = nextY.get(parentId)!
@@ -61,7 +61,7 @@ export function positionCards(tree: TreeShape, measured: ReadonlyMap<string, Siz
 // full structure here so a folded descendant keeps its offset on expansion.
 export function branchIds(tree: TreeShape, root: string) {
   const ids = new Set([root])
-  for (const { id, parentId } of tree.visible) {
+  for (const { id, parentId } of tree.cards) {
     if (parentId && ids.has(parentId)) ids.add(id)
   }
   return ids
@@ -86,8 +86,8 @@ export function selectionMarker(selected: Point, input: Point, width: number, he
 export function arrangeBranch(tree: TreeShape, root: string, positions: ReadonlyMap<string, Point>,
                               sizes: ReadonlyMap<string, Size>, gap: number) {
   const ids = branchIds(tree, root)
-  const subset = tree.visible.filter(n => ids.has(n.id)).map(n => n.id === root ? { ...n, parentId: null } : n)
-  const result = positionCards({ visible: subset, counts: tree.counts }, sizes, gap)
+  const subset = tree.cards.filter(n => ids.has(n.id)).map(n => n.id === root ? { ...n, parentId: null } : n)
+  const result = positionCards(subset, sizes, gap)
   const anchor = positions.get(root)!
   const start = result.get(root)!
   let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity

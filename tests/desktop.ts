@@ -213,6 +213,42 @@ test('AI summary reviews original sources, keeps corrections on return to draft,
   } finally { await restored.close() }
 })
 
+test('leaving during local AI summary preparation discards the late review without inference', async t => {
+  const service = await stub(t)
+  const { app, page, counts, close } = await desktop(temporaryProfile(t))
+  const gate = Promise.withResolvers<void>()
+  try {
+    await send(page, 'First question')
+    await settled(page, 2)
+    await button(page, 'Choose context').click()
+    await button(page, 'AI summary').click()
+    await button(page, 'Summarize tree').click()
+    await button(page, 'Review AI summary').waitFor()
+    // Observe the renderer's cleanup call. Turns tests cover invalidation of the receipt.
+    const declined = await app.evaluateHandle(({ ipcMain }) => {
+      const stamps: string[] = []
+      ipcMain.removeHandler('chatvas:decline')
+      ipcMain.handle('chatvas:decline', (_, stamp: string) => {
+        stamps.push(stamp)
+        return { ok: true }
+      })
+      return stamps
+    })
+    service.pause = gate.promise
+    const before = service.shows
+    await button(page, 'Review AI summary').click()
+    await t.waitFor(() => assert.ok(service.shows > before))
+    await button(page, 'New conversation').click()
+    await page.locator('.welcome').waitFor()
+    gate.resolve()
+    await t.waitFor(async () => assert.equal((await declined.jsonValue()).length, 1))
+    assert.match((await declined.jsonValue())[0]!, /^[a-f0-9]{64}$/)
+    assert.equal(await page.locator('dialog[open]').count(), 0)
+    assert.equal(counts(), 1)
+    assert.equal(service.requests.length, 1)
+  } finally { gate.resolve(); await close() }
+})
+
 test('one Send or Enter starts a remote request, preview remains optional and cancel preserves the draft', async t => {
   await stub(t)
   const { page, app, close } = await desktop(temporaryProfile(t))

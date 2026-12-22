@@ -16,6 +16,26 @@ test('IPC checks frame identity, owning window and exact document', () => {
   assert.ok(!trustedFrame(frame, frame, sender, sender, url + '#other', url))
 })
 
+test('IPC checks port and model boundaries and rejects arrays in place of records', () => {
+  for (const port of [1024, 65535]) {
+    validate('startStudio', port)
+    validate('connectStudio', { port })
+  }
+  for (const port of [1023, 65536, 8888.5, '8888', NaN]) {
+    assert.throws(() => validate('startStudio', port), Fault)
+    assert.throws(() => validate('connectStudio', { port }), Fault)
+  }
+  const valid = request(randomUUID())
+  validate('preview', { ...valid, model: 'library/model:tag+1' })
+  validate('preview', { ...valid, model: 'a'.repeat(240) })
+  assert.throws(() => validate('preview', { ...valid, model: 'a'.repeat(241) }), { issue: 'missing' })
+  for (const value of [null, [], 1, '']) {
+    assert.throws(() => validate('organize', { folders: value, chats: {} }), Fault)
+    assert.throws(() => validate('organize', { folders: {}, chats: { [valid.conversationId]: value } }), Fault)
+    assert.throws(() => validate('preview', { ...valid, tuning: value }), Fault)
+  }
+})
+
 test('IPC rejects forged IDs, origins, malformed views, extra fields, raw SQL and unknown channels', () => {
   const id = randomUUID()
   const valid = request(id)

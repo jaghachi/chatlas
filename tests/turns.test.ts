@@ -56,6 +56,23 @@ async function eventually(fn: () => boolean) {
   }
 }
 
+test('budget uses UTF-8 bytes and reserves a reply, rejects unknown/oversize contexts', async t => {
+  const { id, turns, provider, calls } = fixture(t)
+  const input = request(id, null, '☀️')
+  let context = route.context
+  provider.inspect = async () => ({ ...route, context })
+  assert.equal((await turns.preview(input)).estimate, 426)
+  context = 1450
+  const preview = await turns.preview(input)
+  assert.equal(preview.estimate, 426)
+  context--
+  await assert.rejects(turns.preview(input), { issue: 'budget' })
+  await assert.rejects(turns.start({ ...input, stamp: preview.stamp, operationId: randomUUID() }), { issue: 'budget' })
+  context = NaN
+  await assert.rejects(turns.preview(input), { issue: 'unknownBudget' })
+  assert.equal(calls.length, 0)
+})
+
 test('entire branching fixture: preview = stored path = provider input, with unique sibling markers', async t => {
   const { id, store, calls, turns, events, changes, filename } = fixture(t)
   const ids: Record<string, string> = {}

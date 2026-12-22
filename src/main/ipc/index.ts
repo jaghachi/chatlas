@@ -12,6 +12,10 @@ import { trustedFrame, validate } from './validate'
 export function installBridge(window: BrowserWindow, trustedURL: string, store: SQLiteStore,
                               connections: Connections, cloud: OpenAIConnections, turns: Turns, studio: Studio) {
   const sender = window.webContents
+  const channels: string[] = []
+  window.once('closed', () => {
+    for (const channel of channels) ipcMain.removeHandler(channel)
+  })
   function handle<K extends Method>(method: K,
     handler: (input: Requests[K]['input']) => Requests[K]['output'] | Promise<Requests[K]['output']>) {
     const channel = 'chatvas:' + method
@@ -25,7 +29,7 @@ export function installBridge(window: BrowserWindow, trustedURL: string, store: 
         return { ok: false, issue: publicIssue(error) }
       }
     })
-    window.once('closed', () => ipcMain.removeHandler(channel))
+    channels.push(channel)
   }
   handle('organizer', () => store.organizer())
   handle('organize', data => store.organize(data))

@@ -1,8 +1,9 @@
 import { isLocal, type Method, type Requests } from '../../core/contracts'
 import { check } from '../../core/errors'
+import { modelName, object, studioPort } from '../guards'
 
 function record(value: unknown, keys: string[], optional: string[] = []): asserts value is Record<string, unknown> {
-  check(value && typeof value === 'object' && !Array.isArray(value)
+  check(object(value)
     && keys.every(k => Object.hasOwn(value, k))
     && Object.keys(value).every(k => keys.includes(k) || optional.includes(k)))
 }
@@ -11,7 +12,6 @@ const uuid = (value: unknown) => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
 const coordinate = (value: unknown) => typeof value === 'number' && Math.abs(value) < 10_000_000
 const receipt = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
-const port = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 1024 && value <= 65535
 const studioModel = (value: unknown) => typeof value === 'string' && /^studio-[a-f0-9]{64}$/.test(value)
 
 function validateSize(size: unknown, draft = false) {
@@ -31,8 +31,7 @@ function validatePoint(point: unknown) {
 function validateModel(value: Record<string, unknown>) {
   if (value.profileId === 'unsloth') return check(studioModel(value.model), 'studioChanged')
   check(value.profileId === 'ollama' || uuid(value.profileId), 'profile')
-  check(typeof value.model === 'string' && value.model.length <= 240
-    && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*(\/[a-zA-Z0-9][a-zA-Z0-9_.-]*)*(:[a-zA-Z0-9][a-zA-Z0-9_.+-]*)?$/.test(value.model), 'missing')
+  check(modelName(value.model), 'missing')
 }
 
 function validateIds(ids: unknown) {
@@ -44,8 +43,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'organize': {
       record(value, ['folders','chats'])
       const { folders, chats } = value
-      check(folders && typeof folders === 'object' && !Array.isArray(folders))
-      check(chats && typeof chats === 'object' && !Array.isArray(chats))
+      check(object(folders) && object(chats))
       const parents = new Map<string,string>()
       for (const [id, folder] of Object.entries(folders)) {
         record(folder, ['parent','name','color','icon','instructions','notes','isolated'])
@@ -62,7 +60,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
         }
       }
       for (const [id, entry] of Object.entries(chats)) {
-        check(uuid(id) && entry && typeof entry === 'object' && !Array.isArray(entry))
+        check(uuid(id) && object(entry))
         for (const [k,v] of Object.entries(entry)) {
           check(k === 'folder' ? typeof v === 'string' && (!v || parents.has(v)) :
             k === 'state' ? v === '' || v === 'archive' || v === 'trash' :
@@ -107,11 +105,11 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       check((uuid(value.profileId) || (value.profileId === null && !value.enablePlan)) && typeof value.enablePlan === 'boolean')
       break
     case 'startStudio':
-      check(port(value))
+      check(studioPort(value))
       break
     case 'connectStudio':
       record(value, ['port'], ['key'])
-      check(port(value.port))
+      check(studioPort(value.port))
       if ('key' in value) check(typeof value.key === 'string' && /^sk-unsloth-[\x21-\x7e]{1,1000}$/.test(value.key), 'studioKey')
       break
     case 'switchStudio':
@@ -153,7 +151,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       }
       if ('sizes' in value.view) {
         const sizes = value.view.sizes
-        check(sizes && typeof sizes === 'object' && !Array.isArray(sizes) && Object.keys(sizes).length <= 50000)
+        check(object(sizes) && Object.keys(sizes).length <= 50000)
         for (const [id, size] of Object.entries(sizes)) {
           check(uuid(id))
           validateSize(size)
@@ -161,7 +159,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       }
       const { collapsed, positions, viewport } = value.view
       check(Array.isArray(collapsed) && collapsed.length <= 50000 && collapsed.every(uuid))
-      check(positions && typeof positions === 'object' && !Array.isArray(positions))
+      check(object(positions))
       const entries = Object.entries(positions)
       check(entries.length <= 50000)
       for (const [id, point] of entries) {
@@ -185,7 +183,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       if ('summaryIds' in value) validateIds(value.summaryIds)
       if ('tuning' in value) {
         const options = value.tuning
-        check(options && typeof options === 'object' && !Array.isArray(options))
+        check(object(options))
         for (const [key,v] of Object.entries(options)) {
           check(key === 'instructions' ? typeof v === 'string' && v.length <= 100000 && !v.includes('\0') && v.isWellFormed() :
             key === 'effort' ? typeof v === 'string' && /^[a-z]{1,10}$/.test(v) :

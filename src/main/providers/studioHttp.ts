@@ -2,7 +2,7 @@ import { request, type IncomingMessage } from 'node:http'
 import { createParser } from 'eventsource-parser'
 import type { StreamEvent } from '../../core/connections'
 import { check, Fault } from '../../core/errors'
-import { object } from './loopback'
+import { object, studioPort } from '../guards'
 
 type Endpoint = '/api/health' | '/api/models/local' | '/api/models/cached-gguf' | '/api/models/cached-models'
   | `/api/models/gguf-variants?repo_id=${string}`
@@ -11,7 +11,7 @@ type Endpoint = '/api/health' | '/api/models/local' | '/api/models/cached-gguf' 
 
 // No renderer-provided URLs, proxy resolution, redirects, cookies or automatic retries.
 function call(port: number, path: Endpoint, key?: string, body?: object, signal?: AbortSignal) {
-  check(Number.isInteger(port) && port >= 1024 && port <= 65535, 'studioService')
+  check(studioPort(port), 'studioService')
   const data = body && JSON.stringify(body)
   return new Promise<IncomingMessage>((resolve, reject) => {
     const req = request({

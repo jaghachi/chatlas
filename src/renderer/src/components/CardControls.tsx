@@ -1,11 +1,10 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { GripVertical, RotateCcw } from 'lucide-react'
-import type { CardSize, View } from '../../../core/contracts'
-import { branchIds, draftId, type Point, type Size, type TreeShape } from './layout'
+import type { CardSize, Point, View } from '../../../core/contracts'
+import { branchIds, draftId, type Size, type TreeShape } from './layout'
 
 export type CardControls = {
   custom: boolean
-  fixed?: boolean
   reset: (id: string) => void
 }
 

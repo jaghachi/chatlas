@@ -2,19 +2,19 @@ import { createContext, memo, useCallback, useContext, useLayoutEffect, useMemo,
   type CSSProperties, type ReactNode } from 'react'
 import { Background, BackgroundVariant, Handle, Position, ReactFlow,
   type Edge, type Node, type NodeChange, type NodeProps, type ReactFlowInstance } from '@xyflow/react'
-import type { CardSize, Message, View } from '../../../core/contracts'
+import type { CardSize, Message, Point, View } from '../../../core/contracts'
 import { ancestry } from '../../../core/conversations'
 import type { CanvasDefaults } from '../preferences'
 import ChatNode, { type CardNode, type NodeActions } from './ChatNode'
 import type { Selection } from './ContextPicker'
-import { arrangeBranch, draftId, positionCards, topology, type Point, type Size } from './layout'
+import { arrangeBranch, draftId, positionCards, topology, visibleIds, type Size } from './layout'
 import { draftFor, Handles, MoveGrip, useCardGestures, type CardControls } from './CardControls'
 import { CanvasMap } from './CanvasMap'
 import { CanvasTools } from './CanvasTools'
 
 // Keep text, context and the reply target independent of camera navigation.
 export const DraftContent = createContext<ReactNode>(null)
-type DraftNode = Node<CardControls, 'draft'>
+type DraftNode = Node<CardControls & { fixed: boolean }, 'draft'>
 type CanvasNode = CardNode | DraftNode
 
 function Draft({ data }: NodeProps<DraftNode>) {
@@ -97,25 +97,11 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
     })
   }, [])
 
-  // Folding changes visibility only. The complete layout lets us move hidden
-  // descendants and preserve the other branches when a fold opens again.
-  const tree = useMemo(() => {
-    // Hiding the tree hides the other cards without moving the draft into
-    // a different coordinate system. A drag still belongs to this branch.
-    const graph = topology(messages, [])
-    graph.visible.push({ id: draftId, parentId,
-      estimate: { width: defaults.width, height: count ? 232 : 408 } })
-    return graph
-  }, [count, parentId, defaults.width])
-  const visible = useMemo(() => {
-    if (!showing) return new Set([draftId])
-    const result = new Set<string>()
-    const folded = new Set(view.collapsed)
-    for (const node of tree.visible) {
-      if (node.id === draftId || !node.parentId || (result.has(node.parentId) && !folded.has(node.parentId))) result.add(node.id)
-    }
-    return result
-  }, [tree, view.collapsed, showing])
+  // Parentage and roles are immutable. Streaming changes text without
+  // changing topology, and hiding the tree keeps the draft in world coordinates.
+  const tree = useMemo(() => topology(messages, parentId, defaults.width), [count, parentId, defaults.width])
+  const visible = useMemo(() => showing ? visibleIds(tree, view.collapsed) : new Set([draftId]),
+    [tree, view.collapsed, showing])
   function visibleId(id: string | null) {
     while (id && !visible.has(id)) id = byId.get(id)?.parentId ?? null
     return id
@@ -124,33 +110,33 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
   const draft = useMemo(() => draftFor(view, parentId), [view.draft, parentId])
   const sizes = useMemo(() => {
     const result = new Map<string, Size>()
-    for (const { id, estimate } of tree.visible) {
+    for (const { id, estimate } of tree.cards) {
       const manual = id === draftId ? draft.size : view.sizes?.[id]
       const measured = measurements.get(id)
-      result.set(id, { width: manual?.width ?? defaults.width,
+      result.set(id, { width: manual?.width ?? estimate.width,
         height: manual?.height ?? measured?.height ?? estimate.height })
     }
     return result
-  }, [measurements, tree, defaults.width, draft.size, view.sizes])
+  }, [measurements, tree, draft.size, view.sizes])
 
   // An end card growing during streaming or typing can't shift a child.
   // Reuse the last layout until a width, an ancestor height or topology changes.
   const previousLayout = useRef<{ tree: typeof tree; sizes: Map<string, Size>; gap: number; points: Map<string, Point> } | null>(null)
   const coords = useMemo(() => {
     const saved = previousLayout.current
-    if (saved && saved.tree === tree && saved.gap === defaults.spacing && tree.visible.every(({ id }) => {
+    if (saved && saved.tree === tree && saved.gap === defaults.spacing && tree.cards.every(({ id }) => {
       const size = sizes.get(id)!, old = saved.sizes.get(id)!
       return old.width === size.width && (old.height === size.height || (!tree.counts.has(id) && id !== parentId))
     })) return saved.points
-    const points = positionCards(tree, sizes, defaults.spacing)
+    const points = positionCards(tree.cards, sizes, defaults.spacing)
     previousLayout.current = { tree, gap: defaults.spacing, sizes, points }
     return points
   }, [sizes, defaults.spacing, tree, parentId])
   const positions = useMemo(() => {
     const result = new Map(coords)
-    if (showing && visible.size < tree.visible.length) {
-      const open = tree.visible.filter(n => visible.has(n.id)).map(n => n.id === draftId ? { ...n, parentId: anchor } : n)
-      const folded = positionCards({ visible: open, counts: tree.counts }, sizes, defaults.spacing)
+    if (showing && visible.size < tree.cards.length) {
+      const open = tree.cards.filter(n => visible.has(n.id)).map(n => n.id === draftId ? { ...n, parentId: anchor } : n)
+      const folded = positionCards(open, sizes, defaults.spacing)
       for (const [id, point] of folded) result.set(id, point)
     }
     for (const [id, pos] of Object.entries(view.positions)) if (coords.has(id)) result.set(id, pos)
@@ -191,13 +177,13 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
     update({ collapsed: collapsed.includes(id) ? collapsed.filter(other => other !== id) : [...collapsed, id] })
   }, [update])
 
-  const nodes = useMemo(() => tree.visible.filter(n => visible.has(n.id)).map(({ id }): CanvasNode => {
+  const nodes = useMemo(() => tree.cards.filter(n => visible.has(n.id)).map(({ id }): CanvasNode => {
     const isDraft = id === draftId
     const manual = isDraft ? (live?.draft ?? draft).size : (live?.sizes ?? view.sizes)?.[id]
     const position = (isDraft ? live?.draft?.position : live?.positions?.[id]) ?? positions.get(id)!
     const common = { id, position, measured: sizes.get(id), focusable: false, style: frame(manual, defaults) }
-    const controls = { reset, custom: !!manual, fixed: !!manual?.height }
-    if (isDraft) return { ...common, type: 'draft', data: controls, zIndex: 2 }
+    const controls = { reset, custom: !!manual }
+    if (isDraft) return { ...common, type: 'draft', data: { ...controls, fixed: !!manual?.height }, zIndex: 2 }
     return {
       ...common, type: 'message', data: {
         ...controls, message: byId.get(id)!, active: path.has(id), current: selectedId === id, selection,
@@ -207,7 +193,7 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
     }
   }), [tree, visible, live, draft, view.sizes, view.collapsed, positions, sizes, defaults, reset, byId, path, selectedId,
     selection, toggle, choose, busy, edit, answerHere, focusInput])
-  const edges = useMemo(() => tree.visible.flatMap(({ id, parentId }): Edge[] => {
+  const edges = useMemo(() => tree.cards.flatMap(({ id, parentId }): Edge[] => {
     const source = id === draftId ? anchor : parentId
     return source && visible.has(id) ? [{
       id: 'edge-' + id, source, target: id, type: 'default', selectable: false,

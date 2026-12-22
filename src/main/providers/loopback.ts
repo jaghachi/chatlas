@@ -1,6 +1,7 @@
 import { request } from 'node:http'
 import { LOCAL } from '../../core/connections'
 import { Fault, check } from '../../core/errors'
+import { object } from '../guards'
 
 type Endpoint = '/api/tags' | '/api/show' | '/api/chat'
 export type Transport = (path: Endpoint, body: object | null, signal: AbortSignal) => Promise<AsyncIterable<Uint8Array>>
@@ -27,10 +28,6 @@ export const loopback: Transport = (path, body, signal) => new Promise((resolve,
   call.on('error', () => reject(new Fault('offline')))
   call.end(payload ?? undefined)
 })
-
-export function object(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
-}
 
 export function parseObject(line: string): Record<string, unknown> {
   try {

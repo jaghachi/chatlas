@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Chat Nodes Canvas — Infinite Canvas for AI Conversation Branching</title>
-  <meta name="description" content="Branch, explore, and visualize your ChatGPT conversations on an infinite canvas. Free and open source desktop app for Windows, macOS, and Linux." />
-  <meta property="og:title" content="Chat Nodes Canvas" />
-  <meta property="og:description" content="Infinite canvas for AI chatbot conversation branching" />
-  <meta property="og:image" content="images/hero-screenshot.png" />
+  <title>Chatvas — Branching conversations on a canvas</title>
+  <meta name="description" content="Compare replies and choose what to send next. Chatvas is an open-source desktop app with local and optional cloud connections." />
+  <meta property="og:title" content="Chatvas" />
+  <meta property="og:description" content="Compare replies and choose the messages each model sees." />
+  <meta property="og:image" content="images/branch-context.png" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/png" href="images/icon.png" />
   <style>
@@ -328,22 +328,6 @@
     }
 
     /* Hero screenshot */
-    .hero-video {
-      position: relative;
-      max-width: 1000px;
-      margin: 0 auto;
-      border-radius: var(--radius);
-      overflow: hidden;
-      box-shadow: var(--shadow-lg), var(--shadow-glow);
-      border: 1px solid var(--border);
-    }
-
-    .hero-video video {
-      width: 100%;
-      display: block;
-      background: var(--bg-card);
-    }
-
     .hero-screenshot {
       position: relative;
       max-width: 1000px;
@@ -664,6 +648,20 @@
 
       .nav-links { display: none; }
       .mobile-menu-btn { display: block; }
+      .mobile-menu-btn[aria-expanded="true"] + .nav-links {
+        display: flex;
+        position: absolute;
+        top: 100%;
+        right: 24px;
+        flex-direction: column;
+        gap: 16px;
+        max-height: calc(100dvh - 70px);
+        overflow-y: auto;
+        padding: 20px;
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+      }
 
       .features-grid,
       .download-cards,
@@ -721,19 +719,18 @@
   <header class="header" id="header">
     <div class="container">
       <a href="#" class="logo">
-        <!-- IMAGE: logo icon -->
-        <img src="images/icon.png" alt="Chat Nodes Canvas" />
-        Chat Nodes Canvas
+        <img src="images/icon.png" alt="" />
+        Chatvas
       </a>
-      <nav>
-        <ul class="nav-links">
+      <nav id="site-nav">
+        <button class="mobile-menu-btn" aria-label="Menu" aria-controls="site-links" aria-expanded="false">&#9776;</button>
+        <ul class="nav-links" id="site-links">
           <li><a href="#features">Features</a></li>
           <li><a href="#how-it-works">How It Works</a></li>
           <li><a href="#download">Download</a></li>
-          <li><a href="https://github.com/kaleab-ayenew/chatvas" class="nav-cta">GitHub</a></li>
+          <li><a href="https://github.com/jaghachi/chatvas/tree/work" class="nav-cta">GitHub</a></li>
         </ul>
       </nav>
-      <button class="mobile-menu-btn" aria-label="Menu" onclick="document.querySelector('.nav-links').classList.toggle('show')">&#9776;</button>
     </div>
   </header>
 
@@ -746,8 +743,8 @@
       </div>
 
       <p class="animate" style="margin-bottom: 20px;">
-        <a href="https://www.producthunt.com/products/chatvas?utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-chatvas" target="_blank" rel="noopener noreferrer">
-          <img alt="Chatvas - An infinite canvas for ChatGPT branches | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1077449&amp;theme=neutral&amp;t=1770972278819" style="display: inline-block; vertical-align: middle;" />
+        <a href="https://www.producthunt.com/products/chatvas" target="_blank" rel="noopener noreferrer">
+          <img alt="Original Chatvas release on Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1077449&amp;theme=neutral" style="display: inline-block; vertical-align: middle;" />
         </a>
       </p>
 
@@ -756,25 +753,22 @@
       </h1>
 
       <p class="hero-subtitle animate animate-delay-2">
-        Explore multiple conversation paths simultaneously. Branch, compare, and visualize your ChatGPT dialogues like never before.
+        Compare replies side by side, follow a branch and choose exactly which messages the next model sees.
       </p>
 
       <div class="hero-actions animate animate-delay-3">
         <a href="#download" class="btn btn-primary">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          Download Now
+          Download options
         </a>
-        <a href="https://github.com/kaleab-ayenew/chatvas" class="btn btn-secondary">
+        <a href="https://github.com/jaghachi/chatvas/tree/work#run-from-source" class="btn btn-secondary">
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
-          View on GitHub
+          Run from source
         </a>
       </div>
 
-      <!-- Demo video -->
-      <div class="hero-video animate animate-delay-4">
-        <video src="https://github.com/Kaleab-Ayenew/demo_vids/raw/main/chatvas_4x.mp4" controls playsinline preload="metadata">
-          Your browser does not support the video tag. <a href="https://github.com/Kaleab-Ayenew/demo_vids/blob/main/chatvas_4x.mp4">Watch the demo on GitHub</a>.
-        </video>
+      <div class="hero-screenshot animate animate-delay-4">
+        <img src="images/branch-context.png" alt="A pinned question with two replies and a draft that draws on both branches" />
       </div>
     </div>
   </section>
@@ -783,8 +777,8 @@
   <section class="section" id="features">
     <div class="container">
       <div class="section-label">Features</div>
-      <h2 class="section-title">Everything you need for<br /><span class="gradient-text">conversation exploration</span></h2>
-      <p class="section-subtitle">A purpose-built desktop app that transforms how you interact with AI conversations.</p>
+      <h2 class="section-title">One question, <span class="gradient-text">several answers</span></h2>
+      <p class="section-subtitle">Each prompt, answer and draft has its own place on the canvas.</p>
 
       <div class="features-grid">
         <div class="feature-card">
@@ -792,47 +786,47 @@
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent-light)" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 12h8M12 8v8"/></svg>
           </div>
           <h3>Infinite Canvas</h3>
-          <p>Pan, zoom, and navigate freely across an unlimited workspace. Your conversations have no boundaries.</p>
+          <p>Move or resize a card, fold a branch or use the minimap to return to your draft.</p>
         </div>
 
         <div class="feature-card">
           <div class="feature-icon">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent-light)" stroke-width="2"><path d="M6 3v12"/><path d="M18 9a3 3 0 100-6 3 3 0 000 6z"/><path d="M6 21a3 3 0 100-6 3 3 0 000 6z"/><path d="M15 6a9 9 0 00-9 9"/><path d="M18 15v6"/><path d="M21 18h-6"/></svg>
           </div>
-          <h3>Auto Branching</h3>
-          <p>When ChatGPT opens a new chat branch, it automatically becomes a new node on your canvas — connected visually.</p>
+          <h3>Branching</h3>
+          <p>Edit an earlier prompt or ask another model to answer it. The original exchange stays in the tree.</p>
         </div>
 
         <div class="feature-card">
           <div class="feature-icon">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent-light)" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
           </div>
-          <h3>Real ChatGPT Inside</h3>
-          <p>Each node embeds a full ChatGPT session. Use your own account, with all features — plugins, GPTs, everything.</p>
+          <h3>Local and cloud models</h3>
+          <p>Use Ollama or Unsloth Studio locally. You can also connect an eligible ChatGPT account or a separately billed OpenAI API key.</p>
         </div>
 
         <div class="feature-card">
           <div class="feature-icon">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent-light)" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
           </div>
-          <h3>Visual Connections</h3>
-          <p>Animated edges show the relationship between parent and branched conversations. See your thought process at a glance.</p>
+          <h3>Context controls</h3>
+          <p>Pin a requirement, summarize older messages and preview the ordered text before sending it.</p>
         </div>
 
         <div class="feature-card">
           <div class="feature-icon">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent-light)" stroke-width="2"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
           </div>
-          <h3>5 Beautiful Themes</h3>
-          <p>Switch between Midnight, Nord, Ros&eacute; Pine, Solarized Dark, and Light. One click to change the vibe.</p>
+          <h3>Five themes</h3>
+          <p>Choose Midnight, Nord, Ros&eacute; Pine, Solarized Dark or Light in the sidebar.</p>
         </div>
 
         <div class="feature-card">
           <div class="feature-icon">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--accent-light)" stroke-width="2"><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/></svg>
           </div>
-          <h3>Cross Platform</h3>
-          <p>Runs natively on Windows, macOS, and Linux. Same great experience everywhere.</p>
+          <h3>Local archive</h3>
+          <p>Chatvas stores conversations in SQLite on your device. Import a ChatGPT export and organize chats with folders and tags.</p>
         </div>
       </div>
     </div>
@@ -843,38 +837,35 @@
     <div class="container">
       <div style="text-align: center;">
         <div class="section-label">How It Works</div>
-        <h2 class="section-title">Up and running in <span class="gradient-text">seconds</span></h2>
-        <p class="section-subtitle" style="margin: 0 auto;">No setup, no API keys, no configuration. Just download, open, and start branching.</p>
+        <h2 class="section-title">Start a <span class="gradient-text">conversation</span></h2>
+        <p class="section-subtitle" style="margin: 0 auto;">The current development build targets Windows and Ubuntu x64.</p>
       </div>
 
       <div class="steps">
         <div class="step">
           <div class="step-number">1</div>
-          <h3>Open the App</h3>
-          <p>Launch Chat Nodes Canvas. A ChatGPT node is ready for you on the canvas.</p>
-          <!-- IMAGE: step-1.png — Screenshot of the app just opened, showing a single ChatGPT node on the canvas -->
+          <h3>Choose a connection</h3>
+          <p>Set a default, connect your provider and select a model. Local models must already be installed.</p>
           <div class="step-image">
-            <img src="images/step-1.png" alt="Step 1: Open the app" />
+            <img src="images/first-connection.png" alt="Ollama selected in the default connection dialog" />
           </div>
         </div>
 
         <div class="step">
           <div class="step-number">2</div>
-          <h3>Chat &amp; Branch</h3>
-          <p>Use ChatGPT normally. When you branch a conversation, a new node appears automatically.</p>
-          <!-- IMAGE: step-2.png — Screenshot showing a branch being created, with two connected nodes -->
+          <h3>Compare replies</h3>
+          <p>Send a question, then select Answer again to add a second reply. Choose either reply to continue.</p>
           <div class="step-image">
-            <img src="images/step-2.png" alt="Step 2: Branch conversations" />
+            <img src="images/branch-context.png" alt="Two alternative replies to the same question" />
           </div>
         </div>
 
         <div class="step">
           <div class="step-number">3</div>
-          <h3>Explore &amp; Compare</h3>
-          <p>Zoom out to see your full conversation tree. Compare branches side-by-side.</p>
-          <!-- IMAGE: step-3.png — Screenshot of a zoomed-out canvas showing a full conversation tree with many branches -->
+          <h3>Check the context</h3>
+          <p>Pick messages from either branch. Preview context shows the destination, instructions and estimated size.</p>
           <div class="step-image">
-            <img src="images/step-3.png" alt="Step 3: Explore your conversation tree" />
+            <img src="images/context-preview.png" alt="Preview with a pinned question, a summary, a full reply and the draft" />
           </div>
         </div>
       </div>
@@ -885,8 +876,8 @@
   <section class="section download" id="download">
     <div class="container">
       <div class="section-label">Download</div>
-      <h2 class="section-title">Get Chat Nodes Canvas</h2>
-      <p class="section-subtitle" style="margin: 0 auto;">Free and open source. Available for all major platforms.</p>
+      <h2 class="section-title">Original upstream releases</h2>
+      <p class="section-subtitle" style="margin: 0 auto;">These downloads come from the original Chat Nodes Canvas project. For the features shown above, <a href="https://github.com/jaghachi/chatvas/tree/work#run-from-source">run the work branch from source</a>.</p>
 
       <div class="download-cards">
         <!-- Windows -->
@@ -936,7 +927,7 @@
       </div>
 
       <p class="download-note">
-        Or browse all releases on <a href="https://github.com/kaleab-ayenew/chatvas/releases">GitHub Releases</a>.
+        Browse <a href="https://github.com/kaleab-ayenew/chatvas/releases">upstream releases</a> or watch the <a href="https://github.com/Kaleab-Ayenew/demo_vids/blob/main/chatvas_4x.mp4">original webview demo</a>.
       </p>
     </div>
   </section>
@@ -947,12 +938,12 @@
       <div class="footer-content">
         <div class="footer-left">
           <img src="images/icon.png" alt="" />
-          Chat Nodes Canvas &middot; MIT License
+          Chatvas &middot; MIT License
         </div>
         <ul class="footer-links">
-          <li><a href="https://github.com/kaleab-ayenew/chatvas">GitHub</a></li>
-          <li><a href="https://github.com/kaleab-ayenew/chatvas/releases">Releases</a></li>
-          <li><a href="https://github.com/kaleab-ayenew/chatvas/issues">Issues</a></li>
+          <li><a href="https://github.com/jaghachi/chatvas/tree/work">GitHub</a></li>
+          <li><a href="https://github.com/kaleab-ayenew/chatvas/releases">Upstream releases</a></li>
+          <li><a href="https://github.com/jaghachi/chatvas/issues">Issues</a></li>
         </ul>
       </div>
     </div>
@@ -960,76 +951,8 @@
 
   <!-- ============ SCRIPTS ============ -->
   <script>
-    // Website analytics configuration.
-    // Set these values before deploy:
-    // window.CHATVAS_ANALYTICS = {
-    //   posthogKey: 'phc_xxx',
-    //   posthogHost: 'https://us.i.posthog.com'
-    // };
-    window.CHATVAS_ANALYTICS = {
-      posthogKey: 'phc_noZ8SBLH8Jqgh7N5EgNi2ipUGifhuMqKHyCfgWcUofm9',
-      posthogHost: 'https://us.i.posthog.com'
-    };
-
-    const websiteAnalyticsEnabled = Boolean(window.CHATVAS_ANALYTICS.posthogKey);
-    const websiteAnalyticsHost = window.CHATVAS_ANALYTICS.posthogHost || 'https://us.i.posthog.com';
-    const websiteDistinctIdKey = 'chatvas.website.distinct_id';
-    let websiteDistinctId = localStorage.getItem(websiteDistinctIdKey);
-    if (!websiteDistinctId) {
-      websiteDistinctId = (window.crypto?.randomUUID?.() || `chatvas-site-${Date.now()}`);
-      localStorage.setItem(websiteDistinctIdKey, websiteDistinctId);
-    }
-
-    const trackWebsiteEvent = (event, properties = {}) => {
-      if (!websiteAnalyticsEnabled) return;
-      fetch(`${websiteAnalyticsHost}/capture/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          api_key: window.CHATVAS_ANALYTICS.posthogKey,
-          event,
-          distinct_id: websiteDistinctId,
-          properties: {
-            ...properties,
-            page: window.location.pathname,
-            referrer: document.referrer
-          },
-          timestamp: new Date().toISOString()
-        }),
-        keepalive: true
-      }).catch(() => {});
-    };
-
-    trackWebsiteEvent('website_page_view');
-
-    const DOWNLOAD_FALLBACK_URL = 'https://github.com/kaleab-ayenew/chatvas/releases/latest';
     const DOWNLOAD_RELEASE_API = 'https://api.github.com/repos/kaleab-ayenew/chatvas/releases/latest';
-
-    const findBestAssetForPlatform = (assets, platform) => {
-      const byName = (asset) => asset?.name?.toLowerCase() || '';
-
-      if (platform === 'win') {
-        return assets.find((asset) => byName(asset).endsWith('.exe'));
-      }
-
-      if (platform === 'mac') {
-        return assets.find((asset) => byName(asset).endsWith('.dmg'));
-      }
-
-      if (platform === 'linux-appimage') {
-        return assets.find((asset) => byName(asset).endsWith('.appimage'));
-      }
-
-      if (platform === 'linux-deb') {
-        return assets.find((asset) => byName(asset).endsWith('.deb'));
-      }
-
-      if (platform === 'linux') {
-        return assets.find((asset) => byName(asset).endsWith('.appimage'));
-      }
-
-      return null;
-    };
+    const formats = { win: '.exe', mac: '.dmg', 'linux-appimage': '.appimage', 'linux-deb': '.deb' };
 
     const assignLatestReleaseDownloads = async () => {
       try {
@@ -1039,43 +962,37 @@
           }
         });
 
-        if (!response.ok) {
-          throw new Error(`GitHub API request failed with status ${response.status}`);
-        }
-
+        if (!response.ok) return;
         const release = await response.json();
         const assets = Array.isArray(release.assets) ? release.assets : [];
-
-        document.querySelectorAll('[id^="download-"]').forEach((el) => {
-          const platform = el.id.replace('download-', '');
-          const asset = findBestAssetForPlatform(assets, platform);
-          el.href = asset?.browser_download_url || DOWNLOAD_FALLBACK_URL;
-        });
+        for (const [platform, extension] of Object.entries(formats)) {
+          const asset = assets.find(item => item?.name?.toLowerCase().endsWith(extension));
+          if (asset?.browser_download_url) {
+            document.getElementById('download-' + platform).href = asset.browser_download_url;
+          }
+        }
       } catch {
-        document.querySelectorAll('[id^="download-"]').forEach((el) => {
-          el.href = DOWNLOAD_FALLBACK_URL;
-        });
+        // The static links already point to the upstream release page.
       }
     };
 
     assignLatestReleaseDownloads();
 
-    document.querySelectorAll('[id^="download-"]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const platform = el.id.replace('download-', '');
-        trackWebsiteEvent('website_download_clicked', {
-          platform,
-          destination: el.href
-        });
-      });
+    const nav = document.getElementById('site-nav');
+    const toggle = nav.querySelector('button');
+    const closeMenu = () => toggle.setAttribute('aria-expanded', 'false');
+    toggle.addEventListener('click', () => {
+      toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
     });
-
-    document.querySelectorAll('a[href*="github.com/kaleab-ayenew/chatvas"]').forEach((el) => {
-      el.addEventListener('click', () => {
-        trackWebsiteEvent('website_outbound_click', {
-          destination: el.href
-        });
-      });
+    document.getElementById('site-links').addEventListener('click', closeMenu);
+    nav.addEventListener('focusout', event => {
+      if (!nav.contains(event.relatedTarget)) closeMenu();
+    });
+    nav.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && toggle.getAttribute('aria-expanded') === 'true') {
+        closeMenu();
+        toggle.focus();
+      }
     });
 
     // Sticky header background on scroll

@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import type { TestContext } from 'node:test'
 import type { Input } from '../src/core/contracts'
 
-export interface StubRequest {
+interface StubRequest {
   model: string
   messages: Input[]
   stream: boolean

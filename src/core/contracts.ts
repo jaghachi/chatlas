@@ -51,7 +51,7 @@ export interface Organizer {
   folders: Record<string, Folder>
   chats: Record<string, Filing>
 }
-export interface ImportReport { added: number; updated: number; skipped: number; omitted: number }
+interface ImportReport { added: number; updated: number; skipped: number; omitted: number }
 
 export interface Route {
   modelLabel?: string

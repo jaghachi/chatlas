@@ -1,13 +1,16 @@
 import { check, Fault } from '../../core/errors'
 import type { Issue } from '../../core/contracts'
+import { object } from '../guards'
 
 // Production uses the Node fetch implementation. Tests inject a transport here,
 // never via an environment variable, renderer request or a configurable origin.
 export type Transport = (url: string, init: RequestInit) => Promise<Response>
 export const API = 'https://api.openai.com/v1'
 
-export function object(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+// Unread responses still own a stream. A closed connection during cleanup
+// must not override the provider's status.
+export async function discardBody(response: Response) {
+  await response.body?.cancel().catch(() => {})
 }
 
 export async function json(response: Response, failure: Issue) {

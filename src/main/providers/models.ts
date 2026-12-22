@@ -1,11 +1,11 @@
 import { check } from '../../core/errors'
-import { object } from './http'
+import { object } from '../guards'
 
 export interface Choice {
   id: string
   name: string
   context: number
-  efforts?: string[]
+  efforts: string[]
 }
 
 // Reviewed text + streaming Responses families. The catalog alone also includes
@@ -20,7 +20,7 @@ const limits = new Map([
   ['gpt-4o', 64000], ['gpt-4o-mini', 64000], ['o3', 64000], ['o4-mini', 64000]
 ])
 
-export function effortOptions(id: string, advertised?: unknown) {
+function effortOptions(id: string, advertised?: unknown) {
   const levels = ['none','minimal','low','medium','high','xhigh','max']
   if (Array.isArray(advertised)) {
     const options = advertised.map(item => object(item) ? item.effort : item)

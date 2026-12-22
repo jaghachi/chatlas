@@ -1,6 +1,6 @@
 import { useState, type RefObject } from 'react'
 import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, Eye, KeyRound, LoaderCircle, Pencil, RefreshCw, Server, Settings2, Square, UserRound, X } from 'lucide-react'
-import { isLocal, issues, type Change, type ContextBudget, type TurnRequest } from '../../../core/contracts'
+import { isLocal, issues, type ContextBudget, type TurnRequest } from '../../../core/contracts'
 import { ContextMeter } from './ContextMeter'
 import type { Workspace } from '../workspace'
 import { Controls } from './Controls'
@@ -16,7 +16,6 @@ interface Props {
   input: RefObject<HTMLTextAreaElement | null>
   request: TurnRequest
   budget: ContextBudget | null | undefined
-  live: Change | null
   setText: (text: string) => void
   cancelEdit: () => void
   retry: boolean
@@ -24,10 +23,11 @@ interface Props {
   submit: (mode: 'preview' | 'send') => void
 }
 
-export default function Composer({ org, workspace, input, request, budget, live, setText, cancelEdit, retry, submit, openSettings }: Props) {
+export default function Composer({ org, workspace, input, request, budget, setText, cancelEdit, retry, submit, openSettings }: Props) {
   const { issue, catalog, control, refresh, refreshing, setIssue, working,
     profiles, profile, profileId, chooseConnection } = workspace
   const { model } = org
+  const live = workspace.snapshot?.live
   const [controls, setControls] = useState(false)
   const [settings, setSettings] = useState<SettingsPage>()
   const local = isLocal(profileId)
@@ -80,7 +80,7 @@ export default function Composer({ org, workspace, input, request, budget, live,
         onKeyDown={event => {
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault()
-            if (!blocked && !live) submit('send')
+            if (!blocked) submit('send')
           }
         }} />}
       <div className="composer-tools">

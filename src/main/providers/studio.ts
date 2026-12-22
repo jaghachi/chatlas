@@ -4,6 +4,7 @@ import type { StudioConnection, StreamEvent } from '../../core/connections'
 import type { Catalog, Input, Profile, Route } from '../../core/contracts'
 import { check, Fault, publicIssue } from '../../core/errors'
 import type { Vault } from '../credentials/vault'
+import { studioPort } from '../guards'
 import type { SQLiteStore } from '../storage'
 import { studioChat, studioHealth, studioJSON } from './studioHttp'
 import { startStudio } from './studioLauncher'
@@ -29,8 +30,7 @@ export class Studio implements StudioConnection {
     if (!record) return profile()
     const port = Number(record.destination.split(':').at(-1))
     const ref = this.store.credentialRef('unsloth')
-    check(record.provider === 'unsloth' && record.destination === profile(port).destination &&
-      Number.isInteger(port) && port >= 1024 && port <= 65535, 'profile')
+    check(record.provider === 'unsloth' && record.destination === profile(port).destination && studioPort(port), 'profile')
     return profile(port, Boolean(ref && this.vault.has(ref)))
   }
 

@@ -5,7 +5,7 @@
 .canvas-tools {
   display: flex; align-items: center; position: absolute; bottom: 18px; right: 18px;
   gap: 3px; padding: 4px; background: var(--raised); border: var(--line); box-shadow: var(--shadow);
-  border-radius: 11px;
+  border-radius: 11px; z-index: 6;
 }
 .canvas-tools .icon { color: var(--secondary); }
 .react-flow .react-flow__handle { border: 0; opacity: 0; width: 1px; height: 1px; min-width: 0; min-height: 0; pointer-events: none; }
@@ -34,7 +34,6 @@
 .map-key span { display: inline-flex; align-items: center; gap: 4px; }
 .map-key span::before, .map-key .input-marker::before { width: 8px; height: 8px; box-shadow: none; }
 .map-key .input-marker::before { border: 0; }
-.canvas-tools { z-index: 6; }
 .arrange { position: relative; display: flex; gap: 2px; border-right: var(--line); padding-right: 4px; }
 .arrange > button:first-child { padding: 0 6px; font-size: 12.5px; }
 .arrange > button:first-child svg { transform: rotate(180deg); color: var(--accent); }
@@ -93,10 +92,10 @@
 .draft-node:focus-within { border-color: var(--accent); }
 .draft-scroll { width: 100%; min-height: 0; flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; border-radius: inherit; }
 .draft-scroll:has(.welcome) { display: flex; flex-direction: column; align-items: center; }
-.draft-scroll:has(.welcome) .welcome { flex: none; padding: 18px 22px 0; margin-top: 0; }
-.draft-scroll .welcome .branch-art { width: 114px; margin-bottom: 7px; }
-.draft-scroll .welcome p { margin-top: 6px; font-size: 13px; }
-.draft-scroll .welcome h1 { font-size: 23px; }
+.welcome { flex: none; max-width: 410px; text-align: center; padding: 18px 22px 0; }
+.branch-art { width: 114px; margin-bottom: 7px; filter: drop-shadow(0 3px 4px #132b3807); }
+.welcome p { max-width: 330px; margin: 6px auto 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
+.welcome h1 { font-size: 23px; font-weight: 600; letter-spacing: -.048em; line-height: 1.23; }
 .draft-scroll:has(.notice, .studio-switch, .catalog-hint) .branch-art { width: 88px; }
 .draft-node[data-fixed=false]:has(.context-picker) { max-height: calc(var(--card-limit) + 242px); }
 .draft-node[data-fixed=true] .draft-scroll { display: flex; flex-direction: column; }
@@ -144,7 +143,7 @@
   .composer-tools .picker.connection { flex-basis: calc(100% - 34px); max-width: none; }
   .composer-tools .picker.model { flex: 1; max-width: none; }
   .draft-scroll:has(.notice, .studio-switch, .catalog-hint) .branch-art { display: none; }
-  .draft-scroll:has(.welcome) .welcome { padding-top: 24px; }
+  .welcome { padding-top: 24px; }
   .tree-card .byline { gap: 5px; }
   .tree-card .message-actions { gap: 0; }
   .tree-card .message-actions button { font-size: 11px; padding-inline: 5px; gap: 3px; }
@@ -153,7 +152,6 @@
   .draft-node .draft-heading { gap: 5px; padding-right: 12px; }
   .draft-heading .draft-symbol, .draft-heading .instruction-indicator { display: none; }
   .context-options { flex-wrap: wrap; }
-  .context-meter { flex-wrap: wrap; }
   .context-meter .token-track { min-width: 50px; }
 }
 .draft-node:has(.welcome) .composer-area { margin-top: 4px; }

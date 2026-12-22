@@ -172,7 +172,7 @@ function App() {
       <DraftContent value={<>
         <DraftBody key={scope} messages={snapshot.messages} selection={selection} parent={parent}
           action={action} instructions={!!tuning.instructions}/>
-        <Composer org={org} input={input} workspace={workspace} request={request} budget={budget} live={snapshot.live} retry={!!retry}
+        <Composer org={org} input={input} workspace={workspace} request={request} budget={budget} retry={!!retry}
           openSettings={() => setShowSettings(true)}
           setText={text => setDrafts(previous => ({ ...previous, [key]: text }))}
           cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={mode => void send(request, mode)}/>

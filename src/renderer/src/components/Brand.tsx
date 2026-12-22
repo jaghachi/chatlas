@@ -1,5 +1,5 @@
-export function Mark({ size = 30 }: { size?: number }) {
-  return <svg width={size} height={size} viewBox="0 0 36 36" aria-hidden="true" fill="none">
+export function Mark() {
+  return <svg width="30" height="30" viewBox="0 0 36 36" aria-hidden="true" fill="none">
     <rect x="1" y="1" width="34" height="34" rx="10" fill="var(--accent)" />
     <g fill="var(--onAccent)">
       <circle cx="11.8" cy="24.1" r="3.2" />

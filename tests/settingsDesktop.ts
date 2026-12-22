@@ -1,18 +1,120 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Requests } from '../src/core/contracts'
 import { button, desktop, send, settled, temporaryProfile } from './harness'
 import { fixtureKey, studioStub } from './studioStub'
 import { stub } from './stub'
+
+test('legacy model and theme survive restart and Escape closes only the active dialog', async t => {
+  const dir = temporaryProfile(t)
+  const service = await stub(t)
+  const first = await desktop(dir)
+  try {
+    await button(first.page, 'Midnight').click()
+    await first.page.evaluate(() => localStorage.setItem('chatvas.model', 'test:2'))
+  } finally { await first.close() }
+  const { page, close } = await desktop(dir)
+  try {
+    await page.getByRole('meter').waitFor()
+    assert.equal(await page.getByLabel('Model', { exact: true }).inputValue(), 'test:2')
+    assert.equal(await button(page, 'Midnight').getAttribute('aria-pressed'), 'true')
+    await page.fill('textarea', 'Keep this draft')
+    await button(page, 'Settings').click()
+    await button(page, 'Manage accounts').click()
+    const accounts = page.getByRole('dialog', { name: 'Manage connections' })
+    await accounts.waitFor()
+    await page.keyboard.press('Escape')
+    await accounts.waitFor({ state: 'detached' })
+    await page.getByRole('dialog', { name: 'Settings' }).waitFor()
+    await page.keyboard.press('Escape')
+    await button(page, 'Preview context').click()
+    await page.getByRole('dialog', { name: 'Preview context' }).waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('dialog').waitFor({ state: 'detached' })
+    assert.equal(await page.inputValue('textarea'), 'Keep this draft')
+    assert.equal(service.requests.length, 0)
+  } finally { await close() }
+})
+
+test('import, folder context, tags, archive and trash preserve a chat through restart', async t => {
+  const dir = temporaryProfile(t)
+  const service = await stub(t)
+  const file = join(dir, 'conversations.json')
+  const message = (role: string, text: string) => ({ author: { role }, content: { parts: [text] } })
+  writeFileSync(file, '\uFEFF' + JSON.stringify([{ id: 'example', title: 'Example', mapping: {
+    a: { parent: 'q', message: message('assistant', 'Reply') },
+    q: { parent: null, message: message('user', 'Question') }
+  } }]))
+  const { app, page, close } = await desktop(dir)
+  try {
+    // Replace only the file chooser in this disposable app, keeping the real IPC and importer.
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+    }, file)
+    await button(page, 'Import ChatGPT').click()
+    await page.getByText('1 new, 0 updated', { exact: false }).waitFor()
+    await button(page, 'Example').click()
+    await settled(page, 2)
+    await button(page, 'New folder').click()
+    await page.getByLabel('Name', { exact: true }).fill('Project')
+    await page.getByLabel('Shared instructions').fill('Keep it concise.')
+    await page.getByLabel('Shared notes').fill('Reference text')
+    await button(page, 'Save').click()
+    const organize = button(page, 'Organize Example')
+    await organize.click()
+    await page.getByLabel('Move to').selectOption({ label: 'Project' })
+    await organize.click()
+    await page.getByLabel('Tags').fill('sample-tag')
+    await button(page, 'Save tags').click()
+    const filter = page.getByLabel('Conversation filter')
+    for (const [action, view] of [['Archive', 'Archived'], ['Move to trash', 'Trash'], ['Restore', 'Chats']] as const) {
+      await organize.click()
+      await button(page, action).click()
+      await organize.waitFor({ state: 'detached' })
+      await filter.selectOption(view)
+    }
+    await page.locator('.children').getByRole('button', { name: 'Example', exact: true }).waitFor()
+    await button(page, 'Model settings').click()
+    await page.getByLabel('Apply to').selectOption({ label: 'This branch' })
+    await page.getByLabel('System instructions').fill('Branch instructions')
+    await button(page, 'Done').click()
+  } finally { await close() }
+
+  const restored = await desktop(dir)
+  try {
+    const { page, counts } = restored
+    await settled(page, 2)
+    await page.getByLabel('Search conversations').fill('sample-tag')
+    await button(page, 'Example').waitFor()
+    await page.fill('.composer textarea', 'Continue')
+    await button(page, 'Preview context').click()
+    await page.getByRole('dialog', { name: 'Preview context' }).waitFor()
+    assert.deepEqual(await page.locator('dialog pre').allTextContents(),
+      ['Keep it concise.\n\nReference text\n\nBranch instructions', 'Question', 'Reply', 'Continue'])
+    assert.equal(service.requests.length, 0)
+    assert.equal(counts(), 0)
+  } finally { await restored.close() }
+})
 
 test('OAuth is preselected, Studio stays local to a chat through restart and switching requires consent', async t => {
   const dir = temporaryProfile(t)
   const service = await studioStub(t)
   const ollama = await stub(t)
-  const { page, counts, db, close } = await desktop(dir, { firstRun: true })
+  const { app, page, counts, db, close } = await desktop(dir, { firstRun: true })
   const connection = page.getByLabel('Connection', { exact: true })
   const model = page.getByLabel('Model', { exact: true })
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  let mode: Requests['protection']['output']
   try {
+    const protection = await page.evaluate(() => window.chatvas.protection(undefined))
+    assert.ok(protection.ok)
+    mode = protection.value
+    if (process.platform === 'win32') {
+      const available = await app.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable())
+      assert.equal(mode, available ? 'protected' : 'session')
+    }
     assert.equal(await page.getByRole('radio', { name: 'ChatGPT OAuth' }).isChecked(), true)
     await button(page, 'Set default').click()
     assert.equal(await connection.inputValue(), 'chatgpt')
@@ -83,6 +185,20 @@ test('OAuth is preselected, Studio stays local to a chat through restart and swi
     assert.equal(await page.locator('.first-provider').count(), 0)
     const connection = page.getByLabel('Connection', { exact: true })
     assert.equal(await connection.inputValue(), 'unsloth')
+    assert.deepEqual(await page.evaluate(() => window.chatvas.protection(undefined)), { ok: true, value: mode })
+    if (mode === 'session') {
+      // A session-only vault must forget the key but keep the port and chat preferences.
+      await button(page, 'Studio settings').click()
+      await page.getByText('This key will only last for this session.', { exact: false }).waitFor()
+      assert.equal(await page.getByLabel('Local port').inputValue(), String(service.port))
+      const key = page.getByLabel('Studio API key')
+      assert.equal(await key.inputValue(), '')
+      assert.equal(await key.evaluate(el => (el as HTMLInputElement).required), true)
+      await key.fill(fixtureKey)
+      await button(page, 'Test and save').click()
+      await page.getByText('Active model is Bravo', { exact: false }).waitFor()
+      await button(page, 'Done').click()
+    }
     await button(page, 'Switch to Alpha').waitFor()
     assert.equal(service.loads.length, 2)
     assert.equal(service.requests.length, 1)

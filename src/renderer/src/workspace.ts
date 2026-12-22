@@ -209,19 +209,20 @@ export function useWorkspace() {
       // Browsing during a slow metadata lookup invalidates the pending preview.
       // Once start has been requested the coordinator owns the exact target.
       const remote = !isLocal(data.route.profile.id)
+      const hasSummary = data.messages.some(m => m.modelSummary)
       if (token !== nav.current || revision !== selectionRevision.current) {
-        if (remote) void api.decline(data.stamp)
+        if (remote || hasSummary) void api.decline(data.stamp)
         return false
       }
       const pins = new Set(snapshot?.view.pinned)
       const included = data.messages.filter(m => m.pinned)
       if (pins.size !== included.length || included.some(m => !m.id || !pins.has(m.id))) {
-        if (remote) void api.decline(data.stamp)
+        if (remote || hasSummary) void api.decline(data.stamp)
         throw new Fault('changed')
       }
       // AI summaries always stop for source approval or final review, even
       // when entered from Send, Enter, Retry or a node shortcut.
-      if (mode === 'preview' || (!reviewed && data.messages.some(m => m.modelSummary))) {
+      if (mode === 'preview' || (!reviewed && hasSummary)) {
         setPreview({ request, data })
         return false
       }

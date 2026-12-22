@@ -4,7 +4,7 @@ Chatvas is an open-source desktop workspace for branching conversations. Read me
 
 ![A Chatvas draft with a pinned question, one summarized answer, one full answer and the live context meter](docs/images/branch-context.png)
 
-Chatvas targets Ubuntu and Windows x64. The installer retains the **Chat Nodes Canvas** name and application ID. Local chat works with Ollama or Unsloth Studio. Both cloud connections are optional. See the earlier [Phase 1 verification report](docs/phase-1-verification.md) for the original test environment.
+Chatvas targets Ubuntu and Windows x64. The installer retains the **Chat Nodes Canvas** name and application ID. Local chat works with Ollama or Unsloth Studio. Both cloud connections are optional. See the [cleanup and verification report](docs/phase-0-cleanup.md) for the tested environments.
 
 ## Set your defaults
 
@@ -52,6 +52,14 @@ Choose the connection and model for your **next** reply. Selecting a remote prof
 For example, ask a question locally, select the API profile and click **Regenerate** on the local answer. Select the original local answer in the tree, choose the ChatGPT account and type a follow-up. Its preview should contain the original question, local answer and follow-up. Returning to the API reply starts a different path.
 
 If a grant expires, select the same registered account in settings and sign in again. **Sign out** stops that account’s active replies and attempts to revoke its renewable session. If revocation cannot be confirmed, disconnect Chatvas in ChatGPT settings. Removing a key or signing out preserves previous messages and their model labels.
+
+## Organize and import conversations
+
+Use **New folder** in the sidebar to group chats. Drag a conversation into a folder, or open its **Organize** menu to move it, add tags, mark it as a favorite, pin it in the sidebar, archive it or move it to trash. Use the conversation filter to find and restore archived or trashed chats. A sidebar pin affects ordering. A message pin changes what goes to the model.
+
+Folder instructions and notes are sent with prompts in that folder and its subfolders. **Ignore parent folder context and defaults** starts a new inheritance boundary. Model preferences apply from global to folder, chat and then branch, with more specific settings taking priority.
+
+Choose **Import ChatGPT** and select a local JSON or ZIP export. Chatvas imports visible text and attachment names, reconstructs branches from parent links and skips already imported nodes on repeat imports. Unsupported or disconnected nodes can be omitted. Check **Archived** for archived imports. Importing requires no provider connection.
 
 ## Work with branches
 
@@ -161,7 +169,7 @@ npm run test:desktop
 npm run test:performance
 ```
 
-- `npm test` runs TypeScript checks of the conversation engine, temporary databases, request serializers, stream parsing and account recovery. The OAuth fixture uses a local callback and ephemeral signing keys. No OpenAI credentials or paid requests are required. `npm run build` runs strict type checking before bundling.
+- `npm test` runs the unit and integration tests for the conversation engine, temporary databases, request serializers, stream parsing and account recovery. The OAuth fixture uses a local callback and ephemeral signing keys. No OpenAI credentials or paid requests are required. `npm run typecheck` runs strict TypeScript checks. `npm run build` includes this check before bundling.
 - The two graphical suites run real Electron windows in temporary profiles. They require **port 11434 to be free** for a loopback fixture. Run them separately from the real Ollama check. They do not stop an existing service. On a headless Linux test host use `xvfb-run -a -s "-screen 0 1920x1200x24 -nolisten tcp" npm run test:desktop` and the same prefix for the other desktop suites.
 - Set `CHATVAS_EXE` to the full path of an unpacked or installed executable to exercise the package. Leave it unset to use the production bundle in `out/` with the development Electron binary.
 - For live testing, start a real offline Ollama server as above. `CHATVAS_TEST_MODEL` must name an installed chat model. Optionally set `CHATVAS_TEST_SECOND_MODEL` to exercise model switching after restart. All test conversations use temporary data.
@@ -177,7 +185,11 @@ On Windows use PowerShell environment variables such as `$env:CHATVAS_TEST_MODEL
 
 ## Architecture
 
-Electron main hosts the shared TypeScript conversation engine, bundled `node:sqlite` repository, credential vault and Ollama, Unsloth Studio and OpenAI adapters. A sandboxed preload exposes validated operations and scoped updates. React Flow displays measured cards in a tree laid out from the roots down. The [verification report](docs/phase-1-verification.md) describes the schema 2 migration, context budgeting and transport safeguards.
+Electron main owns the TypeScript turn engine, `node:sqlite` archive, credential vault and provider connections. A sandboxed preload exposes a fixed set of operations and a change subscription. The main process checks the sending window, frame, document and payload. Schema 3 adds the organizer and ChatGPT import mappings to the earlier archive and registration tables.
+
+React Flow renders separate prompts, replies and a draft. The [custom layout](src/renderer/src/components/layout.ts) reserves space for subtrees and positions cards from the roots down. Folding changes visibility while keeping hidden descendants available for branch moves and context selection.
+
+The renderer's meter and the main process use the same [context planner](src/core/contextPlan.ts). Main rebuilds the request against the archive and verifies the selected destination, review and budget before sending. Quick excerpts run locally. AI summaries require source approval and final review. The [Phase 1 report](docs/phase-1-verification.md) records the earlier three-connection implementation.
 
 ## License
 

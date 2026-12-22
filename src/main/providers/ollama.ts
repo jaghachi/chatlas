@@ -1,12 +1,11 @@
 import { LOCAL, type Provider, type StreamEvent } from '../../core/connections'
 import type { Input, Route } from '../../core/contracts'
 import { Fault, check } from '../../core/errors'
-import { loopback, metadata, object, parseObject, type Transport } from './loopback'
+import { modelName, object } from '../guards'
+import { loopback, metadata, parseObject, type Transport } from './loopback'
 
 function localName(name: unknown): name is string {
-  return typeof name === 'string' && name.length <= 240
-    && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*(\/[a-zA-Z0-9][a-zA-Z0-9_.-]*)*(:[a-zA-Z0-9][a-zA-Z0-9_.+-]*)?$/.test(name)
-    && !/(^|[:/._-])cloud([:/._-]|$)/i.test(name)
+  return modelName(name) && !/(^|[:/._-])cloud([:/._-]|$)/i.test(name)
 }
 
 function remote(model: Record<string, unknown>) {

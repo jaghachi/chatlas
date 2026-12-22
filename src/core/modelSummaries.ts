@@ -13,7 +13,7 @@ export const summaryInstruction = [
   'Keep it shorter than the original without dropping requirements.'
 ].join(' ')
 
-export interface SummaryBatch {
+interface SummaryBatch {
   route: Route
   groups: Input[][][]
 }

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildContext, estimateContext } from '../src/core/conversations'
+import { buildContext, measureContext } from '../src/core/conversations'
 import { planContext } from '../src/core/contextPlan'
 import type { Message } from '../src/core/contracts'
 import { request } from './helpers'
@@ -17,14 +17,14 @@ test('the live estimate and checked preview share an 85% threshold after reservi
   const turn = request('chat', '3', 'Continue')
   const context = buildContext(history, turn)
   const base = { context: 6000, reserve: 1000, overhead: 0 }
-  const cost = estimateContext(context.inputs, base)
+  const cost = measureContext(context.inputs, base)
   const budget = { ...base, overhead: 4250 - cost }
   assert.deepEqual(planContext(context, budget).messages, context.inputs)
   const smaller = { ...budget, reserve: 1001 }
   const result = planContext(context, smaller)
   assert.deepEqual(result.messages[0]!.summaryOf, ['0','1'])
   assert.deepEqual(result.messages.slice(1), context.inputs.slice(2))
-  assert.equal(estimateContext(result.messages, smaller), result.estimate)
+  assert.equal(measureContext(result.messages, smaller), result.estimate)
   assert.ok(result.estimate < 4250)
   const full = planContext(buildContext(history, turn, { autoSummary: false }), smaller)
   assert.equal(full.estimate, 4250)
@@ -60,7 +60,7 @@ test('a reply from another branch is shared by its preview number, even without 
     assert.doesNotMatch(guide!.content, /Siblings are alternatives|CANYON|Excluded prompt/)
     assert.deepEqual(messages.map(m => m.content), ['Start', 'Ready', history[3]!.text, 'New thread', 'OK', turn.text])
     assert.equal(messages[2]!.role, 'assistant')
-    assert.equal(plan.estimate, estimateContext(plan.messages, budget))
+    assert.equal(plan.estimate, measureContext(plan.messages, budget))
   }
   assert.match(pinned.messages[0]!.content, /Message 3 in the numbered conversation tree is pinned\. It is shared context for every branch/)
   assert.match(checked.messages[0]!.content, /Message 3 in the numbered conversation tree is selected.*shared context for this request/)

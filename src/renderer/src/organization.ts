@@ -72,7 +72,7 @@ export function useOrganization(workspace: Workspace, path: string[]) {
       setIssue(null)
     } catch { setIssue('storage') }
   }
-  return { data, save, loaded, saving, model, efforts, tuning, get, update,
+  return { data, save, saving, model, efforts, tuning, get, update,
     ready: Boolean(loaded && catalog?.models.includes(model) && workspace.profile?.available &&
       (profileId !== 'unsloth' || (!workspace.switching && !catalog.issue && catalog.studio?.active === model))),
     scopes: ['global', ...shared, chat?.id ?? '', ...path.slice(-1)],

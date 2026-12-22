@@ -1,10 +1,10 @@
 import { memo, useMemo, useRef } from 'react'
 import { useReactFlow, useViewport } from '@xyflow/react'
-import type { Message } from '../../../core/contracts'
-import { draftId, selectionMarker, type Point, type Size } from './layout'
+import type { Message, Point } from '../../../core/contracts'
+import { draftId, selectionMarker, type Size } from './layout'
 
-export type MapCard = Size & Point & { id: string }
-export type Marker = { message: Message; visibleId: string }
+type MapCard = Size & Point & { id: string }
+type Marker = { message: Message; visibleId: string }
 
 interface Props {
   cards: MapCard[]

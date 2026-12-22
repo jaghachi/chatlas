@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
 import { check, publicIssue } from '../../core/errors'
-import { object } from './loopback'
+import { object } from '../guards'
 import { studioJSON } from './studioHttp'
 
 export interface StudioSession { port: number; key: string }
-export interface StudioModel { id: string; label: string; identifier: string }
+interface StudioModel { id: string; label: string; identifier: string }
 
 const absolute = /^(?:[a-z]:[\\/]|\/)/i
 const gguf = /\.gguf$/i

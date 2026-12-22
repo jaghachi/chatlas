@@ -1,7 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { createLocalJWKSet, errors, jwtVerify } from 'jose'
 import { check, Fault } from '../../core/errors'
-import { API, json, object, request, type Transport } from '../providers/http'
+import { object } from '../guards'
+import { API, discardBody, json, request, type Transport } from '../providers/http'
 import { authorize, ISSUER, USAGE, type Authorization, type OpenBrowser } from './authorization'
 
 interface Tokens {
@@ -58,7 +59,10 @@ export class OAuth {
 
   private async verify(idToken: string, clientId: string, nonce: string, signal: AbortSignal, returning = false) {
     const response = await request(this.transport, ISSUER + '/.well-known/jwks.json', { signal }, 15_000)
-    check(response.ok, 'cloudBusy')
+    if (!response.ok) {
+      await discardBody(response)
+      throw new Fault('cloudBusy')
+    }
     const keys = await json(response, 'cloudBusy')
     check(Array.isArray(keys.keys) && keys.keys.length, 'cloudBusy')
     // A dual-boot clock jump can make a freshly issued token look expired.
@@ -88,8 +92,10 @@ export class OAuth {
     const response = await request(this.transport, tokenEndpoint, {
       method: 'POST', headers: form, signal, body: new URLSearchParams({ ...fields, resource: API })
     }, 20_000)
-    if (response.status >= 500) throw new Fault('cloudBusy')
-    if (response.status === 429) throw new Fault('rate')
+    if (response.status === 429 || response.status >= 500) {
+      await discardBody(response)
+      throw new Fault(response.status === 429 ? 'rate' : 'cloudBusy')
+    }
     const result = await json(response, 'signInInvalid')
     if (response.status !== 200 || result.error) {
       const detail = object(result.error) ? result.error : object(result.detail) ? result.detail : result
@@ -164,8 +170,11 @@ export class OAuth {
       try {
         if (attempt) await delay(300 * 2 ** (attempt - 1), undefined, { signal })
         const discovery = await request(this.transport, ISSUER + '/.well-known/openid-configuration', { signal }, 4000)
-        if (discovery.status >= 500) continue
-        if (discovery.status !== 200) return false
+        if (discovery.status !== 200) {
+          await discardBody(discovery)
+          if (discovery.status >= 500) continue
+          return false
+        }
         const config = await json(discovery, 'signInInvalid')
         const endpoint = config.revocation_endpoint
         if (config.issuer !== ISSUER || endpoint !== ISSUER + '/api/accounts/oauth/revoke') return false
@@ -174,7 +183,7 @@ export class OAuth {
             client_id: grant.clientId, token_type_hint: 'refresh_token', token: refresh
           })
         }, 4000)
-        await response.body?.cancel()
+        await discardBody(response)
         if (response.status === 200) return true
         if (response.status < 500) return false
       } catch { /* bounded retries only for revocation, never for inference */ }

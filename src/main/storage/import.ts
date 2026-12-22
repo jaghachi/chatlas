@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Role } from '../../core/contracts'
-import { object } from '../providers/http'
+import { object } from '../guards'
 
 function clean(value: unknown) {
   return typeof value === 'string' ? value.replaceAll('\0', '').toWellFormed() : ''

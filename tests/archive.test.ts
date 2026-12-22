@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
-import { buildContext, estimateContext, indexMessages } from '../src/core/conversations'
+import { buildContext, indexMessages } from '../src/core/conversations'
 import { Fault } from '../src/core/errors'
 import { SQLiteStore } from '../src/main/storage'
-import { pending, request, route, temporary } from './helpers'
+import { pending, request, temporary } from './helpers'
 
 test('versioned archive restores selection, sibling order, model snapshots, view and Unicode exactly', t => {
   const { store, id, filename, reopen } = temporary(t)
@@ -113,6 +113,84 @@ test('restart interrupts streaming and pending attempts once with no automatic r
   assert.equal(reopen().read(id).messages.length, 2)
 })
 
+for (const version of [1, 2]) test(`schema ${version} upgrades preserve the archive across two opens`, t => {
+  const { store, id, filename, reopen } = temporary(t)
+  const a = pending(id)
+  store.commit({ attempt: a, newPrompt: { parentId: null, text: 'Original question' }, selectionAtStart: null })
+  store.save({ ...a, status: 'completed', text: 'Original answer' })
+  store.saveView(id, { collapsed: [a.promptId], positions: { [a.answerId]: { x: 1, y: 2 } }, viewport: null })
+  const snapshot = store.read(id)
+  const profileId = randomUUID()
+  const ref = randomUUID()
+  const host = version === 2 ? store.hostId() : null
+  if (version === 2) {
+    store.saveRegistration({ ...a.route.profile, id: profileId, provider: 'openai', authorization: 'oauth' },
+      { profileId, clientId: 'fixture', subjectHash: 'fixture', state: 'disconnected', welcomed: 1 }, ref)
+  }
+  const registrations = store.registrations()
+  // Recreate the old shape in this disposable archive only. Older versions
+  // share the same base tables, triggers and view JSON.
+  {
+    using db = new DatabaseSync(filename)
+    db.exec(`
+      DROP TABLE imported_nodes;
+      DROP INDEX imported_chat;
+      ALTER TABLE conversations DROP COLUMN source;
+      ALTER TABLE conversations DROP COLUMN importedArchive;
+      ALTER TABLE conversations DROP COLUMN importedProject;
+      ALTER TABLE workspace DROP COLUMN organizer;
+      PRAGMA user_version = ${version};
+    `)
+    if (version === 1) db.exec('DROP TABLE registrations; ALTER TABLE workspace DROP COLUMN hostId')
+  }
+  const upgraded = reopen()
+  const hostId = upgraded.hostId()
+  if (host) assert.equal(hostId, host)
+  assert.deepEqual(upgraded.read(id), snapshot)
+  assert.deepEqual(upgraded.organizer(), { folders: {}, chats: {} })
+  const restored = reopen()
+  assert.equal(restored.list().currentId, id)
+  assert.deepEqual(restored.read(id), snapshot)
+  assert.deepEqual(restored.byOperation(a.operationId)?.route, a.route)
+  assert.equal(restored.hostId(), hostId)
+  assert.deepEqual(restored.registrations(), registrations)
+  if (version === 2) assert.equal(restored.credentialRef(profileId), ref)
+  using db = new DatabaseSync(filename, { readOnly: true })
+  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 3)
+  assert.equal(db.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok')
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+})
+
+test('repeat ChatGPT imports preserve branch identity, selection and model labels', t => {
+  const { store, reopen } = temporary(t)
+  const node = (parent: string | null, role: string, text: string) => ({
+    parent, message: { author: { role }, content: { parts: [text] }, metadata: { model_slug: 'fixture' } }
+  })
+  const chat = {
+    conversation_id: 'original', title: 'Imported', project_name: 'Sample', is_archived: true, current_node: 'b',
+    mapping: { a: node('q', 'assistant', 'First'), b: node('q', 'assistant', 'Second'),
+      q: node('root', 'user', 'Question'), root: { parent: null }, orphan: node('missing', 'user', 'Ignore') }
+  }
+  assert.deepEqual(store.importChats([null, [], chat]), { added: 1, updated: 0, skipped: 2, omitted: 1 })
+  const imported = store.list().conversations.find(c => c.importedProject === 'Sample')!
+  assert.equal(imported.importedArchive, 1)
+  const messages = store.read(imported.id).messages
+  const [q, a, b] = messages
+  assert.deepEqual(messages.map(m => m.text), ['Question', 'First', 'Second'])
+  assert.equal(a!.parentId, q!.id)
+  assert.equal(b!.parentId, q!.id)
+  assert.equal(b!.generation?.model, 'fixture')
+  assert.equal(imported.selectedId, b!.id)
+  store.select(imported.id, a!.id)
+  assert.equal(store.importChats([chat]).skipped, 1)
+  const updated = { ...chat, mapping: { ...chat.mapping, next: node('b', 'user', 'Follow-up') } }
+  assert.equal(store.importChats([updated]).updated, 1)
+  const restored = reopen().read(imported.id)
+  assert.equal(restored.conversation.selectedId, a!.id)
+  assert.deepEqual(restored.messages.slice(0, 3), messages)
+  assert.equal(restored.messages[3]!.parentId, b!.id)
+})
+
 test('unknown schema fails closed without overwriting data', t => {
   const { id, store, filename } = temporary(t)
   const db = new DatabaseSync(filename)
@@ -120,12 +198,4 @@ test('unknown schema fails closed without overwriting data', t => {
   db.close()
   assert.throws(() => new SQLiteStore(filename), { issue: 'storage' })
   assert.equal(store.read(id).conversation.id, id)
-})
-
-test('budget uses UTF-8 bytes and reserves a reply, rejects unknown/oversize contexts', () => {
-  const input = [{ role: 'user' as const, content: '☀️' }]
-  assert.equal(estimateContext(input, route), 426)
-  assert.throws(() => estimateContext(input, { ...route, context: 1449 }), { issue: 'budget' })
-  assert.equal(estimateContext(input, { ...route, context: 1450 }), 426)
-  assert.throws(() => estimateContext(input, { ...route, context: NaN }), { issue: 'unknownBudget' })
 })

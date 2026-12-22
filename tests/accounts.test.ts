@@ -4,6 +4,8 @@ import { readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { Accounts } from '../src/main/credentials/accounts'
+import { ISSUER } from '../src/main/credentials/authorization'
+import { OAuth } from '../src/main/credentials/oauth'
 import { Vault } from '../src/main/credentials/vault'
 import { API } from '../src/main/providers/http'
 import { OpenAIConnections } from '../src/main/providers/openai'
@@ -93,6 +95,43 @@ test('loopback state, PKCE, JWT, consent, issued client and account binding, rep
   assert.ok(!JSON.stringify(accounts.profiles()).includes(oldAccess))
   await accounts.usage()
   assert.equal(state.usage, 1)
+})
+
+test('OAuth releases unread error bodies without retrying a token exchange or changing the issue', async () => {
+  const { oauth } = await planFixture()
+  const signal = new AbortController().signal
+  const grant = await oauth.login({ hostId: randomUUID(), enablePlan: false }, signal)
+  const cancelled: string[] = []
+  let status = 429
+  const rejected = new OAuth(async () => assert.fail('Unexpected browser'), async url =>
+    new Response(new ReadableStream({ cancel() { cancelled.push(new URL(url).pathname) } }), { status }))
+  const save = () => assert.fail('Unexpected credential change')
+  await assert.rejects(rejected.refresh(grant, signal, save), { issue: 'rate' })
+  status = 503
+  await assert.rejects(rejected.refresh(grant, signal, save), { issue: 'cloudBusy' })
+  await assert.rejects(rejected.refresh({ ...grant, pending: { tokens: grant, receivedAt: Date.now() } }, signal, save),
+    { issue: 'cloudBusy' })
+  status = 400
+  assert.equal(await rejected.revoke(grant, signal), false)
+  assert.deepEqual(cancelled, ['/api/accounts/oauth/token', '/api/accounts/oauth/token',
+    '/.well-known/jwks.json', '/.well-known/openid-configuration'])
+})
+
+test('a failed body cancellation cannot change a definitive revocation result or trigger another POST', async () => {
+  const { oauth } = await planFixture()
+  const signal = new AbortController().signal
+  const grant = await oauth.login({ hostId: randomUUID(), enablePlan: false }, signal)
+  const endpoint = ISSUER + '/api/accounts/oauth/revoke'
+  for (const status of [200, 400]) {
+    let posts = 0
+    const client = new OAuth(async () => assert.fail('Unexpected browser'), async url => {
+      if (url !== endpoint) return Response.json({ issuer: ISSUER, revocation_endpoint: endpoint })
+      posts++
+      return new Response(new ReadableStream({ cancel() { throw new Error('Already closed') } }), { status })
+    })
+    assert.equal(await client.revoke(grant, signal), status === 200)
+    assert.equal(posts, 1)
+  }
 })
 
 test('protected restart, single refresh, rotated revocation, expiry and sign-out preserve the registration', async t => {

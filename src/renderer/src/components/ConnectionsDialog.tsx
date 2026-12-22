@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { Check, KeyRound, LoaderCircle, Plus, ShieldCheck, UserRound, X } from 'lucide-react'
 import { issues, type Issue, type PlanState, type Profile } from '../../../core/contracts'
 import { publicIssue } from '../../../core/errors'
 import { unwrap, type Workspace } from '../workspace'
+import { Modal } from './Controls'
 import chatgptLogo from './chatgpt-logo-white.svg'
 
 export type SettingsPage = 'settings' | 'add' | 'plan'
@@ -14,7 +15,6 @@ const status: Record<PlanState, string> = {
 export function ConnectionsDialog({ initial, workspace, close, onUse }: {
   initial: SettingsPage; workspace: Workspace; close: () => void; onUse?: (id: string) => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const [protection, setProtection] = useState<'session' | 'protected'>()
   const [edit, setEdit] = useState<Profile | 'new' | null>(initial === 'add' ? 'new' : null)
   const [removing, setRemoving] = useState('')
@@ -31,11 +31,8 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
   const report = (error: unknown) => setIssue(publicIssue(error))
 
   useEffect(() => {
-    const modal = dialog.current!
-    modal.showModal()
     api.protection(undefined).then(unwrap).then(setProtection).catch(report)
     workspace.loadProfiles().catch(report)
-    return () => modal.close()
   }, [workspace.loadProfiles])
 
   function useProfile(id: string) {
@@ -126,8 +123,7 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
     finally { setBusy(false) }
   }
 
-  return <dialog ref={dialog} aria-labelledby="connections-title" className="connections"
-    onCancel={e => { e.preventDefault(); dismiss() }}>
+  return <Modal className="connections" labelledBy="connections-title" close={dismiss}>
     <header><h2 id="connections-title">{welcome ? 'You’re using your ChatGPT plan' : 'Manage connections'}</h2>
       <button className="icon" aria-label="Close settings" disabled={busy && !signingIn} onClick={dismiss}><X/></button>
     </header>
@@ -210,5 +206,5 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
         Chat history is stored locally in an unencrypted database.</p>
     </div></footer>
     </>}
-  </dialog>
+  </Modal>
 }

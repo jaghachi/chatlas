@@ -2,7 +2,8 @@ import { createParser, type EventSourceMessage } from 'eventsource-parser'
 import type { StreamEvent } from '../../core/connections'
 import type { Input, Issue, Tuning } from '../../core/contracts'
 import { check, Fault } from '../../core/errors'
-import { API, json, object, request, type Transport } from './http'
+import { object } from '../guards'
+import { API, discardBody, json, request, type Transport } from './http'
 import { apiModels, planModels } from './models'
 
 function failure(value: unknown, plan: boolean, status?: number): Issue {
@@ -228,7 +229,7 @@ export class Responses {
     // An explicit incompatible type is still an error on either route.
     const type = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
     if (!response.body || (type !== 'text/event-stream' && !(plan && type === undefined))) {
-      await response.body?.cancel().catch(() => {})
+      await discardBody(response)
       throw new Fault('cloudStream')
     }
     yield* events(response.body, plan)

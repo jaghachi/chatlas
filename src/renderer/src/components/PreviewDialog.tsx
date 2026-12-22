@@ -1,23 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ArrowUp, LoaderCircle, PencilLine, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { isLocal, issues, type Message, type Preview } from '../../../core/contracts'
 import { publicIssue } from '../../../core/errors'
 import { summaryInstruction } from '../../../core/modelSummaries'
 import { unwrap } from '../workspace'
+import { Modal } from './Controls'
 
 export function PreviewDialog({ preview, messages: archive, send, close, update, disabled }: {
   preview: Preview; messages: Message[]; send: () => void; close: () => void; disabled: boolean
   update: (preview: Preview) => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [edits, setEdits] = useState<string[]>()
-  useEffect(() => {
-    const modal = dialog.current!
-    modal.showModal()
-    return () => modal.close()
-  }, [])
   const { route, messages, estimate, summaryRequests, stamp } = preview
   const byId = useMemo(() => new Map(archive.map(m => [m.id, m])), [archive])
   const remote = !isLocal(route.profile.id)
@@ -47,7 +42,7 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
       setError(issues[publicIssue(e)])
     }
   }
-  return <dialog ref={dialog} aria-labelledby="preview-title" onCancel={close}>
+  return <Modal labelledBy="preview-title" close={close}>
     <header><h2 id="preview-title">{summaryRequests ? 'Review summary sources' : 'Preview context'}</h2>
       <button className="icon" onClick={close} aria-label="Close preview"><X/></button>
     </header>
@@ -110,5 +105,5 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
           {busy ? <LoaderCircle className="spin"/> : !edits && <Sparkles/>}{edits ? 'Apply edits' : 'Generate summary'}</button>
         : !empty && <button className="primary" onClick={send} disabled={disabled || over > 0}><ArrowUp/>Send</button>}
     </footer>
-  </dialog>
+  </Modal>
 }

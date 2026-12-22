@@ -70,8 +70,7 @@ test('1,000 messages: branch selection, typing, streaming, panning and layout co
     const switches = []
     for (const index of [6,5,6,5,6,5]) {
       const id = turns[index]!.answerId
-      // Each saved card now holds the full reply. Include the adjacent
-      // branch and its new draft in the viewport before timing the click.
+      // Include the adjacent branch and its draft before timing the click.
       await button(page, 'Zoom out').click()
       await button(page, 'Zoom out').click()
       await page.locator(`.react-flow__node[data-id="${id}"] .card-target`).waitFor()

@@ -137,7 +137,7 @@ export function Folders({ conversations, current, open, org, search, reload }: P
       </>}
       {!rows.length && <p>No matches</p>}
     </nav>
-    {edit && <Modal close={() => setEdit(undefined)}>
+    {edit && <Modal className="organize" close={() => setEdit(undefined)}>
       <header><h2>{edit.id ? 'Edit folder' : 'New folder'}</h2></header>
       <div className="fields">
         <label>Name<input autoFocus maxLength={100} value={edit.folder.name} onChange={e => field({ name: e.target.value })}/></label>
@@ -166,7 +166,7 @@ export function Folders({ conversations, current, open, org, search, reload }: P
         <button className="primary" disabled={!edit.folder.name.trim() || org.saving} onClick={() => void saveFolder()}>Save</button>
       </footer>
     </Modal>}
-    {!!manage.length && <Modal close={() => setManage([])}>
+    {!!manage.length && <Modal className="organize" close={() => setManage([])}>
       <header><h2>Organize {manage.length === 1 ? 'chat' : manage.length + ' chats'}</h2><button onClick={() => setManage([])}>Close</button></header>
       <div className="fields">
         <label>Move to<select value="" onChange={e => void apply(manage, { folder: e.target.value === 'root' ? '' : e.target.value, state: '' })}>

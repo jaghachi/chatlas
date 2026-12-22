@@ -115,7 +115,7 @@ export class OpenAIConnections implements RemoteConnections {
     this.store.setAvailability(id, !issue)
     const models = listing.choices.map(choice => choice.id)
     const names = Object.fromEntries(listing.choices.map(choice => [choice.id, choice.name]))
-    const efforts = Object.fromEntries(listing.choices.map(choice => [choice.id, choice.efforts ?? []]))
+    const efforts = Object.fromEntries(listing.choices.map(choice => [choice.id, choice.efforts]))
     return { profile: this.profile(id), models, names, efforts, issue }
   }
 

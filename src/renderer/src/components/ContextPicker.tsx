@@ -61,8 +61,9 @@ export function contextRows(messages: Message[], selection: Selection) {
   const byId = new Map<string, typeof rows[number]>()
   while (pending.length) {
     const { message, depth } = pending.pop()!
-    const row = { message, depth, size: 1, total: Number(selectable(message, selection)),
-      checked: Number(selectable(message, selection) && selection.ids.has(message.id)),
+    const eligible = selectable(message, selection)
+    const row = { message, depth, size: 1, total: Number(eligible),
+      checked: Number(eligible && selection.ids.has(message.id)),
       summarized: Number(selection.summaries.has(message.id)) }
     rows.push(row)
     byId.set(message.id, row)
@@ -121,7 +122,7 @@ function ContextPicker({ messages, selection }: { messages: Message[]; selection
         return <div key={m.id} className="context-row" style={{ marginLeft: Math.min(depth, 5) * 14 }}>
           <label className="context-message">
             <input type="checkbox" aria-label={`Include message ${m.ordinal} · ${name}`}
-              checked={fixed || selection.ids.has(m.id)} disabled={selection.disabled || fixed || pinned || !complete}
+              checked={fixed || selection.ids.has(m.id)} disabled={selection.disabled || !selectable(m, selection)}
               onChange={e => setChecked(selection, [m], e.target.checked)}/>
             <span><strong>#{m.ordinal} · {name}</strong>
               {fixed ? ' · Prompt' : !complete ? ' · Excluded' : pinned ? ' · Pinned' :

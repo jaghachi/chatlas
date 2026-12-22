@@ -100,9 +100,3 @@ export function measureContext(inputs: readonly Input[], route: ContextBudget) {
   // and a fixed safety margin. The adapter also disables server-side clipping.
   return inputs.reduce((total, m) => total + inputCost(m), overhead + 256)
 }
-
-export function estimateContext(inputs: readonly Input[], route: ContextBudget) {
-  const estimate = measureContext(inputs, route)
-  check(estimate + route.reserve <= route.context, 'budget')
-  return estimate
-}

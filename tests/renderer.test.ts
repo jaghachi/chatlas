@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { Change, Message, Snapshot } from '../src/core/contracts'
 import { applyChange } from '../src/renderer/src/workspace'
-import { arrangeBranch, positionCards, selectionMarker, topology } from '../src/renderer/src/components/layout'
+import { arrangeBranch, branchIds, draftId, positionCards, selectionMarker, topology, visibleIds } from '../src/renderer/src/components/layout'
+import { canvasDefaults } from '../src/renderer/src/preferences'
 import { contextRows, setChecked, type Selection } from '../src/renderer/src/components/ContextPicker'
 import { pending, temporary } from './helpers'
 
@@ -34,10 +35,13 @@ test('Layout uses measured dimensions, folding excludes descendants only and pre
   const a = pending(id)
   store.commit({ attempt: a, newPrompt: { text: 'start', parentId: null }, selectionAtStart: null })
   const messages = store.read(id).messages
-  const tree = topology(messages, [])
-  const result = positionCards(tree, new Map([[a.promptId, { width: 240, height: 500 }]]))
+  const tree = topology(messages, a.answerId, canvasDefaults.width)
+  const result = positionCards(tree.cards, new Map([[a.promptId, { width: 240, height: 500 }]]), canvasDefaults.spacing)
   assert.ok(result.get(a.answerId)!.y > result.get(a.promptId)!.y + 500)
-  assert.deepEqual(topology(messages, [a.promptId]).visible.map(n => n.id), [a.promptId])
+  assert.deepEqual([...visibleIds(tree, [a.promptId])], [a.promptId, draftId])
+  assert.deepEqual([...branchIds(tree, a.promptId)], [a.promptId, a.answerId, draftId])
+  assert.deepEqual([...visibleIds(tree, [])], [a.promptId, a.answerId, draftId])
+  assert.equal(tree.counts.has(a.answerId), false)
   assert.deepEqual(store.read(id).messages, messages)
 })
 
@@ -45,7 +49,10 @@ test('short branches stay at the top while later roots and siblings grow', () =>
   const messages = [null, '0', null, '2', '0', '4', '5', '3', '7'].map((parentId, i) =>
     ({ id: String(i), parentId, role: [0, 2, 5, 7].includes(i) ? 'user' : 'assistant' } as Message))
   const sizes = new Map([['4', { width: 544, height: 390 }]])
-  const layout = (n: number) => positionCards(topology(messages.slice(0, n), []), sizes)
+  const tree = topology(messages, '5', canvasDefaults.width)
+  assert.deepEqual([...visibleIds(tree, ['0'])], ['0', '2', '3', '7', '8', draftId])
+  const layout = (n: number) => positionCards(topology(messages.slice(0, n), null, canvasDefaults.width).cards,
+    sizes, canvasDefaults.spacing)
   const before = layout(4)
   const after = layout(messages.length)
   for (const id of ['0','1','2','3']) assert.equal(after.get(id)!.y, before.get(id)!.y)
@@ -56,9 +63,9 @@ test('short branches stay at the top while later roots and siblings grow', () =>
 
 test('branch organization respects measured sizes, spacing and manually positioned neighbors', () => {
   const tree = topology([null, '0', '1', '1', '0'].map((parentId, i) =>
-    ({ id: String(i), parentId, role: 'user' } as Message)), [])
-  const sizes = new Map(tree.visible.map(({ id }) => [id, { width: id === '2' ? 920 : 500, height: 300 }]))
-  const positions = positionCards(tree, sizes, 40)
+    ({ id: String(i), parentId, role: 'user' } as Message)), '4', canvasDefaults.width)
+  const sizes = new Map(tree.cards.map(({ id }) => [id, { width: id === '2' ? 920 : 500, height: 300 }]))
+  const positions = positionCards(tree.cards, sizes, 40)
   const anchor = positions.get('1')!
   const fixed = { x: anchor.x, y: anchor.y + 420 }
   positions.set('4', fixed)

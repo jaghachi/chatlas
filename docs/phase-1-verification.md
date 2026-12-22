@@ -1,5 +1,7 @@
 # Chatvas Phase 1 verification
 
+This historical report covers schema 2, the former Dagre layout and the original remote confirmation flow. See the [current architecture](../README.md#architecture) and [Phase 0 verification](phase-0-cleanup.md) for the work branch.
+
 **19 December 2026** · Existing branch `work` · Baseline `76f6400`
 
 The three routes share one conversation engine. All fixture checks passed. Live OpenAI inference and account sign-in were intentionally excluded. No development key was created, no paid call was made and no release was published.

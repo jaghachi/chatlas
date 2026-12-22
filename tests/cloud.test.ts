@@ -15,6 +15,22 @@ import { Responses } from '../src/main/providers/responses'
 import { request, temporary } from './helpers'
 import { planFixture } from './plan'
 
+test('model catalogs retain supported reasoning levels and explicit empty choices', async () => {
+  const signal = new AbortController().signal
+  const responses = new Responses(async () => Response.json({
+    data: [{ id: 'gpt-5-mini' }, { id: 'gpt-4o' }],
+    models: [
+      { slug: 'gpt-5-mini', visibility: 'list', display_name: 'Mini',
+        supported_reasoning_levels: [{ effort: 'high' }, { effort: 'low' }, { effort: 'other' }] },
+      { slug: 'gpt-5', visibility: 'list', display_name: 'Standard', supported_reasoning_efforts: [] }
+    ]
+  }))
+  const api = await responses.models('fixture', signal)
+  assert.deepEqual(api.find(m => m.id === 'gpt-5-mini')?.efforts, ['minimal', 'low', 'medium', 'high'])
+  assert.deepEqual(api.find(m => m.id === 'gpt-4o')?.efforts, [])
+  assert.deepEqual((await responses.models('fixture', signal, true)).map(m => m.efforts), [['low', 'high'], []])
+})
+
 const sessionOnly = {
   isEncryptionAvailable: () => true,
   getSelectedStorageBackend: () => 'basic_text',

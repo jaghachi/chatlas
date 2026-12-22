@@ -4,14 +4,14 @@ import { join } from 'node:path'
 import { check, Fault } from '../../core/errors'
 import type { Grant } from './oauth'
 
-export interface Protection {
+interface Protection {
   isEncryptionAvailable(): boolean
   getSelectedStorageBackend(): string
   encryptString(value: string): Buffer
   decryptString(value: Buffer): string
 }
 
-export type Credential = { kind: 'apiKey'; profileId: string; key: string }
+type Credential = { kind: 'apiKey'; profileId: string; key: string }
   | { kind: 'studio'; profileId: 'unsloth'; port: number; key: string }
   | { kind: 'oauth'; profileId: string; grant: Grant }
 

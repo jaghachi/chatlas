@@ -3,8 +3,8 @@ import { isLocal, type Tuning } from '../../../core/contracts'
 import type { Organization } from '../organization'
 import type { Workspace } from '../workspace'
 
-export function Modal({ close, children, className = 'organize', label }: {
-  close?: () => void; children: React.ReactNode; className?: string; label?: string
+export function Modal({ close, children, className, label, labelledBy }: {
+  close?: () => void; children: React.ReactNode; className?: string; label?: string; labelledBy?: string
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -12,8 +12,13 @@ export function Modal({ close, children, className = 'organize', label }: {
     dialog.showModal()
     return () => dialog.close()
   }, [])
-  return <dialog className={className} aria-label={label} ref={ref}
-    onCancel={event => { event.preventDefault(); close?.() }}>{children}</dialog>
+  return <dialog className={className} aria-label={label} aria-labelledby={labelledBy} ref={ref}
+    onCancel={event => {
+      event.preventDefault()
+      // Escape in Manage accounts must not also dismiss its parent Settings.
+      event.stopPropagation()
+      close?.()
+    }}>{children}</dialog>
 }
 
 export function TuningFields({ provider, model, options, inherited = {}, efforts, save }: {
@@ -52,7 +57,7 @@ export function Controls({ org, workspace, close }: { org: Organization; workspa
   const { model, efforts, scopes, data, get, update } = org
   const [scope, setScope] = useState(workspace.snapshot!.conversation.id)
   const [reset, setReset] = useState(0)
-  return <Modal close={close}>
+  return <Modal className="organize" close={close}>
     <header><h2>Model settings</h2><button onClick={close}>Done</button></header>
     <div className="fields">
       <label>Apply to<select value={scope} onChange={e => setScope(e.target.value)}>

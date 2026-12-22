@@ -16,7 +16,7 @@ const RichText = memo(function RichText({ text }: { text: string }) {
 })
 
 export const statusLabels = {
-  pending: 'Waiting', streaming: 'Writing', completed: 'Complete', cancelled: 'Stopped',
+  pending: 'Waiting', streaming: 'Writing', cancelled: 'Stopped',
   interrupted: 'Interrupted', incomplete: 'Incomplete', failed: 'Failed'
 }
 
