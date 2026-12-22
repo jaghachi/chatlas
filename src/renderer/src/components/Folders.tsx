@@ -4,6 +4,7 @@ import type { Conversation, Filing, Folder } from '../../../core/contracts'
 import { filing, lineage, type Organization } from '../organization'
 import { Modal } from './Controls'
 
+const dragType = 'application/chatlas'
 const empty: Folder = { name: '', parent: '', color: '#6986ba', icon: '', instructions: '', notes: '', isolated: false }
 type Props = {
   conversations: Conversation[]
@@ -47,11 +48,11 @@ export function Folders({ conversations, current, open, org, search, reload }: P
   }
   function drop(folder: string) {
     return {
-      onDragOver: (e: DragEvent) => { if (e.dataTransfer.types.includes('application/chatvas')) e.preventDefault() },
+      onDragOver: (e: DragEvent) => { if (e.dataTransfer.types.includes(dragType)) e.preventDefault() },
       onDrop: (e: DragEvent) => {
         e.preventDefault()
         e.stopPropagation()
-        const id = e.dataTransfer.getData('application/chatvas')
+        const id = e.dataTransfer.getData(dragType)
         if (Object.hasOwn(folders, id) && !lineage(data, folder).includes(id)) {
           void save({ chats, folders: { ...folders, [id]: { ...folders[id]!, parent: folder } } })
         } else if (conversations.some(c => c.id === id)) void apply(selection.includes(id) ? selection : [id], { folder, state: '' })
@@ -62,7 +63,7 @@ export function Folders({ conversations, current, open, org, search, reload }: P
     setBusy(true)
     tell('Choose your ChatGPT ZIP or JSON file…')
     try {
-      const result = await window.chatvas.importChats(undefined)
+      const result = await window.chatlas.importChats(undefined)
       await reload()
       if (!result.ok) { tell('Import failed. Check the export format and available space. You can retry safely.'); return }
       const r = result.value
@@ -73,7 +74,7 @@ export function Folders({ conversations, current, open, org, search, reload }: P
   }
   function chatRow(c: Conversation) {
     const info = filing(data, c)
-    return <div className="file-row" key={c.id} draggable onDragStart={e => e.dataTransfer.setData('application/chatvas', c.id)}>
+    return <div className="file-row" key={c.id} draggable onDragStart={e => e.dataTransfer.setData(dragType, c.id)}>
       {multi && <input type="checkbox" aria-label={'Select ' + c.title} checked={selection.includes(c.id)}
         onChange={e => select(e.target.checked ? [...selection, c.id] : selection.filter(id => id !== c.id))}/>}
       <button aria-current={c.id === current ? 'page' : undefined} title={[c.title, info.tags, c.importedProject].filter(Boolean).join(' · ')} onClick={() => open(c.id)}>
@@ -92,7 +93,7 @@ export function Folders({ conversations, current, open, org, search, reload }: P
     return entries.filter(([,f]) => f.parent === parent).map(([id, f]) => {
       const shut = collapsed.includes(id)
       return <div key={id}>
-        <div className="file-row" {...drop(id)} draggable onDragStart={e => e.dataTransfer.setData('application/chatvas', id)}>
+        <div className="file-row" {...drop(id)} draggable onDragStart={e => e.dataTransfer.setData(dragType, id)}>
           <button aria-expanded={!shut} title={folderPath(id)} onClick={() => fold(shut ? collapsed.filter(k => k !== id) : [...collapsed,id])}>
             {shut ? <ChevronRight/> : <ChevronDown/>}{f.icon || <FolderClosed color={f.color}/>}<span>{f.name}</span>
           </button>

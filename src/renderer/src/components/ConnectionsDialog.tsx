@@ -24,7 +24,7 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
   const [account, setAccount] = useState(initial === 'plan' ? '' :
     workspace.profile?.authorization === 'oauth' ? workspace.profileId : '')
   const [issue, setIssue] = useState<Issue | null>(null)
-  const api = window.chatvas
+  const api = window.chatlas
   const keys = workspace.profiles.filter(profile => profile.provider === 'openai' && profile.authorization === 'apiKey')
   const plans = workspace.profiles.filter(profile => profile.authorization === 'oauth')
   const selected = plans.find(p => p.id === account)

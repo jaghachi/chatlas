@@ -66,10 +66,10 @@ export async function authorize(open: OpenBrowser, options: Authorization, signa
     consumed = true
     try {
       const value = callback(new URLSearchParams(target.slice(path.length + 1)), state, options.clientId)
-      res.writeHead(200).end('Return to Chatvas to finish signing in. You can close this tab.')
+      res.writeHead(200).end('Return to Chatlas to finish signing in. You can close this tab.')
       result.resolve(value)
     } catch (error) {
-      res.writeHead(400).end('Sign-in was not completed. Return to Chatvas.')
+      res.writeHead(400).end('Sign-in was not completed. Return to Chatlas.')
       result.reject(error)
     }
   })
@@ -97,7 +97,7 @@ export async function authorize(open: OpenBrowser, options: Authorization, signa
         code_challenge_method: 'S256',
         code_challenge: createHash('sha256').update(verifier).digest('base64url')
       }).toString()
-      if (!options.clientId) url.searchParams.set('agent_name_hint', 'Chatvas')
+      if (!options.clientId) url.searchParams.set('agent_name_hint', 'Chatlas')
       else if (options.idToken) url.searchParams.set('id_token_hint', options.idToken)
       if (options.enablePlan) url.searchParams.set('prompt', 'consent')
       void Promise.resolve().then(() => {

@@ -228,7 +228,7 @@ export type Requests = {
 }
 export type Method = keyof Requests
 export type Result<T> = { ok: true; value: T } | { ok: false; issue: Issue }
-export type Bridge = {
+export type ChatlasBridge = {
   [K in Method]: (input: Requests[K]['input']) => Promise<Result<Requests[K]['output']>>
 } & { subscribe: (listener: (event: Change) => void) => () => void }
 
@@ -293,7 +293,7 @@ export const issues = {
   planConfiguration: 'This ChatGPT registration or route is unsupported. Check the integration.',
   planFeature: 'This ChatGPT plan connection does not support the selected model or request.',
   planLimit: 'ChatGPT usage limit reached. Review your plan or this app’s limit in ChatGPT settings.',
-  revocation: 'Signed out locally. Remote revocation could not be confirmed. Disconnect Chatvas in ChatGPT settings.',
+  revocation: 'Signed out locally. Remote revocation could not be confirmed. Disconnect this app in ChatGPT settings.',
   offline: 'Can’t reach Ollama. Start Ollama on this computer and refresh models.',
   missing: 'No matching local chat model. Install a model in Ollama and refresh.',
   remote: 'Cloud-backed models are unavailable in Local mode.',

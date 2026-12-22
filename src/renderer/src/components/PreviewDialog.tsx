@@ -34,8 +34,8 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
     setError('')
     try {
       const result = edits
-        ? await window.chatvas.reviseSummaries({ stamp, texts: edits })
-        : await window.chatvas.generateSummaries({ stamp, confirmed: true })
+        ? await window.chatlas.reviseSummaries({ stamp, texts: edits })
+        : await window.chatlas.generateSummaries({ stamp, confirmed: true })
       update(unwrap(result))
     } catch (e) {
       setBusy(false)
@@ -57,7 +57,7 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
           {remote && (route.profile.authorization === 'oauth' ? ' · Uses your ChatGPT plan' : ' · API charges apply')}</b>
       </> : <>
         {route.tuning && <span>{Object.entries(route.tuning).map(([k,v]) => k + ' ' + v).join(' / ')}</span>}
-        {route.profile.authorization === 'oauth' && <span>Saved in Chatvas only. Uses your ChatGPT plan.</span>}
+        {route.profile.authorization === 'oauth' && <span>Saved in Chatlas only. Uses your ChatGPT plan.</span>}
         {remote && <span>{slots.length ? 'OpenAI receives the summaries in place of the originals in this request.' :
           'Only the messages below will be sent to OpenAI.'}</span>}
         {!edits && <span>Estimated input ≤ {estimate.toLocaleString()} tokens · {route.reserve.toLocaleString()} reserved for reply · {route.context.toLocaleString()} context</span>}

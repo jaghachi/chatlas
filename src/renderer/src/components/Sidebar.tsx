@@ -20,7 +20,7 @@ interface SidebarProps {
 export default function Sidebar({ org, reload, conversations, current, open, theme, setTheme }: SidebarProps) {
   const [search, setSearch] = useState('')
   return <aside className="sidebar" aria-label="Conversations">
-    <div className="brand"><Mark/>Chatvas</div>
+    <div className="brand"><Mark/>Chatlas</div>
     <button className="new-chat primary" onClick={() => { setSearch(''); open() }}>
       <Plus/>New conversation
     </button>

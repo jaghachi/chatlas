@@ -25,7 +25,7 @@ export function useOrganization(workspace: Workspace, path: string[]) {
     try { return JSON.parse(localStorage.getItem('chatvas.controls') || '{}') } catch { return {} }
   })
   useEffect(() => {
-    window.chatvas.organizer(undefined).then(unwrap).then(value => {
+    window.chatlas.organizer(undefined).then(unwrap).then(value => {
       setData(value)
       setLoaded(true)
     }).catch(error => setIssue(publicIssue(error)))
@@ -35,7 +35,7 @@ export function useOrganization(workspace: Workspace, path: string[]) {
     if (!loaded || saving) return false
     setSaving(true)
     try {
-      unwrap(await window.chatvas.organize(next))
+      unwrap(await window.chatlas.organize(next))
       setData(next)
       return true
     } catch (e) { setIssue(publicIssue(e)); return false }

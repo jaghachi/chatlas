@@ -39,6 +39,7 @@ test('loopback state, PKCE, JWT, consent, issued client and account binding, rep
   ]) {
     state.bad = bad!
     await assert.rejects(accounts.signIn(null, false), { issue })
+    assert.equal(await state.callbackText, 'Sign-in was not completed. Return to Chatlas.')
     assert.equal(state.exchanges, 0)
   }
   for (const bad of ['nonce', 'signature', 'issuer', 'audience', 'expiry']) {
@@ -60,6 +61,7 @@ test('loopback state, PKCE, JWT, consent, issued client and account binding, rep
   state.enabled = false
   state.bad = 'path'
   const first = await accounts.signIn(null, false)
+  assert.equal(await state.callbackText, 'Return to Chatlas to finish signing in. You can close this tab.')
   const id = first.profile.id
   const params = state.current
   assert.equal(first.profile.planState, 'noPlan')

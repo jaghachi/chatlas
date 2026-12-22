@@ -27,7 +27,7 @@ export function StudioSwitch({ catalog, model, workspace }: {
 }
 
 export function StudioSettings({ workspace }: { workspace: Workspace }) {
-  const api = window.chatvas
+  const api = window.chatlas
   const studio = workspace.profiles.find(p => p.id === 'unsloth')
   const savedPort = studio?.destination.split(':').at(-1) ?? '8888'
   const [port, setPort] = useState(savedPort)

@@ -1,12 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { button, card, desktop, send, settled, temporaryProfile } from './harness'
+import { button, card, desktop, send, settled, temporaryProfile, testEnvironment } from './harness'
 
 // Explicit opt-in only. Requires a preinstalled local model and a running
 // loopback Ollama server. Does not download anything or change its settings.
 test('real offline Ollama: complete tree, stop, retry and restart', { timeout: 420000 }, async t => {
-  const model = process.env.CHATVAS_TEST_MODEL
-  assert.ok(model, 'Set CHATVAS_TEST_MODEL to a locally installed chat tag')
+  const { model, secondModel } = testEnvironment()
+  assert.ok(model, 'Set CHATLAS_TEST_MODEL to a locally installed chat tag')
   const dir = temporaryProfile(t)
   const { page, rows, db, counts, close } = await desktop(dir)
   let restoreId = ''
@@ -103,7 +103,7 @@ test('real offline Ollama: complete tree, stop, retry and restart', { timeout: 4
     assert.equal(await restored.page.locator('.tree-card.current').getAttribute('data-message-id'), restoreId)
     assert.equal(await restored.page.locator('.tree-card.ancestor .message-model').textContent(), 'Local · ' + model)
     assert.equal(restored.rows()[11]!.status, 'cancelled')
-    const nextModel = process.env.CHATVAS_TEST_SECOND_MODEL || model
+    const nextModel = secondModel || model
     const modelSelect = restored.page.getByLabel('Model', { exact: true })
     await modelSelect.selectOption(nextModel)
     assert.equal(restored.counts(), 8)

@@ -18,7 +18,7 @@ export function installBridge(window: BrowserWindow, trustedURL: string, store: 
   })
   function handle<K extends Method>(method: K,
     handler: (input: Requests[K]['input']) => Requests[K]['output'] | Promise<Requests[K]['output']>) {
-    const channel = 'chatvas:' + method
+    const channel = 'chatlas:' + method
     ipcMain.handle(channel, async (event, input: unknown, ...extra: unknown[]): Promise<Result<Requests[K]['output']>> => {
       try {
         check(!sender.isDestroyed() && extra.length === 0 && trustedFrame(event.senderFrame, sender.mainFrame,

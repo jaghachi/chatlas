@@ -3,10 +3,10 @@ import '@fontsource-variable/geist'
 import '@xyflow/react/dist/style.css'
 import App from './App'
 import './App.css'
-import type { Bridge } from '../../core/contracts'
+import type { ChatlasBridge } from '../../core/contracts'
 
 declare global {
-  interface Window { chatvas: Bridge }
+  interface Window { chatlas: ChatlasBridge }
 }
 
 createRoot(document.getElementById('root')!).render(<App />)

@@ -53,7 +53,7 @@ export function positionCards(cards: TreeShape['cards'], measured: ReadonlyMap<s
     nextX.set(id, x + (span - (children.get(id) ?? 0)) / 2)
     nextY.set(id, y + size.height + gap + 8)
   }
-  performance.measure('chatvas:layout', { start })
+  performance.measure('chatlas:layout', { start })
   return result
 }
 

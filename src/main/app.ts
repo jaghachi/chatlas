@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, safeStorage, shell } from 'electron'
+import { mkdirSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Connections, type Provider } from '../core/connections'
@@ -45,7 +46,23 @@ function protectWindow(window: BrowserWindow, dev: URL | null) {
   contents.on('will-attach-webview', event => event.preventDefault())
 }
 
+function startupFailed() {
+  dialog.showErrorBox('Chatlas could not open', 'Check the app installation and access to your local data directory. Your archive has not been reset.')
+  app.quit()
+}
+
 export function runDesktop(provider: Provider) {
+  // Electron derives both paths from the display name. Keep the original npm
+  // workspace and its browser partition together, before taking the writer lock.
+  if (!app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
+    try {
+      const profile = join(app.getPath('appData'), 'chat-nodes-canvas')
+      mkdirSync(profile, { recursive: true, mode: 0o700 })
+      app.setPath('userData', profile)
+      app.setPath('sessionData', profile)
+    } catch { return startupFailed() }
+  }
+
   // One writer owns startup recovery for this user data directory.
   if (!app.requestSingleInstanceLock()) { app.quit(); return }
   // BrowserWindow.spellcheck controls editing only. Electron can still fetch
@@ -75,11 +92,11 @@ export function runDesktop(provider: Provider) {
     turns = new Turns(store, connections, change => {
       if (!window || window.isDestroyed()) return
       const contents = window.webContents
-      if (!contents.isDestroyed() && contents.getURL() === url) contents.send('chatvas:change', change)
+      if (!contents.isDestroyed() && contents.getURL() === url) contents.send('chatlas:change', change)
     })
     window = new BrowserWindow({
       width: 1440, height: 920, minWidth: 840, minHeight: 580,
-      title: 'Chatvas', backgroundColor: '#f7f8f8', autoHideMenuBar: true,
+      title: 'Chatlas', backgroundColor: '#f7f8f8', autoHideMenuBar: true,
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'),
         partition: 'persist:chatvas-local', contextIsolation: true, sandbox: true,
@@ -91,10 +108,7 @@ export function runDesktop(provider: Provider) {
     protectWindow(window, dev)
     installBridge(window, url, store, connections, cloud, turns, studio)
     await window.loadURL(url)
-  }).catch(() => {
-    dialog.showErrorBox('Chatvas could not open', 'Check the app installation and access to your local data directory. Your archive has not been reset.')
-    app.quit()
-  })
+  }).catch(startupFailed)
   app.on('window-all-closed', () => app.quit())
   app.once('will-quit', () => {
     turns?.shutdown()

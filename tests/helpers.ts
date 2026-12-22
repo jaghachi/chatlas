@@ -14,7 +14,7 @@ export const route: Route = {
 }
 
 export function temporary(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), 'chatvas-test-'))
+  const dir = mkdtempSync(join(tmpdir(), 'chatlas-test-'))
   const filename = join(dir, 'tree.sqlite')
   let store = new SQLiteStore(filename)
   t.after(() => {

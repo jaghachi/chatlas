@@ -1,13 +1,14 @@
 {
-  "name": "chat-nodes-canvas",
+  "name": "chatlas",
+  "productName": "Chatlas",
   "version": "1.0.0",
-  "description": "Infinite canvas for AI chatbot conversation branching",
+  "description": "Chatlas is a local-first visual AI workspace for branching conversations, managing context, and exploring ideas across multiple AI models.",
   "author": "Kaleab Ayenew <kalishayish16@gmail.com>",
   "license": "MIT",
-  "homepage": "https://github.com/kaleab-ayenew/chatvas",
+  "homepage": "https://github.com/jaghachi/chatvas/tree/work",
   "repository": {
     "type": "git",
-    "url": "https://github.com/kaleab-ayenew/chatvas.git"
+    "url": "https://github.com/jaghachi/chatvas.git"
   },
   "main": "./out/main/index.js",
   "scripts": {
@@ -20,6 +21,7 @@
     "dist:linux": "npm run build && electron-builder --linux",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
+    "test:dev": "tsx tests/development.ts",
     "test:desktop": "tsx tests/desktop.ts",
     "test:ollama": "tsx tests/live.ts",
     "pack:dir": "npm run build && electron-builder --dir --publish never",

@@ -12,7 +12,8 @@ export async function planFixture() {
   const jwk = await exportJWK(keys.publicKey)
   const state = {
     client: 'oaiapp_fixture1', subject: randomUUID() as string, bad: '', enabled: true,
-    current: new URLSearchParams(), registrations: 0, exchanges: 0, rotations: 0, revocations: 0,
+    current: new URLSearchParams(), callbackText: undefined as Promise<string> | undefined,
+    registrations: 0, exchanges: 0, rotations: 0, revocations: 0,
     usage: 0, refresh: '', access: '', lifetime: 3600, callback: '', refreshIdentity: false, clockOffset: 0
   }
   const open = async (target: string) => {
@@ -28,7 +29,7 @@ export async function planFixture() {
     assert.ok(/^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/.test(redirect.href))
     const first = params.get('client_id') === 'dynamic_agent_client'
     if (first) state.registrations++
-    assert.equal(params.get('agent_name_hint'), first ? 'Chatvas' : null)
+    assert.equal(params.get('agent_name_hint'), first ? 'Chatlas' : null)
     const query = redirect.searchParams
     query.set('state', state.bad === 'state' ? 'wrong' : params.get('state')!)
     if (state.bad === 'denied') query.set('error', 'access_denied')
@@ -45,8 +46,8 @@ export async function planFixture() {
       const refused = await fetch(bad)
       assert.equal(refused.status, 404)
     }
-    const response = await fetch(redirect)
-    await response.text()
+    state.callbackText = fetch(redirect).then(response => response.text())
+    await state.callbackText
   }
 
   const transport: Transport = async (url, init) => {

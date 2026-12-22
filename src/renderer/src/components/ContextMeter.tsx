@@ -12,7 +12,7 @@ export function useBudget(catalog: Catalog | undefined, model: string) {
     if (!catalog?.models.includes(model) || (catalog.studio && catalog.studio.active !== model)) return
     let active = true
     const update = (budget: ContextBudget | null) => { if (active) setResult({ catalog, model, budget }) }
-    window.chatvas.budget({ profileId: catalog.profile.id, model })
+    window.chatlas.budget({ profileId: catalog.profile.id, model })
       .then(response => update(response.ok ? response.value : null), () => update(null))
     return () => { active = false }
   }, [catalog, model])

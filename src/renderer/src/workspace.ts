@@ -29,7 +29,7 @@ export function applyChange(snapshot: Snapshot, change: Change): Snapshot {
 }
 
 export function useWorkspace() {
-  const api = window.chatvas
+  const api = window.chatlas
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [profiles, setProfiles] = useState<Profile[]>([])

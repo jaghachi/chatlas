@@ -7,6 +7,35 @@ import { button, desktop, send, settled, temporaryProfile } from './harness'
 import { fixtureKey, studioStub } from './studioStub'
 import { stub } from './stub'
 
+test('Chatlas keeps an explicit profile and delivers updates only to active bridge subscribers', async t => {
+  const dir = temporaryProfile(t)
+  const service = await stub(t)
+  const { app, page, close } = await desktop(dir)
+  try {
+    const identity = await app.evaluate(({ app, BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]!
+      return [window.getTitle(), app.getPath('userData'), app.getPath('sessionData')]
+    })
+    assert.deepEqual(identity, ['Chatlas', dir, dir])
+    assert.equal(await page.title(), 'Chatlas')
+    assert.equal(await page.locator('.brand').innerText(), 'Chatlas')
+    assert.equal(await page.locator('.welcome h1').innerText(), 'Map your conversations.')
+    const events = await page.evaluateHandle(() => {
+      const counts = { active: 0, detached: 0 }
+      const unsubscribe = window.chatlas.subscribe(() => counts.detached++)
+      window.chatlas.subscribe(() => counts.active++)
+      unsubscribe()
+      return counts
+    })
+    await send(page, 'Check updates')
+    await settled(page, 2)
+    const { active, detached } = await events.jsonValue()
+    assert.ok(active > 0)
+    assert.equal(detached, 0)
+    assert.equal(service.requests.length, 1)
+  } finally { await close() }
+})
+
 test('legacy model and theme survive restart and Escape closes only the active dialog', async t => {
   const dir = temporaryProfile(t)
   const service = await stub(t)
@@ -62,6 +91,11 @@ test('import, folder context, tags, archive and trash preserve a chat through re
     await page.getByLabel('Shared instructions').fill('Keep it concise.')
     await page.getByLabel('Shared notes').fill('Reference text')
     await button(page, 'Save').click()
+    const row = page.locator('.file-row').filter({ has: button(page, 'Example') })
+    await row.dragTo(button(page, 'Project'))
+    await page.locator('.children').getByRole('button', { name: 'Example', exact: true }).waitFor()
+    await row.dragTo(page.getByRole('heading', { name: 'Unfiled chats' }))
+    await page.locator('nav > .file-row').filter({ has: button(page, 'Example') }).waitFor()
     const organize = button(page, 'Organize Example')
     await organize.click()
     await page.getByLabel('Move to').selectOption({ label: 'Project' })
@@ -108,7 +142,7 @@ test('OAuth is preselected, Studio stays local to a chat through restart and swi
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
   let mode: Requests['protection']['output']
   try {
-    const protection = await page.evaluate(() => window.chatvas.protection(undefined))
+    const protection = await page.evaluate(() => window.chatlas.protection(undefined))
     assert.ok(protection.ok)
     mode = protection.value
     if (process.platform === 'win32') {
@@ -185,7 +219,7 @@ test('OAuth is preselected, Studio stays local to a chat through restart and swi
     assert.equal(await page.locator('.first-provider').count(), 0)
     const connection = page.getByLabel('Connection', { exact: true })
     assert.equal(await connection.inputValue(), 'unsloth')
-    assert.deepEqual(await page.evaluate(() => window.chatvas.protection(undefined)), { ok: true, value: mode })
+    assert.deepEqual(await page.evaluate(() => window.chatlas.protection(undefined)), { ok: true, value: mode })
     if (mode === 'session') {
       // A session-only vault must forget the key but keep the port and chat preferences.
       await button(page, 'Studio settings').click()

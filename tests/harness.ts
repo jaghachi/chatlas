@@ -6,14 +6,23 @@ import { DatabaseSync } from 'node:sqlite'
 import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 
+// Keep previously documented test commands usable. Explicit new values take priority.
+export function testEnvironment(env: NodeJS.ProcessEnv = process.env) {
+  return {
+    exe: env.CHATLAS_EXE ?? env.CHATVAS_EXE,
+    model: env.CHATLAS_TEST_MODEL ?? env.CHATVAS_TEST_MODEL,
+    secondModel: env.CHATLAS_TEST_SECOND_MODEL ?? env.CHATVAS_TEST_SECOND_MODEL
+  }
+}
+
 export function temporaryProfile(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), 'chatvas-desktop-'))
+  const dir = mkdtempSync(join(tmpdir(), 'chatlas-desktop-'))
   t.after(() => rmSync(dir, { force: true, recursive: true, maxRetries: 5, retryDelay: 200 }))
   return dir
 }
 
 export async function desktop(dir: string, options: { startupNetLog?: string; firstRun?: boolean } = {}) {
-  const exe = process.env.CHATVAS_EXE
+  const { exe } = testEnvironment()
   const args = exe ? [] : [resolve('.')]
   if (options.startupNetLog) args.push('--log-net-log=' + options.startupNetLog)
   const errors: string[] = []
@@ -42,9 +51,9 @@ export async function desktop(dir: string, options: { startupNetLog?: string; fi
     }
     const protections = await app.evaluate(({ app }) => [app.commandLine.hasSwitch('no-sandbox'), app.isPackaged])
     assert.deepEqual(protections, [false, Boolean(exe)])
-    assert.ok(await page.evaluate(() => typeof window.chatvas === 'object'
+    assert.ok(await page.evaluate(() => typeof window.chatlas === 'object' && !('chatvas' in window)
       && !['require','process','ipcRenderer'].some(key => key in window)
-      && !customElements.get('webview') && Object.isFrozen(window.chatvas)))
+      && !customElements.get('webview') && Object.isFrozen(window.chatlas)))
     const db = new DatabaseSync(join(dir, 'chatvas.sqlite'), { readOnly: true })
     const counts = () => Number(db.prepare('SELECT count(*) AS n FROM attempts').get()!.n)
     const rows = () => db.prepare('SELECT * FROM messages ORDER BY rowid').all()

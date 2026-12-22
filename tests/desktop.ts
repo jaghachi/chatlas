@@ -227,8 +227,8 @@ test('leaving during local AI summary preparation discards the late review witho
     // Observe the renderer's cleanup call. Turns tests cover invalidation of the receipt.
     const declined = await app.evaluateHandle(({ ipcMain }) => {
       const stamps: string[] = []
-      ipcMain.removeHandler('chatvas:decline')
-      ipcMain.handle('chatvas:decline', (_, stamp: string) => {
+      ipcMain.removeHandler('chatlas:decline')
+      ipcMain.handle('chatlas:decline', (_, stamp: string) => {
         stamps.push(stamp)
         return { ok: true }
       })
@@ -264,16 +264,16 @@ test('one Send or Enter starts a remote request, preview remains optional and ca
         id, label: i ? 'Test plan' : 'Test key', provider: 'openai', destination: 'fixture.invalid',
         authorization: i ? 'oauth' : 'apiKey', available: true, usage: 'Test', account: i ? 'Account 1' : null
       }))
-      for (const name of ['profiles','models','preview','start']) ipcMain.removeHandler('chatvas:' + name)
-      ipcMain.handle('chatvas:profiles', () => ({ ok: true, value: profiles }))
-      ipcMain.handle('chatvas:models', (_, id) => ({ ok: true, value: {
+      for (const name of ['profiles','models','preview','start']) ipcMain.removeHandler('chatlas:' + name)
+      ipcMain.handle('chatlas:profiles', () => ({ ok: true, value: profiles }))
+      ipcMain.handle('chatlas:models', (_, id) => ({ ok: true, value: {
         profile: profiles.find(p => p.id === id), models: ['test-model'], issue: null
       } }))
-      ipcMain.handle('chatvas:preview', (_, req: TurnRequest) => ({ ok: true, value: {
+      ipcMain.handle('chatlas:preview', (_, req: TurnRequest) => ({ ok: true, value: {
         route: { profile: profiles.find(p => p.id === req.profileId), model: req.model, reserve: 100, context: 8000 },
         stamp: 'a'.repeat(64), estimate: 10, messages: [{ role: 'user', content: req.text, id: null }]
       } }))
-      ipcMain.handle('chatvas:start', (_, req: StartRequest) => {
+      ipcMain.handle('chatlas:start', (_, req: StartRequest) => {
         calls.push(req)
         return { ok: false, issue: 'cloudOffline' }
       })
@@ -547,14 +547,14 @@ test('hostile Markdown, forged bridge payloads, redirect refusal and model remov
     assert.equal(app.windows().length, 1)
     const before = service.tags
     const result = await page.evaluate(async () => {
-      const data = await window.chatvas.list(undefined)
+      const data = await window.chatlas.list(undefined)
       if (!data.ok) return false
-      const bad = await window.chatvas.preview({
+      const bad = await window.chatlas.preview({
         conversationId: data.value.currentId!, model: 'test:1', action: 'continue', text: 'x', targetId: null,
         profileId: 'ollama', ...{ endpoint: 'https://example.invalid' }
       })
-      const sql = await window.chatvas.open('SELECT * FROM conversations')
-      const noChannel = !('invoke' in window.chatvas) && !('send' in window.chatvas) && !('on' in window.chatvas)
+      const sql = await window.chatlas.open('SELECT * FROM conversations')
+      const noChannel = !('invoke' in window.chatlas) && !('send' in window.chatlas) && !('on' in window.chatlas)
       return !sql.ok && !bad.ok && noChannel
     })
     assert.ok(result)

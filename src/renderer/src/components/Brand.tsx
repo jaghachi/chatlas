@@ -33,7 +33,7 @@ export function EmptyChat() {
         <path d="M0-6Q1-1 6 0Q1 1 0 6Q-1 1-6 0Q-1-1 0-6" fill="var(--accent)" />
       </g>)}
     </svg>
-    <h1>Start a conversation</h1>
+    <h1>Map your conversations.</h1>
     <p>Start with a question. Branch from any reply and choose what to send with your next message.</p>
   </div>
 }

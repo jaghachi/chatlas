@@ -1,11 +1,11 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { Bridge, Change, Method, Requests } from '../core/contracts'
+import type { Change, ChatlasBridge, Method, Requests } from '../core/contracts'
 
 function operation<K extends Method>(method: K) {
-  return (input: Requests[K]['input']) => ipcRenderer.invoke('chatvas:' + method, input)
+  return (input: Requests[K]['input']) => ipcRenderer.invoke('chatlas:' + method, input)
 }
 
-const bridge: Bridge = {
+const bridge: ChatlasBridge = {
   organizer: operation('organizer'),
   organize: operation('organize'),
   importChats: operation('importChats'),
@@ -38,8 +38,8 @@ const bridge: Bridge = {
   recover: operation('recover'),
   subscribe(listener) {
     const receive = (_event: IpcRendererEvent, data: Change) => listener(data)
-    ipcRenderer.on('chatvas:change', receive)
-    return () => { ipcRenderer.off('chatvas:change', receive) }
+    ipcRenderer.on('chatlas:change', receive)
+    return () => { ipcRenderer.off('chatlas:change', receive) }
   }
 }
-contextBridge.exposeInMainWorld('chatvas', bridge)
+contextBridge.exposeInMainWorld('chatlas', bridge)
