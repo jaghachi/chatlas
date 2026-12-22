@@ -20,13 +20,100 @@ export function reasoningLevels(value: unknown): string[] | undefined {
   const levels = new Set<string>()
   for (const entry of value) {
     const level: unknown = entry && typeof entry === 'object' ? entry.effort : entry
-    if (typeof level === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(level) &&
+    if (typeof level === 'string' && /^[\p{L}\p{N}][\p{L}\p{N}_.+:-]{0,63}$/u.test(level) &&
         !/^sk-/i.test(level)) levels.add(level)
   }
   return levels.size || !value.length ? [...levels] : undefined
 }
 
 const windows = ['runtimeContext', 'defaultContext', 'connectionContext', 'providerContext', 'maxContext'] as const
+const reasoningFields = ['efforts', 'advertisedEfforts', 'booleanEfforts', 'defaultEffort', 'reasoning', 'reasoningSource'] as const
+
+export function reasoningState(c: Capabilities): NonNullable<Capabilities['reasoning']> {
+  if (c.reasoning) return c.reasoning
+  if (c.efforts?.length) return 'configurable'
+  return c.defaultEffort ? 'fixed' : 'unknown'
+}
+
+export function reasoningSource(c: Capabilities, cached = false): NonNullable<Capabilities['reasoningSource']> {
+  if (c.reasoningSource === 'rejected') return 'rejected'
+  if (cached && hasReasoning(c)) return 'cache'
+  if (c.reasoningSource) return c.reasoningSource
+  if (c.fallback?.includes('efforts')) return 'registry'
+  return hasReasoning(c) ? 'catalog' : 'default'
+}
+
+function hasReasoning(c: Capabilities) {
+  return c.efforts !== undefined || c.advertisedEfforts !== undefined || reasoningState(c) !== 'unknown'
+}
+
+function withoutReasoning(c: Capabilities): Capabilities {
+  const next = { ...c }
+  for (const key of reasoningFields) delete next[key]
+  delete next.reasoningAt
+  if (next.fallback) {
+    next.fallback = next.fallback.filter(key => !reasoningFields.some(field => field === key))
+    if (!next.fallback.length) {
+      delete next.fallback
+      delete next.reference
+      delete next.verifiedAt
+    }
+  }
+  return next
+}
+
+// Only reuse model facts from a matching connection and inference interface.
+// A second successful list without reasoning fields never renews their age.
+export function resolveReasoning(current: Capabilities, previous: Capabilities | undefined,
+                                 now: number, local: boolean, inspecting = false): Capabilities {
+  const source = reasoningSource(current)
+  const authoritative = source === 'detail' || source === 'catalog'
+  if (source === 'rejected' || (authoritative && !inspecting)) return current
+  if (!previous?.reasoningAt || previous.endpoint !== current.endpoint ||
+      (local && !current.reasoningIdentity) || previous.reasoningIdentity !== current.reasoningIdentity ||
+      now < previous.reasoningAt || now - previous.reasoningAt >= catalogLifetime) return current
+  const from = reasoningSource(previous)
+  if (from === 'rejected') return { ...withoutReasoning(current), reasoning: 'unknown',
+    reasoningSource: 'rejected', reasoningAt: previous.reasoningAt, efforts: [] }
+  if (authoritative || from === 'registry' || from === 'default') return current
+  return { ...withoutReasoning(current), reasoning: reasoningState(previous), reasoningSource: 'cache',
+    reasoningAt: previous.reasoningAt, efforts: previous.efforts, advertisedEfforts: previous.advertisedEfforts,
+    defaultEffort: previous.defaultEffort, booleanEfforts: previous.booleanEfforts }
+}
+
+export function rejectReasoning(catalog: Catalog, model: string, catalogAt?: number): Catalog {
+  const c = catalog.capabilities?.[model]
+  if (!c || !catalog.models.includes(model) || catalog.refreshedAt !== catalogAt) return catalog
+  const replacement: Capabilities = { ...withoutReasoning(c), reasoning: 'unknown', reasoningSource: 'rejected',
+    reasoningAt: catalogAt, efforts: [] }
+  return { ...catalog, capabilities: { ...catalog.capabilities, [model]: replacement },
+    efforts: { ...catalog.efforts, [model]: [] } }
+}
+
+// A new catalog can have a later expiry than individual cached model fields.
+// Drop only the stale controls, leaving availability and all window data intact.
+export function freshReasoning(c: Capabilities, now: number): Capabilities {
+  if (c.reasoningSource !== 'cache' || (c.reasoningAt && now >= c.reasoningAt &&
+      now - c.reasoningAt < catalogLifetime)) return c
+  return withoutReasoning(c)
+}
+
+export function catalogReasoning(catalog: Catalog, now: number, previous?: Catalog): Catalog {
+  if (!catalog.capabilities) return catalog
+  const capabilities = { ...catalog.capabilities }
+  const efforts = { ...catalog.efforts }
+  for (const model of catalog.models) {
+    const current = capabilities[model]
+    if (!current) continue
+    const prior = previous?.capabilities?.[model]
+    const c = resolveReasoning(freshReasoning(current, now), prior, now, isLocal(catalog.profile.id))
+    const source = reasoningSource(c)
+    capabilities[model] = (source === 'catalog' || source === 'detail') && !c.reasoningAt
+      ? { ...c, reasoningAt: catalog.refreshedAt ?? now } : c
+    efforts[model] = capabilities[model].efforts ?? []
+  }
+  return { ...catalog, capabilities, efforts }
+}
 
 // Published API figures describe one deployment. Mixing a published input cap
 // with a different live window could reintroduce a ceiling under another name.
@@ -40,12 +127,16 @@ export function resolveCapabilities(detected: Capabilities, fallback?: Capabilit
         detected[key] !== undefined || fallback[key] === undefined) continue
     if (hasWindow && (windows.some(k => k === key) ||
         (key === 'maxInput' && detectedWindow(detected) !== detectedWindow(fallback)))) continue
-    if (key === 'defaultEffort' && detected.efforts && !detected.efforts.includes(fallback.defaultEffort!)) continue
+    if (reasoningFields.some(field => field === key) && hasReasoning(detected)) continue
     if (key === 'vision' && detected.inputs) continue
     Object.assign(result, { [key]: fallback[key] })
     applied.push(key)
   }
   if (applied.length) {
+    if (applied.includes('efforts')) {
+      result.reasoningSource = 'registry'
+      result.reasoning = result.efforts?.length ? 'configurable' : 'unsupported'
+    }
     result.fallback = applied
     result.reference = fallback.reference
     result.verifiedAt = fallback.verifiedAt
@@ -108,7 +199,7 @@ export function inputBudget(b: Pick<ContextBudget, 'context' | 'reserve' | 'maxI
 
 export function validTuning(c: Capabilities, tuning: Tuning): Tuning {
   const applied = { ...tuning }
-  if (!c.efforts?.includes(tuning.effort ?? '')) delete applied.effort
+  if (reasoningState(c) !== 'configurable' || !c.efforts?.includes(tuning.effort ?? '')) delete applied.effort
   if (!c.outputLimit) delete applied.limit
   if (!c.temperature) delete applied.temperature
   if (!c.topP) delete applied.topP

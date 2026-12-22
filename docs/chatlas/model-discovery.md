@@ -2,6 +2,8 @@
 
 Pre-phase verification • 22 December 2026
 
+The [final pre-phase report](model-reasoning.md) updates the eligibility, refresh and reasoning rules below. The context window and token budget calculations still apply.
+
 ## Findings from the signed-in account
 
 A live, authenticated `GET https://api.openai.com/v1/models` used the existing Chatlas plan registration and its standard access-token renewal path. The comparison ran the previous and updated parsers on the same response. No inference request, conversation, or raw response was needed in the report. The check did not upgrade the user's archive. These results describe one registration at one point in time.

@@ -63,6 +63,10 @@ test('LM Studio offers only loaded chat instances and checks their identity at d
   assert.equal(caps.maxContext, 524288)
   assert.equal(caps.runtimeContext, 65536)
   assert.deepEqual(caps.advertisedEfforts, ['off', 'on'])
+  assert.equal(caps.defaultEffort, 'off')
+  assert.equal(caps.reasoning, 'fixed')
+  assert.equal(caps.reasoningSource, 'catalog')
+  assert.ok(caps.reasoningIdentity)
   assert.equal(caps.efforts, undefined)
   assert.equal(caps.vision, true)
   assert.equal(caps.tools, true, 'LM Studio provides default tool formatting even without native training')
@@ -87,6 +91,22 @@ test('LM Studio offers only loaded chat instances and checks their identity at d
   await assert.rejects(send(), { issue: 'lmChanged' })
   assert.equal(state.requests.length, 1)
   assert.ok(state.headers.every(header => header === undefined))
+})
+
+test('LM Studio retains unknown and unsupported reasoning models and scopes diagnostics to the loaded variant', async t => {
+  const { lm, state } = await fixture(t)
+  state.catalog = { models: [{ ...loaded, capabilities: {} }] }
+  const missing = (await lm.resolve(id)).capabilities!
+  assert.equal(missing.reasoning, 'unknown')
+  assert.equal(missing.reasoningSource, 'default')
+  state.catalog = { models: [{ ...loaded, capabilities: { reasoning: false } }] }
+  assert.equal((await lm.resolve(id)).capabilities!.reasoning, 'unsupported')
+  state.catalog = { models: [{ ...loaded, selected_variant: 'other',
+    capabilities: { reasoning: { allowed_options: ['on', 'on', 'new-level', null, 'sk-private'] } } }] }
+  const next = (await lm.resolve(id)).capabilities!
+  assert.notEqual(missing.reasoningIdentity, next.reasoningIdentity)
+  assert.deepEqual(next.advertisedEfforts, ['on', 'new-level'])
+  assert.equal(next.efforts, undefined)
 })
 
 test('LM Studio malformed or empty catalogs and missing context are actionable, the theoretical maximum is never a loaded size', async t => {

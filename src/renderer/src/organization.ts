@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import { isLocal, type Conversation, type Filing, type Issue, type Organizer, type Tuning } from '../../core/contracts'
-import { inputBudget, minimumInput, modelBudget, validTuning } from '../../core/capabilities'
+import { inputBudget, minimumInput, modelBudget, reasoningState, validTuning } from '../../core/capabilities'
 import { unwrap, type Workspace } from './workspace'
 import { publicIssue } from '../../core/errors'
 
@@ -119,14 +119,19 @@ export function useOrganization(workspace: Workspace, path: string[]) {
     return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}
   }
   const capabilities = catalog?.capabilities?.[model] ?? {}
-  const efforts = capabilities.efforts ?? []
-  function inherited(until?: string, name = model): Tuning {
+  const reasoning = reasoningState(capabilities)
+  // An effort can be overridden on a branch independently of its model.
+  const settingsScope = path.some(id => get(id).effort !== undefined) ? path.at(-1)! : pickerScope
+  function preferencesBefore(until?: string, name = model): Tuning {
     let options: Tuning = {}
     for (const scope of scopes) {
       if (scope === until) break
       options = { ...options, ...get(scope, profileId, name) }
     }
-    return validTuning(catalog?.capabilities?.[name] ?? {}, options)
+    return options
+  }
+  function inherited(until?: string, name = model) {
+    return validTuning(catalog?.capabilities?.[name] ?? {}, preferencesBefore(until, name))
   }
   const tuning = inherited()
   const sharedText = shared.flatMap(id => {
@@ -149,7 +154,8 @@ export function useOrganization(workspace: Workspace, path: string[]) {
       setIssue(null)
     } catch { setIssue('storage') }
   }
-  return { data, save, saving, model, modelFor, pickerScope, efforts, tuning, get, update, inherited, initial, preferred, budgetIssue,
+  return { data, save, saving, model, modelFor, pickerScope, settingsScope, reasoning, tuning, get, update, inherited, initial, preferred, budgetIssue,
+    inheritedEffort: (scope: string, name: string) => preferencesBefore(scope, name).effort,
     ready: Boolean(loaded && !budgetIssue && catalog?.models.includes(model) && catalog.profile.available && workspace.profile?.available &&
       !workspace.refreshing && (profileId !== 'unsloth' ||
         (!workspace.switching && !catalog.studio?.loading && catalog.studio?.active === model))),

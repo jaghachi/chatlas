@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { contextSource, inputBudget, modelBudget } from '../src/core/capabilities'
+import { contextSource, inputBudget, modelBudget, reasoningSource, reasoningState } from '../src/core/capabilities'
+import { validate } from '../src/main/ipc/validate'
 import { apiModels, planModels, type Exclusion } from '../src/main/providers/models'
 
 const astra = { slug: 'gpt-6.3-astra', visibility: 'list', display_name: 'GPT-6.3 Astra' }
@@ -8,6 +10,123 @@ const future = {
   id: 'next-codex-v7', display_name: 'Next Codex', supported_endpoints: ['/v1/responses'],
   supports_streaming: true, input_modalities: ['text', 'image'], output_modalities: ['text']
 }
+
+test('affirmative endpoint evidence admits new IDs without guessing other capabilities', () => {
+  const excluded: Exclusion[] = []
+  const id = 'vendor/next+codex:release@v2'
+  const [newModel, alias] = apiModels({ data: [
+    { id, display_name: 'Next: Codex Edition', supported_endpoints: ['v1/responses'] },
+    { id: 'other', capabilities: { responses: true } },
+    { id: 'looks-like-codex' }, { id: 'nope', supported_endpoints: ['chat/completions'] },
+    { ...future, model_type: 'embedding' }, { ...future, supports_responses: true, capabilities: { responses: false } },
+    { ...future, capabilities: { streaming: false } }, { ...future, supported_in_api: false }
+  ] }, excluded)
+  assert.equal(newModel!.id, id)
+  assert.equal(newModel!.name, 'Next: Codex Edition')
+  assert.equal(alias!.id, 'other')
+  const c = newModel!.capabilities
+  assert.equal(c.endpoint, 'responses')
+  assert.equal(c.streaming, undefined)
+  assert.equal(c.inputs, undefined)
+  assert.equal(c.outputs, undefined)
+  assert.equal(reasoningState(c), 'unknown')
+  assert.equal(reasoningSource(c), 'default')
+  assert.equal(excluded.length, 6)
+  assert.match(excluded[0]!.reason, /unverified/)
+  assert.match(excluded[1]!.reason, /does not support/)
+  assert.match(excluded[2]!.reason, /model type/)
+  assert.match(excluded[3]!.reason, /does not support/)
+  assert.match(excluded[4]!.reason, /streaming/)
+  assert.match(excluded[5]!.reason, /eligible/)
+})
+
+test('account visibility and eligibility control discovery, independent of Codex and API naming', () => {
+  const excluded: Exclusion[] = []
+  const visible = { visibility: 'list', supported_in_api: false }
+  const models = planModels({ models: [
+    { ...visible, slug: 'test-codex+latest', display_name: 'Codex preview' },
+    { ...visible, slug: 'codex-dev', visibility: 'hide' },
+    { ...visible, slug: 'other', eligible: false }, { ...visible, slug: 'hidden', hidden: true },
+    { ...visible, slug: 'test-codex+latest' },
+    { slug: 'ambiguous' }, { ...visible, slug: 'unknown-reasoning' }
+  ] }, excluded)
+  assert.deepEqual(models.map(m => m.id), ['test-codex+latest', 'unknown-reasoning'])
+  assert.equal(models[0]?.name, 'Codex preview')
+  assert.deepEqual(models[1]?.efforts, [])
+  assert.match(excluded[0]!.reason, /Hidden/)
+  assert.match(excluded[1]!.reason, /eligible/)
+  assert.match(excluded[3]!.reason, /Duplicate/)
+  assert.equal(excluded[4]!.malformed, true)
+})
+
+test('safe namespace and fine-tune IDs cross IPC intact, unsafe IDs never enter diagnostics', () => {
+  const profileId = randomUUID()
+  for (const id of ['vendor/模型:next+2@beta', 'ft:future:lab::123', 'next+' + 'm'.repeat(400)]) {
+    assert.equal(apiModels({ data: [{ id, supports_responses: true }] })[0]?.id, id)
+    validate('budget', { profileId, model: id })
+    validate('preview', { profileId, model: id, conversationId: randomUUID(), targetId: null, action: 'continue', text: 'Hi' })
+  }
+  for (const id of ['https://host', 'dir/../path', 'C:/path', 'bad\nline', 'user@example.com', 'sk-secret', 'a'.repeat(513)]) {
+    const excluded: Exclusion[] = []
+    assert.deepEqual(apiModels({ data: [{ id, supports_responses: true }] }, excluded), [])
+    assert.equal(excluded[0]!.id, 'Entry 1')
+    assert.throws(() => validate('budget', { profileId, model: id }), { issue: 'missing' })
+  }
+})
+
+test('reasoning support distinguishes missing, malformed, explicitly empty, fixed, unsupported and configurable', () => {
+  const [missing, malformed, empty, fixed, unsupported, configured, onlyDefault] = planModels({ models: [
+    {}, { supported_reasoning_levels: [null, {}, 42, 'invalid level', 'sk-hidden'] },
+    { supported_reasoning_levels: [] },
+    { supports_reasoning: true, supports_reasoning_effort: false, default_reasoning_effort: 'medium',
+      supported_reasoning_efforts: ['low', 'medium'] },
+    { supported_reasoning_levels: ['high'], capabilities: { reasoning: false } },
+    { capabilities: { reasoning: { default_effort: 'adaptive-2', supported_efforts: [
+      { effort: 'adaptive-2' }, 'adaptive-2', 'off', null, { description: 'private' }] } } },
+    { default_reasoning_level: 'balanced' }
+  ].map((config, i) => ({ slug: 'future-' + i, visibility: 'list', ...config })) }).map(m => m.capabilities)
+  for (const value of [missing!, malformed!]) {
+    assert.equal(reasoningState(value), 'unknown')
+    assert.equal(value.efforts, undefined)
+  }
+  assert.equal(empty!.reasoning, 'unknown')
+  assert.equal(empty!.reasoningSource, 'catalog')
+  assert.deepEqual(empty!.efforts, [])
+  assert.equal(fixed!.reasoning, 'fixed')
+  assert.equal(fixed!.defaultEffort, 'medium')
+  assert.deepEqual(fixed!.efforts, [])
+  assert.equal(unsupported!.reasoning, 'unsupported')
+  assert.deepEqual(unsupported!.efforts, [])
+  assert.deepEqual(unsupported!.advertisedEfforts, ['high'])
+  assert.equal(configured!.reasoning, 'configurable')
+  assert.equal(configured!.reasoningSource, 'catalog')
+  assert.deepEqual(configured!.efforts, ['adaptive-2', 'off'])
+  assert.equal(configured!.defaultEffort, 'adaptive-2')
+  assert.equal(onlyDefault!.reasoning, 'fixed')
+  assert.deepEqual(onlyDefault!.efforts, [])
+})
+
+test('explicit reasoning restrictions win over verified API efforts', () => {
+  const [original, disabled, fixed, empty, dynamic] = apiModels({ data: [
+    { id: astra.slug },
+    { id: 'gpt-5.3-codex', supports_reasoning: false, supported_reasoning_efforts: ['high'] },
+    { id: 'gpt-5.4', reasoning: { configurable: false } },
+    { id: 'gpt-6-luna', supported_reasoning_efforts: [] },
+    { id: 'gpt-5.2', supported_reasoning_efforts: ['dynamic'] }
+  ] }).map(m => m.capabilities)
+  assert.equal(reasoningSource(original!), 'registry')
+  assert.equal(reasoningState(original!), 'configurable')
+  assert.equal(disabled!.reasoning, 'unsupported')
+  assert.equal(fixed!.reasoning, 'fixed')
+  assert.equal(empty!.reasoning, 'unknown')
+  for (const c of [disabled!, fixed!, empty!]) {
+    assert.deepEqual(c.efforts, [])
+    assert.equal(c.defaultEffort, undefined)
+    assert.equal(c.reasoningSource, 'catalog')
+  }
+  assert.deepEqual(dynamic!.efforts, ['dynamic'])
+  assert.equal(dynamic!.defaultEffort, undefined)
+})
 
 test('default and maximum, explicit unavailability and fine-tuned IDs remain distinct', () => {
   const id = 'ft:chat-model:workspace::example'

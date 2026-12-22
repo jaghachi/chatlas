@@ -14,6 +14,7 @@ type End = Extract<StreamEvent, { kind: 'end' }>
 interface Live {
   profileId: string
   model: string
+  catalogAt?: number
   progress: Progress
   controller: AbortController
   uiTimer?: ReturnType<typeof setTimeout>
@@ -195,6 +196,7 @@ export class Turns {
     const live: Live = {
       profileId: request.profileId,
       model: request.model,
+      catalogAt: attempt.route.catalogAt,
       progress: { ...ref, status: 'pending', text: '', failure: null, reportedModel: null },
       controller: new AbortController(), savedLength: 0, saveFailed: false
     }
@@ -216,6 +218,7 @@ export class Turns {
       for await (const event of events) {
         if (!this.owns(live)) return
         if (event.kind === 'end') {
+          if (event.failure === 'reasoningRejected' && isLocal(live.profileId)) this.store.rejectEffort(attempt.route)
           const tokens = positive(event.inputTokens)
           if (tokens && event.status === 'completed' && tokens <= inputBudget(attempt.route)) {
             // IDs refer to the exact wire inputs only without summaries or
@@ -234,6 +237,7 @@ export class Turns {
       this.finish(live, { kind: 'end', status: 'interrupted', failure: 'disconnected' })
     } catch (error) {
       const failure = publicIssue(error, 'disconnected')
+      if (failure === 'reasoningRejected' && isLocal(live.profileId) && this.owns(live)) this.store.rejectEffort(attempt.route)
       const lost = failure === 'disconnected' || failure === 'cloudOffline'
       this.finish(live, { kind: 'end', status: lost ? 'interrupted' : 'failed', failure })
     }
@@ -321,6 +325,8 @@ export class Turns {
 
   private change(live: Live): Change {
     return { ...live.progress, sequence: this.sequence, saveFailed: live.saveFailed,
+      ...(live.progress.failure && { catalogAt: live.catalogAt }),
+      ...(live.progress.failure === 'reasoningRejected' && { reasoningRejected: { profileId: live.profileId, model: live.model } }),
       ...(live.progress.failure && accessDenied(live.progress.failure) && { invalidated: live.profileId }),
       ...(live.progress.failure === 'cloudModel' && { unavailable: { profileId: live.profileId, model: live.model } }) }
   }

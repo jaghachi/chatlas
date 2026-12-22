@@ -1,10 +1,10 @@
 import { LOCAL, type Provider, type StreamEvent } from '../../core/connections'
 import type { Capabilities, Catalog, Input, Issue, Route } from '../../core/contracts'
-import { modelBudget, positive } from '../../core/capabilities'
+import { freshReasoning, modelBudget, positive } from '../../core/capabilities'
 import { Fault, check, publicIssue } from '../../core/errors'
 import { modelName, object } from '../guards'
 import { loopback, metadata, parseObject, type Transport } from './loopback'
-import { chatControls, localLevels, publicLabel, supportsChat } from './localMetadata'
+import { chatControls, localLevels, publicLabel, rejectsEffort, supportsChat } from './localMetadata'
 
 function localName(name: unknown): name is string {
   return modelName(name) && publicLabel(name) && !/(^|[:/._-])cloud([:/._-]|$)/i.test(name)
@@ -32,6 +32,29 @@ function localRef(name: string) {
   return name + ':local'
 }
 
+// Ollama /api/show distinguishes named strings from JSON booleans. Keep
+// that distinction when the provider happens to name a level "true".
+function thinkingOptions(info: Record<string, unknown>, entry: Tag): Capabilities {
+  const thinking = object(info.thinking) ? info.thinking : {}
+  const raw: unknown[] | undefined = Array.isArray(thinking.values) ? thinking.values : undefined
+  const label = (value: unknown) => typeof value === 'boolean' ? String(value) : value
+  const advertisedEfforts = localLevels(raw?.map(label))
+  const toggles = raw?.includes(true) && raw.includes(false) && !raw.includes('true') && !raw.includes('false')
+  const choices = localLevels(raw?.filter(v => typeof v === 'string' || toggles && typeof v === 'boolean').map(label))
+  const preferred = raw?.includes(thinking.default) ? label(thinking.default) : undefined
+  const defaultEffort = advertisedEfforts?.find(level => level === preferred)
+  // https://docs.ollama.com/capabilities/thinking defines [false] as
+  // unsupported. An omitted descriptor explicitly means unknown.
+  const fixed = raw?.length && raw.every(v => v === true)
+  const unsupported = raw?.length && raw.every(v => v === false)
+  return {
+    reasoning: choices?.length ? 'configurable' : unsupported ? 'unsupported' : fixed ? 'fixed' : 'unknown',
+    reasoningSource: advertisedEfforts ? 'detail' : 'default',
+    reasoningIdentity: entry.digest, advertisedEfforts, defaultEffort,
+    efforts: choices?.length ? choices : undefined, booleanEfforts: toggles ? ['false', 'true'] : undefined
+  }
+}
+
 function describe(info: Record<string, unknown>, entry: Tag, runtimeContext?: number) {
   check(!remote(info), 'remote')
   const features = info.capabilities ?? entry.capabilities
@@ -46,23 +69,19 @@ function describe(info: Record<string, unknown>, entry: Tag, runtimeContext?: nu
   const capacity = positive(trained) ?? positive(details)
   const configured = typeof info.parameters === 'string'
     ? Number(info.parameters.match(/^num_ctx\s+(\d+)\s*$/m)?.[1]) : undefined
-  const thinking = object(info.thinking) ? info.thinking : {}
-  const effort = (v: unknown) => typeof v === 'boolean' ? String(v) : v
-  const efforts = localLevels(Array.isArray(thinking.values) ? thinking.values.map(effort) : undefined)
-  const defaultEffort = effort(thinking.default)
   const capabilities: Capabilities = {
     ...chatControls(features.includes('vision'), features.includes('tools'), info), endpoint: 'ollama', structured: true,
     architecture: capacity, maxContext: capacity, runtimeContext,
     // Ollama's localServingContextLength resolves the current server/model
     // defaults. Request options.num_ctx can override them up to the model's
     // own window. /api/ps reports the allocation for a running instance.
-    defaultContext: positive(info.serving_context_length) ?? positive(configured), efforts,
-    defaultEffort: typeof defaultEffort === 'string' && efforts?.includes(defaultEffort) ? defaultEffort : undefined
+    defaultContext: positive(info.serving_context_length) ?? positive(configured),
+    ...thinkingOptions(info, entry)
   }
   // The Go template program is never sent to the tokenizer. The shared
   // per-message framing estimate covers role separators and delimiters.
   const overhead = typeof info.system === 'string' ? Buffer.byteLength(info.system) : 0
-  return { digest: entry.digest, overhead, capabilities, efforts, ...modelBudget(capabilities, true) }
+  return { digest: entry.digest, overhead, capabilities, efforts: capabilities.efforts, ...modelBudget(capabilities, true) }
 }
 
 function decode(decoder: TextDecoder, bytes?: Uint8Array) {
@@ -90,11 +109,11 @@ async function* records(chunks: AsyncIterable<Uint8Array>) {
   if (buffer.trim()) yield parseObject(buffer)
 }
 
-export async function* parseOllama(chunks: AsyncIterable<Uint8Array>): AsyncGenerator<StreamEvent> {
+export async function* parseOllama(chunks: AsyncIterable<Uint8Array>, body?: object): AsyncGenerator<StreamEvent> {
   let reportedModel: string | undefined
   let bytes = 0
   for await (const record of records(chunks)) {
-    check(!('error' in record), 'provider')
+    if ('error' in record) throw new Fault(rejectsEffort(body, record) ? 'reasoningRejected' : 'provider')
     check(!remote(record), 'remote')
     check(typeof record.done === 'boolean', 'stream')
     if (typeof record.model === 'string' && localName(record.model.replace(/:local$/, ''))) {
@@ -169,8 +188,10 @@ export class Ollama implements Provider {
       const candidates = new Map<string, Tag>()
       let failure: Issue | undefined
       for (const tag of tags) {
-        if (installed(tag)) candidates.set(tag.name, tag)
-        else {
+        if (installed(tag)) {
+          if (candidates.has(tag.name)) excluded.push({ id: tag.name, reason: 'Duplicate model identifier.' })
+          else candidates.set(tag.name, tag)
+        } else {
           const id = object(tag) && modelName(tag.name) && publicLabel(tag.name) ? tag.name : '(invalid tag)'
           const cloud = object(tag) && (remote(tag) || id !== '(invalid tag)' && !localName(id))
           const incompatible = object(tag) &&
@@ -195,7 +216,7 @@ export class Ollama implements Provider {
         }
       }
       await Promise.all(Array.from({ length: Math.min(4, candidates.size) }, worker))
-      const models = Object.keys(capabilities).sort()
+      const models = [...candidates.keys()].filter(id => capabilities[id])
       if (!models.length) return unavailable(failure ?? 'missing', tags.length)
       return { profile: { ...LOCAL, available: true }, models, capabilities, returned: tags.length, excluded,
         efforts: Object.fromEntries(models.map(id => [id, capabilities[id]!.efforts ?? []])),
@@ -213,14 +234,17 @@ export class Ollama implements Provider {
   async *stream(route: Route, messages: readonly Input[], signal: AbortSignal) {
     check(route.profile.destination === LOCAL.destination && route.profile.id === LOCAL.id, 'profile')
     const level = route.tuning?.effort
+    const caps = route.capabilities && freshReasoning(route.capabilities, Date.now())
+    const sendLevel = level && caps?.reasoning === 'configurable' && caps.efforts?.includes(level) &&
+      caps.reasoningIdentity === route.digest
     const body = {
       model: localRef(route.model), messages, stream: true,
-      ...(level && route.efforts?.includes(level) && { think: level === 'true' ? true : level === 'false' ? false : level }),
+      ...(sendLevel && { think: caps.booleanEfforts?.includes(level) ? level === 'true' : level }),
       truncate: false, shift: false, options: { num_ctx: route.context,
         ...(route.tuning?.limit && { num_predict: route.tuning.limit }),
         ...(route.tuning && { temperature: route.tuning.temperature, top_p: route.tuning.topP, top_k: route.tuning.topK }) }
     }
     const response = await this.transport('/api/chat', body, signal)
-    yield* parseOllama(response)
+    yield* parseOllama(response, body)
   }
 }

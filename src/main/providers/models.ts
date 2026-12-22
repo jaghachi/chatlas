@@ -1,7 +1,7 @@
 import { positive, reasoningLevels, resolveCapabilities } from '../../core/capabilities'
 import type { Capabilities } from '../../core/contracts'
 import { check } from '../../core/errors'
-import { cloudModelName, object } from '../guards'
+import { cloudModelName, incompatibleType, object, sensitiveModelText } from '../guards'
 import { openAIFallback } from './openaiFallbacks'
 
 export interface Choice {
@@ -13,11 +13,9 @@ export interface Choice {
 
 export interface Exclusion { id: string; reason: string; malformed?: true }
 
-const sensitive = /\b(?:sk-|sess-|bearer\b|authorization\b|cookie\b|access[_-]?token|refresh[_-]?token|eyJ[\w-]+\.)/i
-
 function displayName(value: unknown, id: string) {
   return typeof value === 'string' && value.trim() && value.length <= 180 && value.isWellFormed() &&
-    !sensitive.test(value) && !/[\x00-\x1f\x7f@:=]/.test(value) ? value : id
+    !sensitiveModelText(value) && !/[\x00-\x1f\x7f=\\]|:\/|^\//.test(value) ? value : id
 }
 
 // Only pass protocol identifiers through. Descriptions, owners, instructions,
@@ -25,8 +23,40 @@ function displayName(value: unknown, id: string) {
 function modalities(value: unknown) {
   if (!Array.isArray(value)) return
   const list = value.filter((s): s is string =>
-    typeof s === 'string' && /^[a-z][\w.-]{0,31}$/i.test(s) && !sensitive.test(s))
+    typeof s === 'string' && /^[a-z][\w.-]{0,31}$/i.test(s) && !sensitiveModelText(s))
   return list.length || !value.length ? [...new Set(list)] : undefined
+}
+
+function reasoning(entry: Record<string, unknown>, nested: Record<string, unknown>): Capabilities {
+  const rows = [entry, nested]
+  const details = rows.map(row => row.reasoning).filter(object)
+  // A disabled control takes precedence over an obsolete or contradictory list.
+  const disabled = rows.some(row => row.supports_reasoning === false || row.reasoning === false ||
+    row.reasoning === 'unsupported') || details.some(r => r.supported === false || r.enabled === false)
+  const fixed = rows.some(row => row.supports_reasoning_effort === false || row.reasoning === 'fixed' ||
+    row.reasoning_effort === false) || details.some(r => r.configurable === false)
+  const lists = [...rows.flatMap(row => [row.supported_reasoning_levels, row.supported_reasoning_efforts,
+    row.reasoning_efforts]), ...details.flatMap(r => [r.supported_efforts, r.efforts, r.levels])]
+  let levels: string[] | undefined
+  for (const list of lists) {
+    const valid = reasoningLevels(list)
+    if (!valid) continue
+    const safe = valid.filter(s => !sensitiveModelText(s))
+    if (safe.length || !valid.length) { levels = safe; break }
+  }
+  const defaults = [...rows.flatMap(row => [row.default_reasoning_level, row.default_reasoning_effort]),
+    ...details.flatMap(r => [r.default_effort, r.default_level])]
+  const defaultEffort = disabled ? undefined : reasoningLevels(defaults)?.find(s => !sensitiveModelText(s))
+  if (!disabled && !fixed && !levels && !defaultEffort) return {}
+
+  // Ultra coordinates agents and Persistent uses a different mode. Neither
+  // is a fixed reasoning.effort for this direct Responses transport.
+  const efforts = disabled || fixed ? [] : levels?.filter(s => s !== 'ultra' && s !== 'persistent') ?? []
+  return {
+    reasoning: disabled ? 'unsupported' : efforts.length ? 'configurable' :
+      fixed || defaultEffort || levels?.length ? 'fixed' : 'unknown',
+    reasoningSource: 'catalog', efforts, advertisedEfforts: levels, defaultEffort
+  }
 }
 
 function fields(entry: Record<string, unknown>, plan: boolean) {
@@ -35,22 +65,21 @@ function fields(entry: Record<string, unknown>, plan: boolean) {
   const parameters = read('supported_parameters')
   const features = read('supported_features') ?? entry.capabilities
   const support = (...names: string[]) => {
+    const flags = names.flatMap(name => [entry['supports_' + name], nested['supports_' + name], nested[name]])
+    if (flags.includes(false)) return false
+    if (flags.includes(true)) return true
     for (const name of names) {
-      const value = read('supports_' + name) ?? nested[name]
-      if (typeof value === 'boolean') return value
       if (Array.isArray(features) && features.includes(name)) return true
       if (Array.isArray(parameters) && parameters.includes(name)) return true
     }
   }
 
-  const endpoints = read('supported_endpoints') ?? read('endpoints')
+  const endpoints = read('supported_endpoints') ?? read('endpoints') ?? read('supported_interfaces')
   const responses = support('responses', 'responses_api')
   const hasEndpoint = Array.isArray(endpoints) ?
-    endpoints.some(path => typeof path === 'string' && /^\/?(?:v1\/)?responses\/?$/.test(path)) : undefined
+    endpoints.some(path => typeof path === 'string' && /^\/?(?:v1\/)?responses\/?$/i.test(path)) : undefined
   const inputs = read('input_modalities')
   const outputs = read('output_modalities')
-  const levels = reasoningLevels(read('supported_reasoning_levels')) ?? reasoningLevels(read('supported_reasoning_efforts'))
-  const defaultLevel = read('default_reasoning_level') ?? read('default_reasoning_effort')
   const percent = positive(read('effective_context_window_percent'))
   const window = positive(read('context_window')) ?? positive(read('context_length'))
   const context = positive(read('default_context_window'))
@@ -67,11 +96,7 @@ function fields(entry: Record<string, unknown>, plan: boolean) {
     effectivePercent: percent && percent <= 100 ? percent : undefined,
     maxInput: positive(read('max_input_tokens')),
     maxOutput: positive(read('max_output_tokens')),
-    advertisedEfforts: levels?.filter(level => !sensitive.test(level)),
-    // Ultra orchestrates agents and Persistent requires another reasoning
-    // mode. Neither can be sent as a fixed reasoning.effort on this transport.
-    efforts: levels?.filter(level => !sensitive.test(level) && level !== 'ultra' && level !== 'persistent'),
-    defaultEffort: reasoningLevels([defaultLevel])?.find(level => !sensitive.test(level)),
+    ...reasoning(entry, nested),
     // The direct ChatGPT plan transport forbids these fields even if the
     // underlying model accepts them on the separately billed API route.
     temperature: !plan && support('temperature'), topP: !plan && support('top_p'),
@@ -80,7 +105,8 @@ function fields(entry: Record<string, unknown>, plan: boolean) {
     structured: support('structured_outputs', 'structured_output'), vision: support('vision', 'image_input')
   }
   detected.vision ??= detected.inputs?.includes('image')
-  const malformed = (endpoints != null && !Array.isArray(endpoints)) ||
+  const malformed = (endpoints != null && (!Array.isArray(endpoints) ||
+    (endpoints.length > 0 && !endpoints.some(path => typeof path === 'string' && path.trim())))) ||
     (inputs != null && !detected.inputs) || (outputs != null && !detected.outputs)
   return { detected, malformed, incompatible: responses === false || hasEndpoint === false }
 }
@@ -90,7 +116,7 @@ function choices(rows: unknown, plan: boolean, excluded: Exclusion[]) {
   const selected = new Map<string, Choice>()
   for (const [index, row] of rows.entries()) {
     const raw: unknown = object(row) && (plan ? row.slug : row.id)
-    if (!object(row) || !cloudModelName(raw) || sensitive.test(raw)) {
+    if (!object(row) || !cloudModelName(raw)) {
       excluded.push({ id: 'Entry ' + (index + 1), reason: 'Missing or invalid model identifier.', malformed: true })
       continue
     }
@@ -106,11 +132,22 @@ function choices(rows: unknown, plan: boolean, excluded: Exclusion[]) {
       reject('Not a model record.', true)
       continue
     }
-    if (plan && row.visibility !== 'list') {
-      reject('Not listed for this ChatGPT account.', typeof row.visibility !== 'string')
+    if (plan && typeof row.visibility !== 'string') {
+      reject('Missing or invalid ChatGPT model visibility.', true)
       continue
     }
-    if (row.available === false || row.disabled === true || row.status === 'disabled' || row.status === 'retired') {
+    if ((plan && row.visibility !== 'list') || row.hidden === true || row.visible === false ||
+        row.visibility === 'hide' || row.visibility === 'hidden' || row.visibility === 'unlisted') {
+      reject('Hidden or unlisted for this connection.')
+      continue
+    }
+    if (row.eligible === false || row.is_eligible === false || row.has_access === false ||
+        (!plan && row.supported_in_api === false)) {
+      reject('This connection is not eligible for the model.')
+      continue
+    }
+    if (row.available === false || row.disabled === true || row.enabled === false ||
+        row.status === 'disabled' || row.status === 'retired' || row.status === 'unavailable') {
       reject('The provider marked this model unavailable.')
       continue
     }
@@ -120,6 +157,10 @@ function choices(rows: unknown, plan: boolean, excluded: Exclusion[]) {
         reject(Number.isFinite(date) ? 'Model has shut down.' : 'Invalid shutdown date.', !Number.isFinite(date))
         continue
       }
+    }
+    if (incompatibleType(row)) {
+      reject('Provider reports a model type incompatible with text chat.')
+      continue
     }
     const { detected, malformed, incompatible } = fields(row, plan)
     if (malformed) {
@@ -133,8 +174,6 @@ function choices(rows: unknown, plan: boolean, excluded: Exclusion[]) {
     else if (inputs && !inputs.includes('text')) reject('The model does not accept text.')
     else if (outputs && !outputs.includes('text')) reject('The model does not generate text.')
     else if (!endpoint) reject('Responses API compatibility is unverified. The catalog supplied no supported endpoint.')
-    else if (!streaming) reject('Streaming support is unverified.')
-    else if (!plan && (!inputs || !outputs)) reject('Text input and output support is unverified.')
     else selected.set(id, { id, name: displayName(row.display_name ?? row.name, id), capabilities, efforts: efforts ?? [] })
   }
   return [...selected.values()]

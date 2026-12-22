@@ -3,13 +3,24 @@ import type { StreamEvent } from '../../core/connections'
 import type { Input, Issue, Tuning } from '../../core/contracts'
 import { check, Fault } from '../../core/errors'
 import { positive } from '../../core/capabilities'
-import { object } from '../guards'
+import { cloudModelName, object } from '../guards'
 import { API, discardBody, json, request, type Transport } from './http'
 import { apiModels, planModels, type Exclusion } from './models'
 
-function failure(value: unknown, plan: boolean, status?: number): Issue {
+const parameterErrors = new Set(['unsupported_value', 'unsupported_parameter', 'unknown_parameter', 'invalid_parameter',
+  'invalid_value', 'invalid_request_error', 'subscription_sharing_unsupported_capability'])
+
+function failure(value: unknown, plan: boolean, status?: number, sentEffort = false): Issue {
   const error = object(value) && object(value.error) ? value.error : value
   const code = object(error) ? error.code ?? error.type : null
+  // Only structured rejections for the parameter actually sent invalidate
+  // the selection. Never classify by untrusted human-readable error text.
+  if (sentEffort && object(error) && (status === undefined || status === 400 || status === 422)) {
+    const target = error.param === 'reasoning' || error.param === 'reasoning.effort' ||
+      error.param === 'reasoning_effort' || error.param === 'reasoning[effort]'
+    if (code === 'unsupported_reasoning_effort' || code === 'invalid_reasoning_effort' ||
+        (target && (code == null || (typeof code === 'string' && parameterErrors.has(code))))) return 'reasoningRejected'
+  }
   if (plan) {
     switch (code) {
       case 'subscription_sharing_user_not_eligible': return 'planUnsupported'
@@ -49,10 +60,10 @@ function failure(value: unknown, plan: boolean, status?: number): Issue {
   return 'cloudError'
 }
 
-async function accepted(response: Response, plan: boolean) {
+async function accepted(response: Response, plan: boolean, sentEffort = false) {
   if (response.ok) return
   const body: unknown = await response.json().catch(() => null)
-  throw new Fault(failure(body, plan, response.status))
+  throw new Fault(failure(body, plan, response.status, sentEffort))
 }
 
 async function* sse(body: ReadableStream<Uint8Array>) {
@@ -117,7 +128,7 @@ function safeText(value: unknown): asserts value is string {
 
 const maxTextBytes = 4 * 1024 * 1024
 
-async function* events(body: ReadableStream<Uint8Array>, plan: boolean): AsyncGenerator<StreamEvent> {
+async function* events(body: ReadableStream<Uint8Array>, plan: boolean, sentEffort: boolean, token: string): AsyncGenerator<StreamEvent> {
   let text = ''
   let bytes = 0
   let refused = false
@@ -127,7 +138,7 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean): AsyncGe
   let reportedModel: string | undefined
   for await (const event of sse(body)) {
     const response = object(event.response) ? event.response : undefined
-    if (typeof response?.model === 'string' && /^(?:gpt-|o\d)[a-zA-Z0-9._-]{1,100}$/.test(response.model)) {
+    if (cloudModelName(response?.model) && !response.model.includes(token)) {
       reportedModel = response.model
     }
     switch (event.type) {
@@ -159,7 +170,7 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean): AsyncGe
       case 'error':
       case 'response.error':
       case 'response.failed':
-        yield { kind: 'end', status: 'failed', failure: failure(response ?? event, plan), reportedModel }
+        yield { kind: 'end', status: 'failed', failure: failure(response ?? event, plan, undefined, sentEffort), reportedModel }
         return
       case 'response.incomplete':
       case 'response.completed': {
@@ -252,7 +263,8 @@ export class Responses {
         reasoning: tuning?.effort ? { effort: tuning.effort } : undefined,
         ...(!plan && { max_output_tokens: tuning?.limit, temperature: tuning?.temperature, top_p: tuning?.topP }) })
     }, 10 * 60_000)
-    await accepted(response, plan)
+    const sentEffort = Boolean(tuning?.effort)
+    await accepted(response, plan, sentEffort)
     // The ChatGPT plan route can omit Content-Type on a valid SSE response.
     // An explicit incompatible type is still an error on either route.
     const type = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
@@ -260,6 +272,6 @@ export class Responses {
       await discardBody(response)
       throw new Fault('cloudStream')
     }
-    yield* events(response.body, plan)
+    yield* events(response.body, plan, sentEffort, token)
   }
 }

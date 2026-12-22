@@ -9,9 +9,9 @@ import { Vault } from '../src/main/credentials/vault'
 import { API, type Transport } from '../src/main/providers/http'
 import { OpenAIConnections } from '../src/main/providers/openai'
 import { Responses } from '../src/main/providers/responses'
-import { catalogLifetime } from '../src/core/capabilities'
+import { catalogLifetime, configuredRoute, reasoningSource, reasoningState, validTuning } from '../src/core/capabilities'
 import { LOCAL } from '../src/core/connections'
-import { temporary } from './helpers'
+import { route, temporary } from './helpers'
 import { planFixture } from './plan'
 
 const model = 'gpt-6.3-astra'
@@ -62,6 +62,102 @@ function fixture(t: TestContext, oauth = new OAuth(unexpected, unexpected)) {
   return { cloud, id, server, filename: db.filename, reopen: () => { cloud.close(); return connect(db.reopen()) } }
 }
 
+test('a live catalog with missing effort metadata uses recent evidence before the registry without renewing it', async t => {
+  const { cloud, server, id } = fixture(t)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  server.respond = async () => Response.json({ data: [{ id: model, context_window: 600000,
+    supported_reasoning_levels: ['future', 'high'], default_reasoning_level: 'future' }] })
+  const original = await cloud.catalog(id)
+  assert.equal(reasoningSource(original.capabilities![model]!), 'catalog')
+  now += 12000
+  server.respond = async () => live()
+  const next = await cloud.catalog(id)
+  const c = next.capabilities![model]!
+  assert.ok(!next.cached)
+  assert.equal(c.providerContext, 700000)
+  assert.equal(reasoningSource(c), 'cache')
+  assert.equal(c.reasoningAt, original.refreshedAt)
+  assert.deepEqual(c.efforts, ['future', 'high'])
+  assert.equal(c.defaultEffort, 'future')
+  assert.ok(!c.fallback?.includes('efforts'))
+  const fresh = cloud.resolve(id, model)
+  assert.equal(configuredRoute(fresh, { effort: 'future' }).context, 700000)
+  const second = cloud.saveKey({ profileId: null, label: 'Separate key', key: 'isolated-key' })
+  assert.equal(reasoningSource((await cloud.catalog(second.id)).capabilities![model]!), 'registry')
+  now = original.refreshedAt! + catalogLifetime
+  assert.equal(cloud.resolve(id, model).efforts, undefined)
+  const expired = (await cloud.catalog(id)).capabilities![model]!
+  assert.equal(reasoningSource(expired), 'registry')
+  assert.ok(!expired.efforts!.includes('future'))
+  server.respond = async () => Response.json({ data: [{ id: model, supports_reasoning: false }] })
+  const disabled = (await cloud.catalog(id)).capabilities![model]!
+  assert.equal(reasoningState(disabled), 'unsupported')
+  assert.deepEqual(validTuning(disabled, { effort: 'high' }), {})
+})
+
+test('OAuth Codex rejection is scoped, never replayed or billed to the configured API key, and survives outage', async t => {
+  const { oauth } = await planFixture()
+  const { cloud, server, id } = fixture(t, oauth)
+  const slug = 'codex-next'
+  const plan = (await cloud.signIn(null, false)).profile.id
+  const calls: string[] = []
+  const delivered: { model: string; reasoning?: unknown }[] = []
+  server.respond = async (url, init) => {
+    calls.push(url)
+    if (url.endsWith('/models')) return Response.json({ models: [
+      { slug, visibility: 'list', context_window: 350000, supported_reasoning_levels: ['future', 'low'] },
+      { slug: 'other', visibility: 'list', context_window: 100000, supported_reasoning_levels: ['future', 'high'] }
+    ] })
+    delivered.push(JSON.parse(String(init.body)))
+    return Response.json({ error: { code: 'unsupported_value', param: 'reasoning.effort', message: 'private' } }, { status: 400 })
+  }
+  const catalog = await cloud.catalog(plan)
+  assert.deepEqual(catalog.models, [slug, 'other'])
+  const target = configuredRoute(cloud.resolve(plan, slug), { effort: 'future' })
+  assert.equal(target.profile.authorization, 'oauth')
+  await assert.rejects(cloud.stream(target, [{ role: 'user', content: 'test' }],
+    new AbortController().signal).next(), { issue: 'reasoningRejected' })
+  assert.deepEqual(calls, [API + '/models', API + '/responses'])
+  assert.equal(delivered[0]?.model, slug)
+  assert.deepEqual(delivered[0]?.reasoning, { effort: 'future' })
+  assert.equal(cloud.resolve(plan, slug).capabilities?.reasoningSource, 'rejected')
+  assert.deepEqual(cloud.resolve(plan, slug).efforts, [])
+  assert.deepEqual(cloud.resolve(plan, 'other').efforts, ['future', 'high'])
+  assert.equal(configuredRoute(cloud.resolve(plan, slug)).tuning, undefined)
+  assert.throws(() => cloud.resolve(id, slug), { issue: 'cloudModel' })
+  server.respond = async () => outage()
+  const cached = await cloud.catalog(plan)
+  assert.ok(cached.cached)
+  assert.equal(cached.capabilities![slug]?.reasoningSource, 'rejected')
+  assert.ok(!JSON.stringify(cached).includes('private'))
+  server.respond = async () => Response.json({ models: [{ slug, visibility: 'list', context_window: 350000,
+    supported_reasoning_levels: ['new', 'low'] }] })
+  assert.deepEqual((await cloud.catalog(plan)).capabilities![slug]?.efforts, ['new','low'])
+})
+
+test('local detail cache requires the same model digest, provider and inference endpoint', t => {
+  const { store } = temporary(t)
+  const profile = route.profile
+  const id = route.model
+  const caps = { endpoint: 'ollama', reasoning: 'configurable', reasoningSource: 'detail',
+    reasoningIdentity: 'digest-one', efforts: ['false','true'], booleanEfforts: ['false','true'] } as const
+  store.recordCatalog({ profile, issue: null, models: [id], capabilities: { [id]: {
+    ...caps, efforts: [...caps.efforts], booleanEfforts: [...caps.booleanEfforts] } } })
+  const base = { ...route, capabilities: { endpoint: 'ollama' as const, reasoningIdentity: 'digest-one' } }
+  const resolved = store.localReasoning(base)
+  assert.deepEqual(resolved.capabilities?.booleanEfforts, ['false','true'])
+  assert.equal(resolved.capabilities?.reasoningSource, 'cache')
+  for (const changed of [
+    { ...base, model: 'other' },
+    { ...base, capabilities: { ...base.capabilities, reasoningIdentity: 'digest-two' } },
+    { ...base, capabilities: { ...base.capabilities, endpoint: 'chat' as const } },
+    { ...base, profile: { ...profile, destination: profile.destination + '/different' } }
+  ]) assert.equal(store.localReasoning(changed).capabilities?.efforts, undefined)
+  const fixed = { ...base, capabilities: { ...base.capabilities, reasoning: 'fixed' as const } }
+  assert.equal(store.localReasoning(fixed).capabilities?.reasoning, 'fixed')
+})
+
 test('model pagination deduplicates across pages and rejects incomplete or looping pages', async t => {
   const { cloud, server, id } = fixture(t)
   const urls: string[] = []
@@ -85,12 +181,34 @@ test('model pagination deduplicates across pages and rejects incomplete or loopi
   }
 })
 
+test('a malformed sibling cannot mask a new model or restore a hidden model, even during a later outage', async t => {
+  const { oauth } = await planFixture()
+  const { cloud, server } = fixture(t, oauth)
+  const id = (await cloud.signIn(null, false)).profile.id
+  const visible = (slug: string) => ({ slug, visibility: 'list', supported_reasoning_levels: ['low', 'high'] })
+  server.respond = async () => Response.json({ models: [visible('codex-a'), visible('b'), visible('c')] })
+  const original = await cloud.catalog(id)
+  server.respond = async () => Response.json({ models: [
+    { slug: 'codex-a', visibility: 'hide' }, null, visible('codex-new'), { ...visible('b'), supports_reasoning: false }
+  ] })
+  const partial = await cloud.catalog(id)
+  assert.equal(partial.issue, 'malformedCatalog')
+  assert.deepEqual(partial.models, ['codex-new', 'b'])
+  assert.throws(() => cloud.resolve(id, 'codex-a'), { issue: 'cloudModel' })
+  server.respond = async () => outage()
+  const cached = await cloud.catalog(id)
+  assert.ok(cached.cached)
+  assert.equal(cached.refreshedAt, original.refreshedAt)
+  assert.deepEqual(cached.models, ['b', 'c'])
+  assert.deepEqual(cloud.resolve(id, 'b').efforts, [])
+})
+
 test('catalog survives reopening, outage, malformed metadata and a bounded timeout without extending freshness', async t => {
   const f = fixture(t)
   const good = await f.cloud.catalog(f.id)
   assert.ok(good.refreshedAt)
   const cloud = f.reopen()
-  for (const response of [outage(), new Response('{'), Response.json({ data: [{ id: 'gpt-4o' }, null] })]) {
+  for (const response of [outage(), new Response('{'), Response.json({ data: [null] })]) {
     f.server.respond = async () => response
     const cached = await cloud.catalog(f.id)
     assert.equal(cached.issue, response.ok ? 'malformedCatalog' : 'cloudBusy')
@@ -137,6 +255,24 @@ test('corrupt persisted metadata is ignored and the next valid discovery repairs
   assert.deepEqual((await cloud.catalog(id)).models, [model])
   server.respond = async () => outage()
   assert.equal((await cloud.catalog(id)).cached, true)
+})
+
+test('a slow catalog response cannot replace a newer selection or its saved reasoning levels', async t => {
+  const { cloud, server, id } = fixture(t)
+  const started = Promise.withResolvers<void>()
+  const pending = Promise.withResolvers<Response>()
+  server.respond = async () => { started.resolve(); return pending.promise }
+  const slow = cloud.catalog(id)
+  await started.promise
+  server.respond = async () => Response.json({ data: [
+    { id: 'Nouveau:2', supported_endpoints: ['responses'], supported_reasoning_efforts: ['high+', 'deep:v2'] }
+  ] })
+  assert.deepEqual((await cloud.catalog(id)).models, ['Nouveau:2'])
+  pending.resolve(live())
+  await assert.rejects(slow, { issue: 'changed' })
+  assert.deepEqual(cloud.resolve(id, 'Nouveau:2').efforts, ['high+', 'deep:v2'])
+  server.respond = async () => outage()
+  assert.deepEqual((await cloud.catalog(id)).models, ['Nouveau:2'])
 })
 
 test('API key replacement isolates cached limits and invalidates in-flight lookups', async t => {

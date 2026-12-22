@@ -56,6 +56,8 @@ function discover(body: Record<string, unknown>) {
     const advertisedEfforts = localLevels(reasoning.allowed_options)
     const defaultEffort = typeof reasoning.default === 'string' && advertisedEfforts?.includes(reasoning.default)
       ? reasoning.default : undefined
+    const disabled = features.reasoning === false || entry.supports_reasoning === false ||
+      advertisedEfforts?.length === 1 && advertisedEfforts[0] === 'off'
     for (const loaded of entry.loaded_instances) {
       if (!object(loaded) || !lmIdentifier(loaded.id)) {
         excluded.push({ id: key, reason: 'Missing or invalid instance identifier.' })
@@ -77,7 +79,10 @@ function discover(body: Record<string, unknown>) {
         runtimeContext: object(loaded.config) ? positive(loaded.config.context_length) : undefined,
         // /v1/chat/completions supports explicit history. Its documented
         // parameters do not include the native /api/v1/chat reasoning flag.
-        advertisedEfforts, defaultEffort
+        advertisedEfforts, defaultEffort,
+        reasoning: disabled ? 'unsupported' : advertisedEfforts?.length ? 'fixed' : 'unknown',
+        reasoningSource: disabled || advertisedEfforts ? 'catalog' : 'default',
+        reasoningIdentity: createHash('sha256').update(JSON.stringify([key, id, entry.selected_variant])).digest('hex')
       }
       const digest = createHash('sha256').update(JSON.stringify([key, id, entry.selected_variant, capabilities])).digest('hex')
       if (instances.has(id) && instances.get(id)!.digest !== digest) {

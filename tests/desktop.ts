@@ -249,6 +249,40 @@ test('leaving during local AI summary preparation discards the late review witho
   } finally { gate.resolve(); await close() }
 })
 
+test('cloud catalog expiry waits for authorized draft use and refreshes only once', async t => {
+  await stub(t)
+  const { page, app, close } = await desktop(temporaryProfile(t))
+  try {
+    await page.getByRole('meter').waitFor()
+    const id = randomUUID()
+    const calls = await app.evaluateHandle(({ ipcMain }, id) => {
+      const requests: string[] = []
+      const profile: Profile = { id, label: 'Test plan', provider: 'openai', destination: 'fixture.invalid',
+        authorization: 'oauth', available: true, usage: 'Test', account: 'Account 1' }
+      for (const name of ['profiles','models','budget']) ipcMain.removeHandler('chatlas:' + name)
+      ipcMain.handle('chatlas:profiles', () => ({ ok: true, value: [profile] }))
+      ipcMain.handle('chatlas:budget', () => ({ ok: true, value: { context: 8000, reserve: 100, overhead: 0 } }))
+      ipcMain.handle('chatlas:models', (_, key) => {
+        requests.push(key)
+        return { ok: true, value: {
+          profile, models: ['codex-test'], issue: null,
+          refreshedAt: Date.now() - (requests.length === 1 ? 86_400_000 - 900 : 0),
+          capabilities: { 'codex-test': { endpoint: 'responses', providerContext: 8000 } }
+        } }
+      })
+      return requests
+    }, id)
+    await button(page, 'Refresh models').click()
+    await page.getByLabel('Connection', { exact: true }).selectOption(id)
+    await page.getByText('The saved model catalog has expired.', { exact: false }).waitFor()
+    assert.deepEqual(await calls.jsonValue(), [id])
+    await page.fill('.composer textarea', 'Draft only')
+    await page.getByRole('meter').waitFor()
+    assert.deepEqual(await calls.jsonValue(), [id, id])
+    assert.equal(await page.getByLabel('Model', { exact: true }).inputValue(), 'codex-test')
+  } finally { await close() }
+})
+
 test('one Send or Enter starts a remote request, preview remains optional and cancel preserves the draft', async t => {
   await stub(t)
   const { page, app, close } = await desktop(temporaryProfile(t))

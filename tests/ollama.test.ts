@@ -190,7 +190,9 @@ test('Ollama discovers runtime, configured and architectural context separately 
   const list = await local.catalog()
   assert.equal(list.returned, 3)
   assert.deepEqual(list.models, [valid.name])
-  assert.equal(list.excluded?.[0]?.id, 'embed')
+  assert.equal(list.excluded?.length, 2)
+  assert.ok(list.excluded?.some(item => item.id === 'embed'))
+  assert.ok(list.excluded?.some(item => item.id === valid.name && /Duplicate/.test(item.reason)))
   assert.ok(!JSON.stringify(list).includes('private'))
   const data = list.capabilities![valid.name]!
   assert.equal(data.architecture, 32768)
@@ -222,4 +224,94 @@ test('Ollama keeps text models with unknown capacity visible, manual configurati
   const found = { ...route, ...await provider.inspect(valid.name), model: valid.name }
   assert.throws(() => configuredRoute(found), { issue: 'unknownBudget' })
   assert.equal(configuredRoute(found, { context: 500000 }).context, 500000)
+})
+
+test('Ollama keeps missing, disabled, fixed, toggle and model-defined thinking distinct, including exact wire types', async () => {
+  const sent: object[] = []
+  let thinking: unknown
+  let error: string | undefined
+  const local = new Ollama(async (path, body) => {
+    const reply = (value: unknown) => chunks(JSON.stringify(value))
+    if (path === '/api/tags') return reply({ models: [valid] })
+    if (path === '/api/ps') return reply({ models: [] })
+    if (path === '/api/show') return reply({ ...details, thinking })
+    sent.push(body!)
+    return reply(error ? { error } : { done: true, done_reason: 'stop' })
+  })
+  async function inspect() {
+    const catalog = await local.catalog()
+    assert.deepEqual(catalog.models, [valid.name])
+    return catalog.capabilities![valid.name]!
+  }
+  async function send(effort?: string) {
+    const found = { ...route, ...await local.inspect(valid.name), model: valid.name }
+    return collect(local.stream(configuredRoute(found, effort ? { effort } : {}), [], signal()))
+  }
+  for (const [descriptor, state] of [
+    [undefined, 'unknown'], [null, 'unknown'], [{ values: [false], default: false }, 'unsupported'],
+    [{ values: [true], default: true }, 'fixed'], [{ values: [null, 1, 'sk-hidden', { effort: 'unsafe' }] }, 'unknown']
+  ] as const) {
+    thinking = descriptor
+    const caps = await inspect()
+    assert.equal(caps.reasoning, state)
+    assert.equal(caps.efforts, undefined)
+    assert.ok(!JSON.stringify(caps).includes('hidden'))
+    await send()
+    assert.ok(!Object.hasOwn(sent.at(-1)!, 'think'))
+  }
+  thinking = { values: ['true', 'false', 'Level-42', 'Level-42'], default: 'false' }
+  const named = await inspect()
+  assert.equal(named.reasoning, 'configurable')
+  assert.equal(named.reasoningSource, 'detail')
+  assert.deepEqual(named.efforts, ['true', 'false', 'Level-42'])
+  await send('false')
+  assert.equal((sent.at(-1) as { think: unknown }).think, 'false')
+  thinking = { values: ['Level-42'] }
+  await send('Level-42')
+  assert.equal((sent.at(-1) as { think: unknown }).think, 'Level-42')
+  thinking = { values: [true, false], default: true }
+  await send('true')
+  assert.equal((sent.at(-1) as { think: unknown }).think, true)
+  error = 'invalid think value: private-data'
+  const before = sent.length
+  await assert.rejects(send('true'), error => error instanceof Fault && error.issue === 'reasoningRejected' &&
+    !error.message.includes('private-data'))
+  assert.equal(sent.length, before + 1)
+  await assert.rejects(send(), { issue: 'provider' })
+  error = 'invalid temperature'
+  await assert.rejects(send('false'), { issue: 'provider' })
+})
+
+test('Ollama reuses validated cached thinking only for the same model digest', async t => {
+  const { store } = temporary(t)
+  let digest = valid.digest
+  let thinking: unknown = { values: [true, false] }
+  const sent: object[] = []
+  const local = new Ollama(async (path, body) => {
+    const reply = (value: unknown) => chunks(JSON.stringify(value))
+    if (path === '/api/tags') return reply({ models: [{ ...valid, digest }] })
+    if (path === '/api/ps') return reply({ models: [] })
+    if (path === '/api/show') return reply({ ...details, thinking })
+    sent.push(body!)
+    return reply({ done: true, done_reason: 'stop' })
+  })
+  const connections = new Connections(store, local)
+  const first = await connections.catalog('ollama')
+  thinking = undefined
+  const cached = await connections.catalog('ollama')
+  const caps = cached.capabilities![valid.name]!
+  assert.equal(caps.reasoningSource, 'cache')
+  assert.equal(caps.reasoningAt, first.refreshedAt)
+  const next = await connections.resolve('ollama', valid.name, { effort: 'false' })
+  await collect(connections.stream(next, [], signal()))
+  assert.equal((sent[0] as { think: unknown }).think, false)
+  digest = 'd'.repeat(64)
+  const replaced = await connections.resolve('ollama', valid.name)
+  assert.equal(replaced.capabilities?.reasoning, 'unknown')
+  assert.equal(replaced.capabilities?.efforts, undefined)
+  digest = valid.digest
+  thinking = { values: [false] }
+  const disabled = await connections.resolve('ollama', valid.name)
+  assert.equal(disabled.capabilities?.reasoning, 'unsupported')
+  assert.equal(disabled.capabilities?.efforts, undefined)
 })

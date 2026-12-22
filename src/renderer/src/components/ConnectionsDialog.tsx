@@ -46,8 +46,7 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
     if (!onUse || workspace.prefs.provider === 'chatgpt') { useProfile(id); return }
     // Managing an account in Settings must not replace a different default.
     setWelcome(undefined)
-    workspace.acceptCatalog(id)
-    if (workspace.profileId === id) workspace.refresh()
+    void workspace.fetchModels(id)
   }
 
   function dismiss() {
@@ -65,9 +64,9 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
       const enablePlan = selected?.planState === 'noPlan' || selected?.planState === 'denied'
       const result = unwrap(await api.signIn({ profileId: account || null, enablePlan }))
       setAccount(result.profile.id)
+      workspace.acceptCatalog(result.profile.id)
       await workspace.loadProfiles()
       if (!result.profile.available) {
-        workspace.acceptCatalog(result.profile.id)
         setIssue('noPlan')
       } else if (result.welcome) setWelcome(result.profile)
       else signedIn(result.profile.id)

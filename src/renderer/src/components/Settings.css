@@ -78,6 +78,12 @@
 .discovery h4 { margin: 12px 0 4px; }
 .discovery ul { max-height: 200px; overflow: auto; list-style: none; }
 .discovery li + li { margin-top: 5px; }
+.discovery .codex-status { background: var(--faint); margin-top: 12px; padding: 10px 12px; border-radius: 8px; }
+.codex-status h4 { margin-top: 0; }
+.reasoning-list li { display: grid; grid-template-columns: 2fr 3fr; gap: 3px 16px; }
+.reasoning-list li + li { border-top: var(--line); padding-top: 6px; }
+.reasoning-list span { grid-column: 2; }
+.effort-warning button { color: var(--accent); padding: 0 5px; min-height: 0; }
 .composer-tools .effort { max-width: 80px; overflow: hidden; }
 .tuning-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .canvas-defaults > div { display: grid; gap: 12px; }

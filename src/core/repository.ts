@@ -37,6 +37,8 @@ export interface Repository {
   saveView(conversationId: string, view: View): void
   profiles(): Profile[]
   recordCatalog(catalog: Catalog): Catalog
+  localReasoning(route: Route): Route
+  rejectEffort(route: Route): void
   setAvailability(profileId: string, available: boolean): void
   byOperation(operationId: string): Attempt | null
   hasOpen(conversationId: string): boolean

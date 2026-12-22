@@ -55,6 +55,78 @@ function stream(source: string) {
   }), { headers: { 'content-type': 'text/event-stream; charset=utf-8' } })
 }
 
+async function collect(source: AsyncIterable<StreamEvent>) {
+  const events: StreamEvent[] = []
+  for await (const event of source) events.push(event)
+  return events
+}
+
+test('one list request discovers compatible future models without per-model or inference probes', async () => {
+  const calls: string[] = []
+  const responses = new Responses(async (url, init) => {
+    calls.push(init.method + ' ' + url)
+    return Response.json({
+      data: [{ id: 'unverified' }, { id: 'next-codex', supports_responses: true }],
+      models: [{ slug: 'codex-preview', visibility: 'list' }, { slug: 'hidden', visibility: 'hide' }]
+    })
+  })
+  const signal = new AbortController().signal
+  const api = await responses.discover('fixture', signal, false)
+  const plan = await responses.discover('fixture', signal, true)
+  assert.deepEqual(api.choices.map(m => m.id), ['next-codex'])
+  assert.deepEqual(plan.choices.map(m => m.id), ['codex-preview'])
+  assert.deepEqual(calls, ['GET ' + API + '/models', 'GET ' + API + '/models'])
+})
+
+test('only explicit effort rejections invalidate effort, never retry or disclose private error text', async () => {
+  const signal = new AbortController().signal
+  const errors: [string, string, boolean, boolean, Issue][] = [
+    ['unsupported_value', 'reasoning.effort', false, true, 'reasoningRejected'],
+    ['unsupported_parameter', 'reasoning', false, true, 'reasoningRejected'],
+    ['subscription_sharing_unsupported_capability', 'reasoning.effort', true, true, 'reasoningRejected'],
+    ['subscription_sharing_unsupported_capability', 'model', true, true, 'cloudModel'],
+    ['subscription_sharing_unsupported_capability', 'reasoning.effort', true, false, 'planFeature'],
+    ['unsupported_value', 'reasoning.effort', false, false, 'cloudError'],
+    ['invalid_request_error', 'temperature', false, true, 'cloudError'],
+    ['server_error', 'reasoning.effort', false, true, 'cloudBusy']
+  ]
+  for (const [code, param, plan, explicit, issue] of errors) {
+    const error = { code, param, message: 'private error about reasoning.effort' }
+    for (const reply of [
+      Response.json({ error }, { status: 400 }),
+      stream(frame('response.failed', { response: { error } })),
+      stream(frame('error', error))
+    ]) {
+      const calls: unknown[] = []
+      const responses = new Responses(async (_, init) => {
+        calls.push(JSON.parse(String(init.body)).reasoning)
+        return reply
+      })
+      const events = collect(responses.stream('fixture', 'future', [], signal, plan,
+        explicit ? { effort: 'next-level' } : {}))
+      if (reply.ok) {
+        const result = await events
+        const last = result.at(-1)
+        assert.ok(last?.kind === 'end' && last.status === 'failed')
+        assert.equal(last.failure, issue)
+        assert.ok(!JSON.stringify(result).includes('private'))
+      } else await assert.rejects(events, { issue })
+      assert.deepEqual(calls, [explicit ? { effort: 'next-level' } : undefined])
+    }
+  }
+})
+
+test('reported model preserves valid future namespaces and rejects reflected credentials', async () => {
+  const token = 'fixture-opaque-credential'
+  for (const model of ['vendor/next-codex:rev+2', token, 'sk-private']) {
+    const responses = new Responses(async () => stream(frame('response.completed', {
+      response: { status: 'completed', model, output: [message('ok')] }
+    })))
+    const result = await collect(responses.stream(token, 'future', [], new AbortController().signal))
+    assert.equal(result.at(-1)?.reportedModel, model.startsWith('vendor/') ? model : undefined)
+  }
+})
+
 test('Responses SSE across byte boundaries, terminal reconciliation and sanitized errors', async () => {
   const prefix = frame('response.reasoning_text.delta', { delta: 'hidden' }) + delta('π🤖')
   const cases: [string, string, Issue | undefined][] = [
@@ -73,8 +145,7 @@ test('Responses SSE across byte boundaries, terminal reconciliation and sanitize
   const signal = new AbortController().signal
   for (const [data, text, issue] of cases) {
     const responses = new Responses(async () => stream(data))
-    const events: StreamEvent[] = []
-    for await (const event of responses.stream('fixture', 'gpt-5-mini', [], signal)) events.push(event)
+    const events = await collect(responses.stream('fixture', 'gpt-5-mini', [], signal))
     assert.equal(events.map(e => e.kind === 'text' ? e.text : '').join(''), text)
     const last = events.at(-1)
     assert.ok(last?.kind === 'end')

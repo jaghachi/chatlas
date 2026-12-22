@@ -11,7 +11,8 @@ export async function studioStub(t: TestContext) {
     requests: [] as { model: string; messages: Input[]; stream: boolean; max_tokens: number; enable_tools: boolean }[],
     loads: [] as string[], auth: [] as string[], aborts: 0, progress: null as number | null,
     holdLoad: undefined as Promise<void> | undefined, localFolder: false, variant: null as string | null,
-    extraStatus: {} as Record<string, unknown>, holdStatus: undefined as Promise<void> | undefined
+    extraStatus: {} as Record<string, unknown>, holdStatus: undefined as Promise<void> | undefined,
+    chatError: undefined as { status: number; body: object } | undefined
   }
   const server = createServer(async (req, res) => {
     const parts: Buffer[] = []
@@ -57,6 +58,7 @@ export async function studioStub(t: TestContext) {
     }
     if (req.url === '/v1/chat/completions' && req.method === 'POST') {
       state.requests.push(body)
+      if (state.chatError) return send(state.chatError.body, state.chatError.status)
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
       const event = (content: string, finish_reason: string | null = null) => 'data: ' + JSON.stringify({
         model: state.model, choices: [{ delta: { content }, finish_reason }]

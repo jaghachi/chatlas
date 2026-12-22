@@ -57,7 +57,7 @@ export default function Composer({ org, workspace, input, request, budget, budge
     {notice && <div className="notice" role="alert">
       <AlertCircle/><span>{catalog?.cached && 'Cached catalog. '}{issues[notice]}</span>
       {notice === 'planLimit' ? <button className="primary" onClick={workspace.manageUsage}>Manage usage</button>
-        : (notice === 'unknownBudget' || notice === 'tuning') && catalog ?
+        : (notice === 'unknownBudget' || notice === 'tuning' || notice === 'reasoningRejected') && catalog ?
           <button onClick={() => setControls(true)}>Configure model</button>
         : signIn ? <button onClick={() => setSettings('settings')}>{profile ? 'Sign in again' : 'Sign in'}</button>
         : studio ? <button onClick={openSettings}>Studio settings</button>
@@ -117,8 +117,9 @@ export default function Composer({ org, workspace, input, request, budget, budge
         <button className="icon refresh" title="Refresh models" aria-label="Refresh models" onClick={refresh} disabled={refreshing || working || !profile}>
           <RefreshCw className={refreshing ? 'spin' : ''}/>
         </button>
-        <button className="effort" title="Model settings" aria-label="Model settings" disabled={!catalog || working} onClick={() => setControls(true)}>
-          {org.efforts.length ? org.tuning.effort ?? 'Auto' : 'Tune'}
+        <button className="effort" aria-label="Model settings" disabled={!catalog || working} onClick={() => setControls(true)}
+          title={org.reasoning === 'configurable' ? 'Reasoning effort · ' + (org.tuning.effort ?? 'Provider default') : 'Model settings'}>
+          {org.reasoning === 'configurable' ? org.tuning.effort ?? 'Default' : 'Tune'}
         </button>
         <button className="context" title="Preview context" aria-label="Preview context"
           disabled={blocked} onClick={() => submit('preview')}><Eye/><span>Preview context</span></button>

@@ -37,6 +37,8 @@ Changing the **Connection** picker in a draft saves a choice for that conversati
 
 In **Settings → Models**, expand **Capabilities and discovery details** for the source of each limit, last successful refresh and reasons for missing models. If you see **Context window unknown**, enter the verified window for this model and connection in **Manual context window**. **Reset to automatic** removes the override and leaves generation preferences intact. A manual value changes the planning budget. Only Ollama receives a context size with the request. See the [discovery and budgeting report](docs/chatlas/model-discovery.md) for provider differences.
 
+**Reasoning effort** follows the selected model. **Provider default** leaves the setting out of the request. If a saved effort disappears, Chatlas keeps the preference and uses the provider default until the effort returns or you clear it. Discovery details show which levels each model reports, which can be sent, and why a Codex entry might be missing. See the [model availability and reasoning report](docs/chatlas/model-reasoning.md).
+
 ## Get started locally
 
 1. Install [Ollama](https://ollama.com/download) and start it on this computer. Chatlas uses `http://127.0.0.1:11434`. The tested server version is **0.40.24**.
@@ -68,7 +70,7 @@ Open **Settings → Connections → Manage accounts**. You can also choose **Add
 | **OpenAI API · separately billed** | Select **Add API key**, name the profile and enter your key. Choose **Save key** in Settings, or **Save and use** from the draft picker. Each profile has its own key. Replace or remove it from Settings. The selected API project pays for inference. |
 | **ChatGPT plan** | Select **Continue with ChatGPT** and approve the connection in your system browser. Plan usage requires an eligible account, workspace and explicit permission. A signed-in account can have plan access disabled. Select that account and continue again to request permission. **Manage usage** opens ChatGPT settings for plan limits and credits. |
 
-Choose the connection and model for your **next** reply. Selecting a remote profile looks up available models. That lookup sends no messages and generates no reply. The picker requires evidence of streaming text support on the Responses API. ChatGPT plan and API key connections have separate catalogs and limits. Leave secrets out of profile names and chat messages. Chatlas accepts API keys through the connection form and does not read them from the environment.
+Choose the connection and model for your **next** reply. Selecting a remote profile looks up available models. That lookup sends no messages and generates no reply. The picker uses account-listed ChatGPT models or API models with evidence of Responses support. It excludes models with explicit streaming or text incompatibilities. ChatGPT plan and API key connections have separate catalogs and limits. Leave secrets out of profile names and chat messages. Chatlas accepts API keys through the connection form and does not read them from the environment.
 
 **Send**, Enter, **Answer again**, **Regenerate** and **Retry** send immediately to the selected connection unless the request uses an AI summary. For a remote connection, OpenAI receives the prompt, selected history and any applicable instructions, including inherited folder instructions and notes. Checked local replies can be shared this way. Use the **Preview context** eye button to inspect the exact request, destination and estimated size. Requests with AI summaries always pause for review.
 

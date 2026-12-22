@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { type AttemptRef, type Catalog, type Change, type Conversation, type Issue, type Preview,
   type Profile, type Result, type Snapshot, type TurnRequest, type View, isLocal, isOpen } from '../../core/contracts'
 import { Fault, publicIssue } from '../../core/errors'
-import { catalogLifetime, excludeModel } from '../../core/capabilities'
+import { catalogLifetime, catalogReasoning, excludeModel, rejectReasoning } from '../../core/capabilities'
 import { usePreferences } from './preferences'
 
 export function unwrap<T>(result: Result<T>): T {
@@ -40,20 +40,33 @@ export function useWorkspace() {
   const profileId = override ?? prefs.provider ?? 'chatgpt'
   const [catalogs, setCatalogs] = useState<Record<string, Catalog | undefined>>({})
   const catalog = catalogs[profileId]
-  // Expire remote choices without initiating a background account lookup.
+  // Expire cached controls independently from the rest of the listing.
+  // Timers only update local state. They never initiate network activity.
   useEffect(() => {
     const timers: number[] = []
     for (const [id, list] of Object.entries(catalogs)) {
-      if (isLocal(id) || !list?.refreshedAt || !list.models.length) continue
-      const remaining = list.refreshedAt + catalogLifetime - Date.now()
+      if (!list?.models.length) continue
+      let earliest = isLocal(id) ? undefined : list.refreshedAt
+      for (const model of list.models) {
+        const c = list.capabilities?.[model]
+        if (c?.reasoningSource === 'cache' && c.reasoningAt && (!earliest || c.reasoningAt < earliest)) {
+          earliest = c.reasoningAt
+        }
+      }
+      if (!earliest) continue
+      const remaining = earliest + catalogLifetime - Date.now()
       timers.push(window.setTimeout(() => {
+        const now = Date.now()
+        const expired = !isLocal(id) && list.refreshedAt &&
+          (now < list.refreshedAt || now - list.refreshedAt >= catalogLifetime)
         setCatalogs(previous => previous[id] !== list ? previous : { ...previous,
-          [id]: { ...list, models: [], issue: 'expiredCatalog' } })
+          [id]: expired ? { ...list, models: [], issue: 'expiredCatalog' } : catalogReasoning(list, now) })
       }, remaining > catalogLifetime ? 0 : Math.max(0, remaining)))
     }
     return () => timers.forEach(timer => window.clearTimeout(timer))
   }, [catalogs])
   const pending = useRef(new Map<string, symbol>())
+  const profileLookup = useRef(0)
   const [refreshingIds, setRefreshingIds] = useState(new Set<string>())
   const [switching, setSwitching] = useState(false)
   const [loadProgress, setLoadProgress] = useState<number | null>(null)
@@ -81,8 +94,9 @@ export function useWorkspace() {
   const report = useCallback((error: unknown) => setIssue(publicIssue(error)), [])
 
   const loadProfiles = useCallback(async () => {
+    const revision = ++profileLookup.current
     const list = unwrap(await api.profiles(undefined))
-    setProfiles(list)
+    if (revision === profileLookup.current) setProfiles(list)
     return list
   }, [])
 
@@ -98,7 +112,7 @@ export function useWorkspace() {
   }, [])
 
   const fetchModels = useCallback(async (id: string) => {
-    if (id === 'chatgpt') return
+    if (id === 'chatgpt' || pending.current.has(id)) return
     const token = Symbol()
     pending.current.set(id, token)
     setRefreshingIds(new Set(pending.current.keys()))
@@ -114,6 +128,23 @@ export function useWorkspace() {
       report(error)
     }
   }, [loadProfiles, acceptCatalog, report])
+
+  // A cloud connection can only reach this state after explicit discovery
+  // in this window. Resume once on draft use, never on transcript open.
+  useEffect(() => {
+    if (catalog?.issue !== 'expiredCatalog' || !catalog.profile.available) return
+    const resume = (event: Event) => {
+      if (event.target instanceof HTMLTextAreaElement && event.target.closest('.composer')) {
+        void fetchModels(profileId)
+      }
+    }
+    document.addEventListener('input', resume)
+    document.addEventListener('focusin', resume)
+    return () => {
+      document.removeEventListener('input', resume)
+      document.removeEventListener('focusin', resume)
+    }
+  }, [catalog, profileId, fetchModels])
 
   // Reopening a transcript may inspect local services. Remote catalogs are
   // fetched only after an explicit action and reused in this window.
@@ -180,15 +211,22 @@ export function useWorkspace() {
         const issue = change.failure
         setCatalogs(previous => {
           const last = previous[id]
-          if (!last) return previous
+          if (!last || (change.catalogAt && change.catalogAt !== last.refreshedAt)) return previous
           return { ...previous, [id]: { profile: { ...last.profile, available: false }, models: [], issue,
             refreshedAt: last.refreshedAt } }
+        })
+      } else if (change.reasoningRejected) {
+        const { profileId, model } = change.reasoningRejected
+        setCatalogs(previous => {
+          const current = previous[profileId]
+          return current ? { ...previous, [profileId]: rejectReasoning(current, model, change.catalogAt) } : previous
         })
       } else if (change.unavailable) {
         const { profileId, model } = change.unavailable
         setCatalogs(previous => {
           const current = previous[profileId]
-          return current ? { ...previous, [profileId]: excludeModel(current, model) } : previous
+          return current && current.refreshedAt === change.catalogAt
+            ? { ...previous, [profileId]: excludeModel(current, model) } : previous
         })
       }
       // A provider failure can pause a plan or expire its grant. Re-read

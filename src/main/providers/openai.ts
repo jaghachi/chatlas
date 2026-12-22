@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { RemoteConnections, StreamEvent } from '../../core/connections'
 import type { Catalog, Input, Issue, KeyInput, Profile, Route } from '../../core/contracts'
 import { check, publicIssue } from '../../core/errors'
-import { accessDenied, catalogLifetime, excludeModel, modelBudget, validTuning } from '../../core/capabilities'
+import { accessDenied, catalogLifetime, excludeModel, freshReasoning, modelBudget, rejectReasoning, validTuning } from '../../core/capabilities'
 import type { Vault } from '../credentials/vault'
 import type { Accounts } from '../credentials/accounts'
 import type { SQLiteStore } from '../storage'
@@ -134,13 +134,15 @@ export class OpenAIConnections implements RemoteConnections {
     else check(profile.available, 'keyRequired')
     const listing = this.catalogs.get(id)
     const catalog = listing?.catalog
-    const capabilities = catalog?.capabilities?.[model]
-    check(listing && catalog?.models.includes(model) && capabilities, 'cloudModel')
+    const entry = catalog?.capabilities?.[model]
+    check(listing && catalog?.models.includes(model) && entry, 'cloudModel')
+    const now = Date.now()
     if (catalog.refreshedAt) {
-      const age = Date.now() - catalog.refreshedAt
-      check(age >= 0 && age <= catalogLifetime, 'expiredCatalog')
+      const age = now - catalog.refreshedAt
+      check(age >= 0 && age < catalogLifetime, 'expiredCatalog')
     }
-    return { profile, model, digest: listing.digest, capabilities, efforts: capabilities.efforts,
+    const capabilities = freshReasoning(entry, now)
+    return { profile, model, digest: listing.digest, catalogAt: catalog.refreshedAt, capabilities, efforts: capabilities.efforts,
       ...modelBudget(capabilities, false), overhead: 0 }
   }
 
@@ -148,7 +150,10 @@ export class OpenAIConnections implements RemoteConnections {
     const id = route.profile.id
     const listing = this.catalogs.get(id)
     if (!listing?.catalog || listing.digest !== route.digest) return
-    if (issue === 'cloudModel') {
+    if (issue === 'reasoningRejected' && route.tuning?.effort) {
+      listing.catalog = rejectReasoning(listing.catalog, route.model, route.catalogAt)
+      this.store.rejectEffort(route)
+    } else if (issue === 'cloudModel') {
       listing.catalog = excludeModel(listing.catalog, route.model)
       this.store.forgetCatalog(id)
     } else if (accessDenied(issue)) {

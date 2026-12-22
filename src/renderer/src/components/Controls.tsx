@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { isLocal, type Catalog, type Tuning } from '../../../core/contracts'
-import { inputBudget, minimumInput, modelBudget } from '../../../core/capabilities'
+import { inputBudget, minimumInput, modelBudget, reasoningSource, reasoningState } from '../../../core/capabilities'
 import type { Organization } from '../organization'
 import type { Workspace } from '../workspace'
 import { ContextSettings, DiscoveryDetails } from './ModelDetails'
@@ -30,7 +30,8 @@ function GenerationSettings({ catalog, org, scope, model }: FieldProps) {
   const caps = catalog.capabilities?.[model] ?? {}
   const options = org.get(scope, provider, model)
   const inherited = scope === 'global' ? {} : org.inherited(scope, model)
-  const efforts = caps.efforts ?? []
+  const reasoning = reasoningState(caps)
+  const efforts = reasoning === 'configurable' ? caps.efforts ?? [] : []
   const effective = modelBudget(caps, isLocal(provider), org.get('global', provider, model).context,
     caps.outputLimit ? options.limit ?? inherited.limit : undefined)
   const max = Math.min(caps.maxOutput ?? Number.MAX_SAFE_INTEGER,
@@ -52,22 +53,36 @@ function GenerationSettings({ catalog, org, scope, model }: FieldProps) {
         setError('')
       }}/></label>
   }
-  const effort = options.effort && !efforts.includes(options.effort) ? undefined : options.effort
+  // A stale override still masks a parent preference. Display the same
+  // provider default as validTuning sends, preserving the saved choice until
+  // the user changes it or that level is available again.
+  const saved = options.effort ?? org.inheritedEffort(scope, model)
+  const stale = !!saved && !efforts.includes(saved)
+  const effort = stale ? '' : options.effort ?? (scope === 'global' ? '' : '@inherit')
+  const providerDefault = scope === 'global' ? undefined : ''
   return <section className="generation-settings">
     <h3>Generation</h3>
     <div className="tuning-grid">
-      {!!efforts.length && <label>Reasoning effort<select value={effort ?? (scope === 'global' ? '' : '@inherit')}
-        onChange={e => patch({ effort: e.target.value === '@inherit' || (!e.target.value && scope === 'global')
-          ? undefined : e.target.value })}>
+      {!!efforts.length && <label>Reasoning effort<select value={effort}
+        onChange={e => patch({ effort: e.target.value === '@inherit' ? undefined : e.target.value || providerDefault })}>
         {scope !== 'global' && <option value="@inherit">Inherit ({inherited.effort ?? 'provider default'})</option>}
         <option value="">Provider default{caps.defaultEffort && ' · ' + caps.defaultEffort}</option>
-        {efforts.map(e => <option key={e}>{e}</option>)}
+        {efforts.map(e => <option key={e} value={e}>{caps.booleanEfforts?.includes(e) ? e === 'true' ? 'On' : 'Off' : e}</option>)}
       </select></label>}
       {caps.outputLimit && numeric('limit', 'Max output tokens', caps.endpoint === 'responses' ? 16 : 1, max)}
       {caps.temperature && numeric('temperature', 'Temperature', 0, 2, .01)}
       {caps.topP && numeric('topP', 'Top P', .01, 1, .01)}
       {caps.topK && numeric('topK', 'Top K', 1, provider === 'unsloth' ? 100 : 1000)}
     </div>
+    {reasoningSource(caps, catalog.cached) === 'rejected'
+      ? <small role="status">The provider rejected the reasoning setting. Chatlas will use the provider default. Refresh models to check support again.</small>
+      : reasoning === 'fixed' ? <small>Reasoning is fixed by the provider{caps.defaultEffort && ' · ' + caps.defaultEffort}.</small>
+      : reasoning === 'unsupported' ? <small>This model does not support reasoning on this connection.</small>
+      : reasoning === 'unknown' && <small>Reasoning support is unknown. Chatlas uses the provider default.</small>}
+    {stale && <small className="effort-warning" role="status">
+      The saved effort is unavailable. The provider default applies until that effort is supported again.
+      <button onClick={() => patch({ effort: providerDefault })}>{options.effort ? 'Clear saved effort' : 'Keep provider default here'}</button>
+    </small>}
     {error ? <small role="alert" className="settings-error">{error}</small> :
       !!effective.context && inputBudget(effective) < minimumInput && <small role="alert" className="settings-error">
         Increase the context window or lower the output limit to leave at least {minimumInput} input tokens.
@@ -75,7 +90,7 @@ function GenerationSettings({ catalog, org, scope, model }: FieldProps) {
     {caps.maxOutput && <small>Maximum output · {caps.maxOutput.toLocaleString()} tokens</small>}
     {catalog.profile.authorization === 'oauth' && !caps.outputLimit && !caps.temperature && !caps.topP
       ? <small>ChatGPT chooses the output limit and sampling settings. Chatlas reserves space for a reply, but this connection has no verified controls for output tokens, temperature or Top P.</small>
-      : (!efforts.length || !caps.outputLimit || !caps.temperature || !caps.topP) &&
+      : (!caps.outputLimit || !caps.temperature || !caps.topP) &&
         <small>Controls are hidden when support is unavailable or unknown for this connection.</small>}
     <label>System instructions<textarea rows={4} maxLength={32000} value={options.instructions ?? ''}
       onChange={e => patch({ instructions: e.target.value || undefined })}/></label>
@@ -101,7 +116,7 @@ export function ModelFields(props: FieldProps) {
 export function Controls({ org, workspace, close }: { org: Organization; workspace: Workspace; close: () => void }) {
   const { scopes, data, update } = org
   const { catalog } = workspace
-  const [scope, setScope] = useState(org.pickerScope)
+  const [scope, setScope] = useState(org.settingsScope)
   const model = org.modelFor(scope)
   const selected = org.preferred(scope)
   return <Modal className="organize model-controls" label="Model settings" close={close}>

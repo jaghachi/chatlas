@@ -57,6 +57,11 @@ interface ImportReport { added: number; updated: number; skipped: number; omitte
 // Missing means unknown. Explicit false and empty lists are authoritative.
 export interface Capabilities {
   endpoint?: 'responses' | 'chat' | 'ollama'
+  reasoning?: 'configurable' | 'fixed' | 'unsupported' | 'unknown'
+  reasoningSource?: 'catalog' | 'detail' | 'cache' | 'registry' | 'default' | 'rejected'
+  reasoningIdentity?: string
+  reasoningAt?: number
+  booleanEfforts?: string[]
   architecture?: number
   providerContext?: number
   connectionContext?: number
@@ -86,6 +91,7 @@ export interface Capabilities {
 
 export interface Route {
   capabilities?: Capabilities
+  catalogAt?: number
   maxInput?: number
   modelLabel?: string
   tuning?: Tuning
@@ -203,6 +209,8 @@ export interface AttemptRef {
 }
 
 export interface Change extends AttemptRef {
+  catalogAt?: number
+  reasoningRejected?: { profileId: string; model: string }
   unavailable?: { profileId: string; model: string }
   invalidated?: string
   sequence: number
@@ -221,7 +229,7 @@ export interface Snapshot extends Archive {
 export interface Catalog {
   capabilities?: Record<string, Capabilities>
   returned?: number
-  excluded?: { id: string; reason: string }[]
+  excluded?: { id: string; reason: string; malformed?: true }[]
   refreshedAt?: number
   cached?: boolean
   scope?: string
@@ -296,6 +304,7 @@ export const issues = {
   lmDenied: 'This LM Studio server requires authentication. Chatlas currently supports an unauthenticated loopback server.',
   malformedCatalog: 'The model catalog was incomplete or malformed. Refresh models to retry.',
   expiredCatalog: 'The saved model catalog has expired. Refresh models before sending.',
+  reasoningRejected: 'The provider rejected the reasoning setting. Chatlas will use the provider default. Retry when ready or refresh models to check for changes.',
   changed: 'The preview has changed. Review the context again before sending.',
   busy: 'A reply is already in progress in this conversation.',
   conflict: 'This operation was already used for another request.',

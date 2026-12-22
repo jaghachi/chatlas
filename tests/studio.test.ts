@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import test, { type TestContext } from 'node:test'
 import { Connections } from '../src/core/connections'
 import { Turns } from '../src/core/turns'
+import { Fault } from '../src/core/errors'
 import { Vault } from '../src/main/credentials/vault'
 import { validate } from '../src/main/ipc/validate'
 import { Ollama } from '../src/main/providers/ollama'
@@ -183,11 +184,13 @@ test('Studio uses live per-load limits and reasoning controls, omits a default o
   assert.equal('max_tokens' in body, false)
   assert.equal('enable_thinking' in body && body.enable_thinking, true)
   assert.equal('reasoning_effort' in body && body.reasoning_effort, 'max')
-  service.extraStatus = { is_embedding: true }
-  const refreshed = await studio.catalog()
-  assert.ok(!refreshed.models.includes(model))
-  assert.ok(refreshed.excluded?.some(item => item.id === 'Alpha'))
-  await assert.rejects(studio.resolve(model), { issue: 'unsupported' })
+  for (const status of [{ is_embedding: true }, { type: 'image_generation' }, { is_audio_only: true }]) {
+    service.extraStatus = status
+    const refreshed = await studio.catalog()
+    assert.ok(!refreshed.models.includes(model))
+    assert.ok(refreshed.excluded?.some(item => item.id === 'Alpha'))
+    await assert.rejects(studio.resolve(model), { issue: 'unsupported' })
+  }
 })
 
 test('Studio discards a catalog received after replacing the connection', async t => {
@@ -207,4 +210,77 @@ test('Studio discards a catalog received after replacing the connection', async 
   const stale = await pending
   assert.equal(stale.issue, 'studioChanged')
   assert.deepEqual(stale.models, [])
+})
+
+test('Studio maps only verified template controls to the active model and never sends an unverified effort', async t => {
+  const { studio, config, service, connections } = await fixture(t)
+  const initial = await studio.connect(config)
+  const [model, other] = initial.models as [string, string]
+  assert.deepEqual(initial.capabilities![model]!.efforts, ['low','medium','high'])
+  assert.equal(initial.capabilities![other]!.reasoning, 'unknown')
+  async function send(effort?: string) {
+    const route = await connections.resolve('unsloth', model, effort ? { effort } : {})
+    for await (const _ of studio.stream(route, [{ role: 'user', content: 'hi' }], new AbortController().signal)) { /* consume */ }
+  }
+  for (const [status, state] of [
+    [{ supports_reasoning: false }, 'unsupported'],
+    [{ supports_reasoning: false, reasoning_always_on: true }, 'fixed'],
+    [{ reasoning_style: 'enable_thinking', reasoning_always_on: true }, 'fixed'],
+    [{ supports_reasoning: undefined, reasoning_style: undefined }, 'unknown'],
+    [{ reasoning_style: 'unrecognized' }, 'unknown'],
+    [{ reasoning_effort_levels: ['sk-private', null, 'invalid value'] }, 'unknown']
+  ] as const) {
+    service.extraStatus = status
+    const caps = (await studio.resolve(model)).capabilities!
+    assert.equal(caps.reasoning, state)
+    assert.equal(caps.efforts, undefined)
+    assert.ok(!JSON.stringify(caps).includes('private'))
+  }
+  service.extraStatus = { reasoning_style: 'enable_thinking' }
+  const toggle = (await studio.resolve(model)).capabilities!
+  assert.equal(toggle.reasoning, 'configurable')
+  assert.deepEqual(toggle.booleanEfforts, ['false','true'])
+  await send('false')
+  const body = service.requests.at(-1)!
+  assert.equal('enable_thinking' in body && body.enable_thinking, false)
+  assert.equal('reasoning_effort' in body, false)
+  await send()
+  assert.equal('enable_thinking' in service.requests.at(-1)!, false)
+  service.extraStatus = { reasoning_style: 'enable_thinking_effort',
+    reasoning_effort_levels: ['max', 'future-format', 'high', 'max'], native_load_id: 'private-load' }
+  const active = (await connections.catalog('unsloth')).capabilities![model]!
+  assert.ok(!JSON.stringify(active).includes('private-load'))
+  assert.deepEqual(active.advertisedEfforts, ['max', 'future-format', 'high'])
+  assert.deepEqual(active.efforts, ['max', 'high'])
+  service.extraStatus = { reasoning_style: 'enable_thinking_effort', native_load_id: 'private-load' }
+  assert.equal((await connections.resolve('unsloth', model)).capabilities?.reasoningSource, 'cache')
+  await send('max')
+  const cached = service.requests.at(-1)!
+  assert.equal('enable_thinking' in cached && cached.enable_thinking, true)
+  assert.equal('reasoning_effort' in cached && cached.reasoning_effort, 'max')
+  service.extraStatus.native_load_id = 'other-load'
+  assert.equal((await connections.resolve('unsloth', model)).capabilities?.reasoning, 'unknown')
+})
+
+test('Studio classifies only validation failures for the attempted reasoning control without leaking or replaying', async t => {
+  const { studio, config, service, connections } = await fixture(t)
+  const model = (await studio.connect(config)).models[0]!
+  async function send(effort?: string) {
+    const route = await connections.resolve('unsloth', model, effort ? { effort } : {})
+    for await (const _ of studio.stream(route, [{ role: 'user', content: 'hi' }], new AbortController().signal)) { /* consume */ }
+  }
+  const validation = { detail: [{ loc: ['body', 'reasoning_effort'], type: 'literal_error', input: 'private' }] }
+  service.chatError = { status: 422, body: validation }
+  await assert.rejects(send('high'), error => error instanceof Fault && error.issue === 'reasoningRejected' &&
+    !error.message.includes('private'))
+  assert.equal(service.requests.length, 1)
+  await assert.rejects(send(), { issue: 'studioError' })
+  service.chatError = { status: 500, body: validation }
+  await assert.rejects(send('high'), { issue: 'studioError' })
+  service.chatError = { status: 400, body: { error: { param: 'temperature', code: 'invalid_value' } } }
+  await assert.rejects(send('high'), { issue: 'studioError' })
+  service.extraStatus = { reasoning_style: 'enable_thinking' }
+  service.chatError = { status: 400, body: { error: { param: 'enable_thinking', code: 'unsupported_parameter' } } }
+  await assert.rejects(send('false'), { issue: 'reasoningRejected' })
+  assert.equal(service.requests.length, 5)
 })

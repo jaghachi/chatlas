@@ -91,7 +91,7 @@ export class Connections {
 
   async resolve(profileId: string, model: string, tuning?: Tuning): Promise<Route> {
     const route = await this.lookup(profileId, model)
-    return configuredRoute(route, tuning)
+    return configuredRoute(isLocal(profileId) ? this.store.localReasoning(route) : route, tuning)
   }
 
   private async lookup(profileId: string, model: string): Promise<Route> {

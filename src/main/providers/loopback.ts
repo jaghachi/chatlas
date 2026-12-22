@@ -2,6 +2,7 @@ import { request } from 'node:http'
 import { LOCAL } from '../../core/connections'
 import { Fault, check } from '../../core/errors'
 import { object } from '../guards'
+import { rejectedRequest } from './localMetadata'
 
 type Endpoint = '/api/tags' | '/api/show' | '/api/ps' | '/api/chat'
 export type Transport = (path: Endpoint, body: object | null, signal: AbortSignal) => Promise<AsyncIterable<Uint8Array>>
@@ -18,8 +19,8 @@ export const loopback: Transport = (path, body, signal) => new Promise((resolve,
   }, response => {
     const status = response.statusCode
     if (status !== 200) {
-      response.destroy()
-      reject(new Fault(status === 404 ? 'missing' : 'provider'))
+      void rejectedRequest(body, response).then(rejected =>
+        reject(new Fault(rejected ? 'reasoningRejected' : status === 404 ? 'missing' : 'provider')))
       return
     }
     resolve(response)

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
-import { modelBudget } from '../../core/capabilities'
+import { modelBudget, resolveReasoning } from '../../core/capabilities'
 import type { StudioConnection, StreamEvent } from '../../core/connections'
 import type { Catalog, Input, Profile, Route } from '../../core/contracts'
 import { check, Fault, publicIssue } from '../../core/errors'
@@ -100,7 +100,8 @@ export class Studio implements StudioConnection {
     return {
       profile: profile(session.port, true), models: ordered.map(m => m.id),
       names: Object.fromEntries(ordered.map(m => [m.id, m.label])),
-      capabilities: Object.fromEntries(ordered.map(m => [m.id, m.id === active?.id ? capabilities : chatControls()])),
+      capabilities: Object.fromEntries(ordered.map(m => [m.id, m.id === active?.id ? capabilities :
+        { ...chatControls(), reasoning: 'unknown', reasoningSource: 'default' }])),
       efforts: active && supported ? { [active.id]: capabilities.efforts ?? [] } : {},
       returned: ordered.length + excluded.length, excluded, refreshedAt: Date.now(),
       studio: { active: active?.id ?? null, loading, context: capabilities.runtimeContext ?? null },
@@ -208,11 +209,16 @@ export class Studio implements StudioConnection {
       const { route: current, session, identifier, gate } = await this.inspect(route.model)
       check(current.digest === route.digest, 'studioChanged')
       const options = route.tuning
-      const effort = options?.effort && current.efforts?.includes(options.effort) ? options.effort : undefined
+      const caps = resolveReasoning(current.capabilities!, route.capabilities, Date.now(), true, true)
+      const effort = options?.effort && caps.reasoning === 'configurable' && caps.efforts?.includes(options.effort)
+        ? options.effort : undefined
+      const reasoning = !effort ? {} : caps.booleanEfforts?.includes(effort)
+        ? { enable_thinking: effort === 'true' }
+        : { reasoning_effort: effort, ...(gate && { enable_thinking: true }) }
       yield* studioChat(session.port, session.key, identifier, {
         model: identifier, messages, stream: true, stream_options: { include_usage: true }, max_tokens: options?.limit,
         temperature: options?.temperature, top_p: options?.topP, top_k: options?.topK,
-        reasoning_effort: effort, ...(gate && effort && { enable_thinking: true }),
+        ...reasoning,
         enable_tools: false, enabled_tools: [], max_tool_calls_per_message: 0
       }, signal)
     } catch (error) {

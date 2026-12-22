@@ -18,7 +18,7 @@ export function stub(t: TestContext) {
     requests: [] as StubRequest[], aborts: 0, redirect: false, redirected: 0, missing: false, tags: 0,
     offline: false, shows: 0, pause: undefined as Promise<void> | undefined, digest: '0',
     context: 8192 as number | null, names: ['test:1','test:2','test:cloud'],
-    efforts: new Map<string, string[]>()
+    efforts: new Map<string, (string | boolean)[]>(), rejectEffort: false
   }
   const server = createServer(async (req, res) => {
     const parts = []
@@ -45,6 +45,11 @@ export function stub(t: TestContext) {
     } else if (req.url === '/api/chat' && req.method === 'POST') {
       const request: StubRequest = body
       state.requests.push(request)
+      if (state.rejectEffort && request.think !== undefined) {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'invalid think value' }))
+        return
+      }
       const prompt = request.messages.at(-1)!.content
       const record = (content: string) => JSON.stringify({ model: body.model, done: false,
         message: { role: 'assistant', content, thinking: 'INTERNAL_ONLY' } }) + '\n'

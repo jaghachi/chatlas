@@ -4,6 +4,7 @@ import { positive } from '../../core/capabilities'
 import type { StreamEvent } from '../../core/connections'
 import { check, Fault } from '../../core/errors'
 import { object, studioPort } from '../guards'
+import { rejectedRequest, rejectsEffort } from './localMetadata'
 
 type Endpoint = '/api/health' | '/api/models/local' | '/api/models/cached-gguf' | '/api/models/cached-models'
   | `/api/models/gguf-variants?repo_id=${string}`
@@ -24,10 +25,10 @@ function call(port: number, path: Endpoint, key?: string, body?: object, signal?
     }, response => {
       const code = response.statusCode
       if (code === 200) return resolve(response)
-      response.destroy()
-      reject(new Fault(path === '/api/health' ? 'studioService' :
+      void rejectedRequest(body, response).then(rejected =>
+        reject(new Fault(rejected ? 'reasoningRejected' : path === '/api/health' ? 'studioService' :
         code === 401 || code === 403 ? 'studioDenied' : code === 409 || code === 429 ? 'studioBusy' :
-        path === '/api/inference/load' ? 'studioLoad' : 'studioError'))
+        path === '/api/inference/load' ? 'studioLoad' : 'studioError')))
     })
     req.setTimeout(path === '/api/inference/load' ? 600_000 : 300_000, () => req.destroy())
     // Only a refused connection means it is safe to consider starting a server.
@@ -37,12 +38,12 @@ function call(port: number, path: Endpoint, key?: string, body?: object, signal?
   })
 }
 
-function parse(text: string, stream = false) {
-  try {
-    const result: unknown = JSON.parse(text)
-    if (object(result) && !('error' in result && result.error)) return result
-  } catch { /* never include server data in diagnostics */ }
-  throw new Fault(stream ? 'studioStream' : 'studioService')
+function parse(text: string, requestBody?: object) {
+  let result: unknown
+  try { result = JSON.parse(text) } catch { /* never include server data in diagnostics */ }
+  if (object(result) && !result.error) return result
+  if (requestBody && rejectsEffort(requestBody, result)) throw new Fault('reasoningRejected')
+  throw new Fault(requestBody ? 'studioStream' : 'studioService')
 }
 
 export async function studioJSON(port: number, path: Endpoint, key?: string, body?: object) {
@@ -93,7 +94,7 @@ export async function* studioChat(port: number, key: string | undefined, model: 
         else yield { kind: 'end', status: 'incomplete', inputTokens, failure: reason === 'length' ? 'length' : 'reason' }
         return
       }
-      const event = parse(data, true)
+      const event = parse(data, body)
       check(!event.model || event.model === model, 'studioChanged')
       if (object(event.usage)) inputTokens = positive(event.usage.prompt_tokens) ?? inputTokens
       check(Array.isArray(event.choices), 'studioStream')

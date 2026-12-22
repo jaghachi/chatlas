@@ -2,9 +2,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, openSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { indexMessages } from '../../core/conversations'
-import type { Archive, Catalog, Conversation, Message, Organizer, PlanState, Profile, View } from '../../core/contracts'
+import type { Archive, Catalog, Conversation, Message, Organizer, PlanState, Profile, Route, View } from '../../core/contracts'
 import { isLocal } from '../../core/contracts'
-import { accessDenied, catalogLifetime } from '../../core/capabilities'
+import { accessDenied, catalogLifetime, catalogReasoning, rejectReasoning, resolveReasoning } from '../../core/capabilities'
 import { check, Fault } from '../../core/errors'
 import type { Attempt, Prepared, Progress, Repository } from '../../core/repository'
 import { importBatch } from './import'
@@ -160,48 +160,103 @@ export class SQLiteStore implements Repository {
     this.db.prepare('DELETE FROM model_catalogs WHERE profileId=?').run(id)
   }
 
+  private catalogScope({ id, destination, provider, authorization }: Profile) {
+    const ref = this.credentialRef(id)
+    if (authorization !== 'none' && !ref) return
+    return digest(id, destination, provider, authorization, ref)
+  }
+
+  private savedCatalog(profile: Profile, scope: string): Catalog | undefined {
+    try {
+      const row = this.db.prepare('SELECT * FROM model_catalogs WHERE profileId=? AND scope=?').get(profile.id, scope)
+      if (!row || typeof row.data !== 'string' || typeof row.refreshedAt !== 'number' ||
+          row.checksum !== digest(scope, row.refreshedAt, row.data)) return
+      const saved = JSON.parse(row.data)
+      if (!Array.isArray(saved?.models)) return
+      return { ...saved, profile, issue: null, refreshedAt: row.refreshedAt }
+    } catch { return }
+  }
+
+  private saveCatalog(catalog: Catalog, scope: string, at: number) {
+    const { models, capabilities, names, efforts, returned, excluded, studio } = catalog
+    const data = JSON.stringify({ models, capabilities, names, efforts, returned, excluded, studio })
+    this.db.prepare('INSERT OR REPLACE INTO model_catalogs VALUES (?,?,?,?,?)')
+      .run(catalog.profile.id, scope, at, data, digest(scope, at, data))
+  }
+
+  localReasoning(route: Route): Route {
+    const c = route.capabilities
+    if (!c?.reasoningIdentity) return route
+    const scope = this.catalogScope(route.profile)
+    const saved = scope && this.savedCatalog(route.profile, scope)
+    if (!saved || !saved.models.includes(route.model)) return route
+    const capabilities = resolveReasoning(c, saved.capabilities?.[route.model], Date.now(), true, true)
+    return { ...route, catalogAt: saved.refreshedAt, capabilities, efforts: capabilities.efforts }
+  }
+
+  rejectEffort(route: Route) {
+    try {
+      const scope = this.catalogScope(route.profile)
+      if (!scope || !route.catalogAt || !route.tuning?.effort) return
+      const saved = this.savedCatalog(route.profile, scope)
+      if (!saved || saved.refreshedAt !== route.catalogAt ||
+          saved.capabilities?.[route.model]?.reasoningIdentity !== route.capabilities?.reasoningIdentity) return
+      this.saveCatalog(rejectReasoning(saved, route.model, route.catalogAt), scope, route.catalogAt)
+    } catch { /* Keep the original provider error even when storage is unavailable. */ }
+  }
+
   // Store only the adapter's sanitized projection, never the wire response,
   // account details, a credential reference or a request. A replaced key
   // starts a new scope even if the profile ID and display name stay the same.
   recordCatalog(catalog: Catalog): Catalog {
     const { profile, issue } = catalog
-    const { id, destination, provider, authorization } = profile
-    const ref = this.credentialRef(id)
-    const scope = digest(id, destination, provider, authorization, ref)
-    const preferences = authorization === 'apiKey' && ref ? { scope } : {}
+    const { id, authorization } = profile
+    const scope = this.catalogScope(profile)
+    const preferences = authorization === 'apiKey' && scope ? { scope } : {}
     const now = Date.now()
     try {
-      if ((authorization !== 'none' && !ref) || (issue && accessDenied(issue))) {
+      if (!scope || (issue && accessDenied(issue))) {
         this.forgetCatalog(id)
         return { ...catalog, ...preferences }
       }
+      const saved = this.savedCatalog(profile, scope)
+      const refreshedAt = saved?.refreshedAt
+      const fresh = refreshedAt && now >= refreshedAt && now - refreshedAt < catalogLifetime ? saved : undefined
       // A definitive empty list or a list consisting only of incompatible
       // models supersedes the old catalog. A failed lookup does not.
       if (!issue || ['catalog','missing','studioEmpty','lmEmpty','unknownBudget','unsupported'].includes(issue)) {
-        const { models, capabilities, names, efforts, returned, excluded, studio } = catalog
-        const data = JSON.stringify({ models, capabilities, names, efforts, returned, excluded, studio })
-        this.db.prepare('INSERT OR REPLACE INTO model_catalogs VALUES (?,?,?,?,?)')
-          .run(id, scope, now, data, digest(scope, now, data))
-        return { ...catalog, ...preferences, refreshedAt: now }
+        const live = catalogReasoning({ ...catalog, ...preferences, refreshedAt: now }, now, fresh)
+        this.saveCatalog(live, scope, now)
+        return live
       }
-      const row = this.db.prepare('SELECT * FROM model_catalogs WHERE profileId=? AND scope=?').get(id, scope)
-      if (row && typeof row.data === 'string' && typeof row.refreshedAt === 'number' &&
-          row.checksum === digest(scope, row.refreshedAt, row.data)) {
-        const { refreshedAt } = row
-        if (now >= refreshedAt && now - refreshedAt <= catalogLifetime &&
-            ['cloudBusy','cloudOffline','rate','cloudError','malformedCatalog','offline','provider','stream',
-              'studioOffline','studioError','studioService','lmOffline','lmError'].includes(issue)) {
-          const saved: Omit<Catalog, 'profile' | 'issue'> = JSON.parse(row.data)
-          // A partial local lookup can contain independently verified, usable
-          // instances. Keep the last complete cache intact for a full outage.
-          if (isLocal(id) && catalog.models.length) return { ...catalog, ...preferences, refreshedAt }
-          if (saved.models.length) {
-            return { ...saved, ...preferences, profile: isLocal(id) ? { ...profile, available: false } : profile,
-              refreshedAt, issue, cached: true }
-          }
+      // A malformed sibling cannot undo an explicit access restriction or
+      // hide a verified model. Keep the old snapshot's age and membership
+      // for unrelated rows, but never resurrect a denied ID on outage.
+      if (!isLocal(id) && issue === 'malformedCatalog' && catalog.returned) {
+        const verified = new Set(catalog.models)
+        const denied = catalog.excluded?.filter(row => !row.malformed && !verified.has(row.id)) ?? []
+        const blocked = new Set(denied.map(row => row.id))
+        const live = catalogReasoning({ ...catalog, ...preferences, refreshedAt: now }, now, fresh)
+        if (fresh && refreshedAt && fresh.models.some(key => blocked.has(key) || verified.has(key))) {
+          const models = fresh.models.filter(key => !blocked.has(key))
+          const source = (key: string) => verified.has(key) ? live : fresh
+          this.saveCatalog({ ...fresh, models,
+            excluded: [...fresh.excluded ?? [], ...denied.filter(row => fresh.models.includes(row.id))],
+            capabilities: Object.fromEntries(models.map(key => [key, source(key).capabilities?.[key] ?? {}])),
+            efforts: Object.fromEntries(models.map(key => [key, source(key).efforts?.[key] ?? []]))
+          }, scope, refreshedAt)
         }
-        return { ...catalog, ...preferences, refreshedAt }
+        if (verified.size || blocked.size) return live
       }
+      // Independently verified local instances remain usable after partial
+      // discovery. The complete previous snapshot stays on disk.
+      if (fresh?.models.length && !(isLocal(id) && catalog.models.length) &&
+          ['cloudBusy','cloudOffline','rate','cloudError','malformedCatalog','offline','provider','stream',
+            'studioOffline','studioError','studioService','lmOffline','lmError'].includes(issue)) {
+        return catalogReasoning({ ...fresh, ...preferences, profile: isLocal(id) ? { ...profile, available: false } : profile,
+          refreshedAt, issue, cached: true }, now)
+      }
+      return catalogReasoning({ ...catalog, ...preferences, refreshedAt }, now, fresh)
     } catch { /* A corrupt or unwritable cache must not take down live discovery. */ }
     return { ...catalog, ...preferences, ...(!issue && { refreshedAt: now }) }
   }
