@@ -18,7 +18,7 @@
 .preferences > nav {
   display: flex; gap: 5px; background: var(--sidebar); padding: 10px 20px; border-bottom: var(--line);
 }
-.preferences > nav button { flex: 1; min-height: 34px; border: 1px solid transparent; }
+.preferences > nav button { flex: 1 0 auto; padding: 0 8px; min-height: 34px; border: 1px solid transparent; }
 .preferences > nav button[aria-pressed=true] { background: var(--raised); border: var(--line); color: var(--accent); box-shadow: var(--shadow); }
 .settings-content { overflow: auto; padding: 0 24px; min-height: 0; }
 .settings-content > section { display: grid; gap: 9px; padding: 19px 0; }
@@ -99,3 +99,7 @@
 .studio-switch button { background: var(--raised); }
 .studio-switch svg { width: 16px; height: 16px; }
 .studio-switch progress { accent-color: var(--accent); flex: 1; min-width: 46px; }
+
+.hub-host { display:flex; gap:6px; align-items:center; padding:4px 8px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+.preferences .hub-copy { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.preferences .hub-copy input { width:16px; height:16px; accent-color:var(--accent); }

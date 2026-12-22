@@ -1,3 +1,4 @@
+import { isVendor,vendors } from '../../../core/developer'
 import { memo, useRef, useState } from 'react'
 import { contextCeiling, contextSource, inputBudget, minimumInput, modelBudget,
   reasoningSource, reasoningState } from '../../../core/capabilities'
@@ -14,7 +15,7 @@ const tokens = (value?: number) => value ? value.toLocaleString() : 'Unknown'
 
 export function ContextSettings({ org, catalog, model }: Props) {
   const { id } = catalog.profile
-  const local = isLocal(id)
+  const local = isLocal(catalog.profile)
   const caps = catalog.capabilities?.[model] ?? {}
   const options = org.get('global', id, model)
   const manual = options.context
@@ -90,7 +91,7 @@ const fields: Partial<Record<keyof Capabilities, string>> = {
   temperature: 'Temperature', topP: 'Top P', topK: 'Top K', tools: 'Tool calling', vision: 'Vision', structured: 'Structured output'
 }
 
-const endpointNames = { responses: 'Responses', chat: 'Chat Completions', ollama: 'Ollama chat' }
+const endpointNames = { messages:'Messages',generateContent:'Stream GenerateContent',responses: 'Responses', chat: 'Chat Completions', ollama: 'Ollama chat' }
 const behavior = {
   configurable: 'Configurable', fixed: 'Fixed by provider', unsupported: 'Unsupported', unknown: 'Unknown'
 }
@@ -148,10 +149,10 @@ export function DiscoveryDetails({ org, catalog, model, scope }: Props & { scope
   const { id, authorization, label } = catalog.profile
   const caps = catalog.capabilities?.[model]
   const unavailableLevels = caps?.advertisedEfforts?.filter(level => !caps.efforts?.includes(level))
-  const local = isLocal(id)
-  const type = local ? label : authorization === 'oauth' ? 'ChatGPT OAuth' : 'OpenAI API key'
+  const local = isLocal(catalog.profile)
+  const type = local ? label : authorization === 'oauth' ? 'ChatGPT OAuth' : isVendor(catalog.profile.provider) ? vendors[catalog.profile.provider]+' API key':'OpenAI API key'
   const manual = org.get('global', id, model).context
-  const limit = org.get(scope, id, model).limit ?? (scope !== 'global' ? org.inherited(scope, model).limit : undefined)
+  const limit = org.get(scope, id, model).limit ?? (scope !== 'global' ? org.inherited(scope, model,id).limit : undefined)
   const budget = modelBudget(caps ?? {}, local, manual, caps?.outputLimit ? limit : undefined)
   const available = catalog.models.includes(model)
   const refreshed = catalog.refreshedAt ? new Date(catalog.refreshedAt).toLocaleString() : 'No successful refresh'
@@ -164,6 +165,8 @@ export function DiscoveryDetails({ org, catalog, model, scope }: Props & { scope
       <dt>Catalog</dt><dd>{catalog.returned ?? 'Unknown'} returned · {catalog.models.length} compatible · {catalog.excluded?.length ?? 0} excluded</dd>
       {model && <><dt>Model identifier</dt><dd>{model}{!available && ' · Unavailable'}</dd></>}
       {available && caps && <>
+        {caps.routeVersion && <><dt>Route version</dt><dd>{caps.routeVersion} · {caps.verification}</dd></>}
+        {caps.quotaScope && <><dt>Quota</dt><dd>{catalog.profile.account ?? 'Shared provider default'}</dd></>}
         <dt>Request interface</dt><dd>{caps.endpoint ? endpointNames[caps.endpoint] : 'Unknown'}</dd>
         <dt>Reasoning</dt><dd>{behavior[reasoningState(caps)]}</dd>
         <dt>Reasoning source</dt><dd>{sources[reasoningSource(caps, catalog.cached)]}

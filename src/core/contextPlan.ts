@@ -1,3 +1,6 @@
+import type { RecallPlan, RecallQuery } from './library'
+import { quoteEvidence } from './library'
+import type { TurnRequest } from './contracts'
 import type { ContextBudget, ContextInput, Message } from './contracts'
 import { type buildContext, inputCost, measureContext } from './conversations'
 import { summarize } from './summaries'
@@ -80,6 +83,7 @@ function assemble(context: Context, budget: ContextBudget, cutoff: number, limit
       for (const m of nodes) append(original.get(m.id)!, m.parentId)
     }
   }
+  for (const item of context.evidence) if (item.role !== 'system') append(item, null)
   append(inputs.at(-1)!, parentId)
   // Providers receive only roles and text. Describe sharing without copying
   // message content or database IDs into the system instructions.
@@ -94,7 +98,7 @@ function assemble(context: Context, budget: ContextBudget, cutoff: number, limit
     const links = parents.map((id, i) => `${i + 1} → ${id === null ? 'root' : numbers.get(id) ?? 'omitted'}`)
     guide.push('Each pair is message → parent. Only the parent is absent when a link says “omitted”.', links.join(', '))
   }
-  const system = [instructions, guide.join('\n')].filter(Boolean).join('\n\n')
+  const system = [instructions, ...context.evidence.filter(m => m.role === 'system').map(m => m.content), guide.join('\n')].filter(Boolean).join('\n\n')
   if (system) messages.unshift({ id: null, role: 'system', content: system })
   return { messages, estimate: measureContext(messages, budget) }
 }
@@ -124,4 +128,17 @@ export function planContext(context: Context, budget: ContextBudget) {
   if (plan.estimate > available) tryShorter(context.history.length, limit)
   if (plan.estimate > available) tryShorter(context.history.length, 120)
   return plan
+}
+
+export function recallQuery(request:TurnRequest,context:Context,prepared:ContextInput[],budget:ContextBudget):RecallQuery {
+  const recent = context.history.filter(m => !context.offPath.has(m.id)).slice(-3)
+  const query = [context.inputs.at(-1)?.content.slice(0,1600),...recent.reverse().map(m => m.text.slice(-650))].join(' ')
+  return { conversationId:request.conversationId,options:request.recall,query,
+    represented:[...context.history.map(m => m.id),...(request.materials ?? []).map(ref => ref.id)],
+    room:inputBudget(budget) - measureContext(prepared,budget) }
+}
+
+export function withEvidence(messages:ContextInput[],recall?:RecallPlan):ContextInput[] {
+  if (!recall?.included.length) return messages
+  return [...messages.slice(0,-1),...recall.included.map(quoteEvidence),messages.at(-1)!]
 }

@@ -88,7 +88,7 @@ function fields(entry: Record<string, unknown>, plan: boolean) {
     // Plan visibility establishes the streaming Responses route. The API key
     // catalog mixes multiple endpoints, so bare API IDs need separate evidence.
     endpoint: plan || responses || hasEndpoint ? 'responses' : undefined,
-    streaming: support('streaming') ?? (plan ? true : undefined),
+    minOutput: 16, streaming: support('streaming') ?? (plan ? true : undefined),
     inputs: modalities(inputs), outputs: modalities(outputs),
     defaultContext: context ?? (plan || maxContext ? window : undefined),
     providerContext: !plan && !context && !maxContext ? window : undefined,

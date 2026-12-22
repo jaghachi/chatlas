@@ -1,4 +1,4 @@
-import { Palette, Plus, Search, ShieldCheck, X } from 'lucide-react'
+import { Database, ScanSearch, Palette, Plus, Search, ShieldCheck, X } from 'lucide-react'
 import { useState } from 'react'
 import type { Conversation } from '../../../core/contracts'
 import { type Theme, themes } from '../themes'
@@ -9,7 +9,7 @@ import type { Organization } from '../organization'
 
 interface SidebarProps {
   org: Organization
-  reload: () => Promise<void>
+  library: import('./useLibrary').LibraryPanel
   conversations: Conversation[]
   current: string
   open: (id?: string) => void
@@ -17,18 +17,27 @@ interface SidebarProps {
   setTheme: (value: Theme) => void
 }
 
-export default function Sidebar({ org, reload, conversations, current, open, theme, setTheme }: SidebarProps) {
+export default function Sidebar({ org, library, conversations, current, open, theme, setTheme }: SidebarProps) {
   const [search, setSearch] = useState('')
   return <aside className="sidebar" aria-label="Conversations">
     <div className="brand"><Mark/>Chatlas</div>
     <button className="new-chat primary" onClick={() => { setSearch(''); open() }}>
       <Plus/>New conversation
     </button>
+    <div className="project-selector">
+      <select aria-label="Active project" value={library.active} title={library.info?.projects.find(p => p.id===library.active)?.name}
+        onChange={e => void library.switchProject(e.target.value)}>
+        {library.info?.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select>
+      <button className="icon" title="Projects and data" aria-label="Projects and data" onClick={() => library.open('Projects')}><Database/></button>
+      <button className="icon" title="Search project text" aria-label="Search project text" onClick={() => library.open('Search')}><ScanSearch/></button>
+    </div>
     <label className="search">
       <Search size={16}/><input aria-label="Search conversations" placeholder="Search conversations" value={search} onChange={e => setSearch(e.target.value)}/>
       {search && <button className="icon" onClick={() => setSearch('')} aria-label="Clear search"><X/></button>}
     </label>
-    <Folders org={org} conversations={conversations} current={current} open={open} search={search} reload={reload}/>
+    <Folders key={library.active} org={org} conversations={conversations.filter(c => c.projectId===library.active)} current={current} open={open}
+      search={search} importChats={() => library.open('Import')}/>
     <section className="appearance">
       <div><Palette size={16}/> Theme <span>{themes[theme].label}</span></div>
       <div className="swatches">

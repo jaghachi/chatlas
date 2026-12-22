@@ -1,0 +1,16 @@
+.tools-dialog .work-bar { font-size:13px; color:var(--secondary); }
+.tools-dialog .work-bar strong { color:var(--text); margin-right:auto; }
+.tools-dialog :is(.tool-server,.tool-approval,.run-details) { padding:14px; border:var(--line); border-radius:10px; }
+.tools-dialog .tool-approval { background:var(--tint); border-color:var(--accent); }
+.tools-dialog .tool-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:12px; }
+.tools-dialog .tool-fields label { align-items:stretch; flex-direction:column; }
+.tools-dialog summary { cursor:pointer; font-size:14px; }
+.tools-dialog .tool-row { display:grid; grid-template-columns:1fr auto auto; align-items:center; gap:8px; padding-block:10px; border-bottom:var(--line); }
+.tools-dialog .tool-row :is(pre,details) { grid-column:1/-1; }
+.tools-dialog .tool-sources { max-height:32vh; overflow:auto; }
+.tools-dialog .tool-sources label { align-items:flex-start; margin-bottom:12px; }
+.tools-dialog details pre { max-height:24vh; }
+.tools-dialog .work-body > button { align-self:flex-start; }
+.tools-dialog .work-body > p { margin:0; line-height:1.6; }
+.tools-dialog pre { user-select:text; }
+.tree-card .tool-attempt { color:var(--accent); align-self:flex-start; margin:2px 10px; font-size:12px; }

@@ -3,7 +3,7 @@ import { Box, Cable, Cpu, Frame, KeyRound, RefreshCw, Server, UserRound, X } fro
 import { issues, type Profile } from '../../../core/contracts'
 import type { Organization } from '../organization'
 import { canvasDefaults, canvasRanges, connectionName, type CanvasDefaults } from '../preferences'
-import type { Workspace } from '../workspace'
+import { unwrap,type Workspace } from '../workspace'
 import { ConnectionsDialog } from './ConnectionsDialog'
 import { Modal, ModelFields } from './Controls'
 import { StudioSettings, StudioSwitch } from './StudioControls'
@@ -15,9 +15,9 @@ function choices(profiles: Profile[]) {
     detail: p.available ? 'Uses your ChatGPT plan' : 'Sign in to use your plan' }))
   if (!plans.length) list.push({ id: 'chatgpt', name: 'ChatGPT OAuth', icon: UserRound, detail: 'Sign in when you’re ready to chat' })
   return list.concat(profiles.filter(p => p.authorization !== 'oauth').map(p => ({
-    id: p.id, name: connectionName(p), icon: p.id === 'ollama' ? Box : p.provider === 'openai' ? KeyRound : Server,
+    id: p.id, name: connectionName(p), icon: p.id === 'ollama' ? Box : p.authorization === 'apiKey' ? KeyRound : Server,
     detail: p.id === 'ollama' ? 'Use your local Ollama server' : p.id === 'unsloth' ? 'Use models running in Studio' :
-      p.id === 'lmstudio' ? 'Use loaded models on the LM Studio server' : 'Billed separately by OpenAI'
+      p.id === 'lmstudio' ? 'Use loaded models on the LM Studio server' : p.usage
   })))
 }
 
@@ -41,7 +41,7 @@ export function FirstConnection({ workspace }: { workspace: Workspace }) {
 }
 
 function Connections({ workspace }: { workspace: Workspace }) {
-  const [accounts, setAccounts] = useState(false)
+  const [accounts, setAccounts] = useState<'settings'|'developer'>()
   const provider = workspace.prefs.provider!
   const options = choices(workspace.profiles)
   const ollama = workspace.catalogs.ollama
@@ -55,12 +55,14 @@ function Connections({ workspace }: { workspace: Workspace }) {
       </select></label>
       <p>Applies to new chats and chats without a connection of their own.</p>
     </section>
-    <section className="settings-row">
+    {workspace.host?.mode!=='hub' && <><section className="settings-row">
       <div><h3><UserRound/>ChatGPT OAuth & OpenAI keys</h3>
         <p>Sign in, manage accounts or choose a default account.</p></div>
-      <button className="secondary" onClick={() => setAccounts(true)}>Manage accounts</button>
+      <button className="secondary" onClick={() => setAccounts('settings')}>Manage accounts</button>
     </section>
-    <StudioSettings workspace={workspace}/>
+    <section className="settings-row"><div><h3><KeyRound/>Developer APIs</h3><p>Claude, Gemini and Grok · API usage · charges may apply</p></div>
+      <button className="secondary" onClick={()=>setAccounts('developer')}>Add API profile</button></section>
+    <StudioSettings workspace={workspace}/></>}
     <section className="settings-row">
       <div><h3><Box/>Local · Ollama</h3>
         <p>127.0.0.1:11434{ollama && ' · ' + (ollama.issue ? issues[ollama.issue] : ollama.models.length + ' models')}</p></div>
@@ -73,7 +75,7 @@ function Connections({ workspace }: { workspace: Workspace }) {
       <button className="secondary" disabled={workspace.refreshingIds.has('lmstudio')}
         onClick={() => workspace.fetchModels('lmstudio')}>Check LM Studio</button>
     </section>}
-    {accounts && <ConnectionsDialog initial="settings" workspace={workspace} close={() => setAccounts(false)}
+    {accounts && <ConnectionsDialog initial={accounts} workspace={workspace} close={() => setAccounts(undefined)}
       onUse={id => workspace.chooseConnection(id, true)}/>}
   </>
 }
@@ -141,8 +143,45 @@ function Canvas({ workspace }: { workspace: Workspace }) {
   </section>
 }
 
-const tabs = { Connections: Cable, Models: Cpu, Canvas: Frame }
-export function Settings({ workspace, org, close }: { workspace: Workspace; org: Organization; close: () => void }) {
+function Hosting({ workspace:w,org }:{ workspace:Workspace;org:Organization }) {
+  const host=w.host
+  const eligible=['ollama','lmstudio'].includes(w.profileId)
+  const [copy,setCopy]=useState(false)
+  const [busy,setBusy]=useState(false)
+  async function approve() {
+    setBusy(true)
+    try {
+      const result=unwrap(await window.chatlas.authorizeDesktop({ confirmed:true,
+        ...(copy && eligible && { profileId:w.profileId,...(org.model && { model:org.model }) }) }))
+      w.setHost(result)
+    } catch (error) { w.report(error) }
+    finally { setBusy(false) }
+  }
+  return <>
+    <section>
+      <h3><Server/> {host?.mode==='hub' ? 'Local hub · '+host.label : 'Standalone desktop'}</h3>
+      <p>{host?.mode==='hub' ? 'Closing this window leaves accepted work running on the host. The foreground hub needs to stay awake. Credentials, file operations and administrative changes require the local owner.' :
+        'The desktop owns this workspace by default. Moving ownership is a separate, local handoff with a verified encrypted backup.'}</p>
+      <p>Workspace · {host?.workspace}</p>
+    </section>
+    {host?.mode==='standalone' && <section>
+      <h3>Access from this desktop</h3>
+      <p>{host.approved?'Authorized for this workspace. Renewing replaces the previous local identity.':
+        'Enable this desktop to read and edit the entire workspace and run approved models in local hub mode for 30 days.'}</p>
+      {eligible && <label className="hub-copy"><input type="checkbox" checked={copy} onChange={e=>setCopy(e.target.checked)}/>
+        Include the local default · {w.profileId} {org.model}</label>}
+      <p>Drafts, focus and your viewport stay on this client. Provider credentials stay in desktop storage.</p>
+      <button className="secondary" disabled={busy} onClick={()=>void approve()}>{host.approved?'Renew desktop access':'Authorize this desktop'}</button>
+    </section>}
+    <section>
+      <h3>Local handoff</h3>
+      <p>Close the current owner and follow the source guide in docs/chatlas/HUB.md. Keep the recovery key separate. Review deletions before restoring an older backup.</p>
+      {w.issue && <p role="alert" className="settings-error">{issues[w.issue]}</p>}
+    </section>
+  </>
+}
+const tabs = { Connections: Cable, Models: Cpu, Canvas: Frame, Hub:Server }
+export function Settings({ workspace, org, close, data, tools }: { workspace: Workspace; org: Organization; close: () => void; data: () => void; tools: () => void }) {
   const [tab, setTab] = useState<keyof typeof tabs>('Connections')
   return <Modal className="preferences" label="Settings" close={close}>
     <header><h2>Settings</h2><button className="icon" aria-label="Close settings" onClick={close}><X/></button></header>
@@ -151,10 +190,12 @@ export function Settings({ workspace, org, close }: { workspace: Workspace; org:
         const Icon = tabs[name]
         return <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}><Icon/>{name}</button>
       })}
+      <button onClick={() => { close(); data() }}>Data</button>
+      <button onClick={() => { close(); tools() }}>Tools</button>
     </nav>
     <div className="settings-content" key={tab}>
       {tab === 'Connections' ? <Connections workspace={workspace}/> :
-        tab === 'Models' ? <Models workspace={workspace} org={org}/> : <Canvas workspace={workspace}/>}
+        tab === 'Models' ? <Models workspace={workspace} org={org}/> : tab==='Hub' ? <Hosting workspace={workspace} org={org}/> : <Canvas workspace={workspace}/>}
     </div>
     <footer><span>{workspace.issue === 'storage' ? issues.storage : 'Changes save automatically on this device.'}</span>
       <button className="primary" onClick={close}>Done</button></footer>

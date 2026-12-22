@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Issue, PlanState, Profile } from '../../core/contracts'
+import { uid } from '../../core/graph'
 import { check, Fault, publicIssue } from '../../core/errors'
 import { API } from '../providers/http'
 import type { Registration, SQLiteStore } from '../storage'
@@ -35,6 +36,7 @@ export class Accounts {
   private profile(registration: Registration) {
     const id = registration.profileId
     const profile = this.store.profiles().find(p => p.id === id)
+    check(uid.safeParse(id).success && (registration.state === 'authorized' || Object.hasOwn(issueFor, registration.state)), 'profile')
     check(profile && profile.provider === planProfile.provider && profile.destination === API &&
       profile.authorization === 'oauth' && profile.usage === planProfile.usage && profile.account, 'profile')
     const ref = this.store.credentialRef(id)
@@ -45,7 +47,15 @@ export class Accounts {
   }
 
   profiles() {
-    return this.store.registrations().map(registration => this.profile(registration))
+    // A malformed legacy registration cannot disable another connection.
+    // Keep its row for recovery and reject any direct request for that ID.
+    return this.store.registrations().flatMap(registration => {
+      try { return [this.profile(registration)] }
+      catch (error) {
+        if (error instanceof Fault && error.issue === 'profile') return []
+        throw error
+      }
+    })
   }
 
   checkPlan(id: string) {
@@ -83,6 +93,7 @@ export class Accounts {
   async signIn(id: string | null, enablePlan: boolean) {
     check(!this.login && !this.lifetime.signal.aborted && (!id || !this.leaving.has(id)), 'signInBusy')
     const registration = id ? this.registration(id) : undefined
+    if (registration) this.profile(registration)
     check(!enablePlan || registration, 'invalid')
     const controller = new AbortController()
     this.login = { id, controller }

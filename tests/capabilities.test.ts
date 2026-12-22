@@ -13,6 +13,12 @@ import { planModels } from '../src/main/providers/models'
 import { Responses } from '../src/main/providers/responses'
 import { pending, request, route, temporary } from './helpers'
 
+test('CW-01 the 320k account leaves 291k with 8k output, 1k overhead and 20k estimated input', () => {
+  const budget = { ...modelBudget({ providerContext: 320000 }, false, undefined, 8000), overhead: 1000 }
+  const history: Input[] = [{ role: 'user', content: 'a'.repeat(19680) }]
+  assert.equal(inputBudget(budget) - measureContext(history, budget), 291000)
+})
+
 test('meter, preview, commit and provider agree at independent input and output boundaries', async t => {
   const { store, id } = temporary(t)
   const models: Record<string, Capabilities> = {

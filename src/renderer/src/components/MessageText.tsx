@@ -1,7 +1,13 @@
 import { memo, useLayoutEffect, useRef } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { isOpen, issues, type Message } from '../../../core/contracts'
+import { isVendor,vendors } from '../../../core/developer'
+import { isOpen, issues, type Message,type Issue } from '../../../core/contracts'
+
+function describeFailure(issue:Issue,provider:string) {
+  const name=provider==='openai'?'OpenAI':isVendor(provider)?vendors[provider]:undefined
+  return name ? issues[issue].replace(/^[Tt]he provider/,name).replace(' the provider',' '+name) : issues[issue]
+}
 
 const renderers = {
   a: ({ children }: { children?: React.ReactNode }) => <span className="inert-link">{children}</span>,
@@ -34,6 +40,6 @@ export const MessageText = memo(function MessageText({ message: m }: { message: 
       pinned.current = scrollHeight - clientHeight - scrollTop < 40
     }}>
     {m.text ? <RichText text={m.text}/> : open && <div className="typing" aria-label="Waiting for reply"><i/><i/><i/></div>}
-    {m.generation?.failure && <p className="failure">{issues[m.generation.failure]}</p>}
+    {m.generation?.failure && <p className="failure">{describeFailure(m.generation.failure,m.generation.provider)}</p>}
   </div>
 })

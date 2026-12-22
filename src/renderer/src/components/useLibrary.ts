@@ -1,0 +1,52 @@
+import { useCallback, useEffect, useState } from 'react'
+import { unassigned, type Citation, type LibraryInfo } from '../../../core/library'
+import { unwrap, type Workspace } from '../workspace'
+import type { Canvas } from './useCanvas'
+
+export type DataTab = 'Projects'|'Search'|'Memory'|'Import'|'Export'|'Archive'|'Delete'
+export function useLibrary(w:Workspace,c:Canvas) {
+  const [info,setInfo] = useState<LibraryInfo>()
+  const [tab,setTab] = useState<DataTab>()
+  const [source,target] = useState<Citation>()
+  const [pending,navigate] = useState<Citation>()
+  const chat = w.snapshot?.conversation.id
+  const active = w.snapshot?.conversation.projectId ?? unassigned
+  const refresh = useCallback(async () => {
+    if (!chat) return
+    try { setInfo(unwrap(await window.chatlas.library(chat))) }
+    catch (e) { w.report(e) }
+  },[chat,w.report])
+  useEffect(() => { void refresh() },[refresh,active])
+  useEffect(() => {
+    if (!pending || chat!==pending.conversationId) return
+    if (pending.kind === 'archive' || pending.kind === 'memory') {
+      target(pending)
+      setTab(pending.kind === 'archive' ? 'Archive' : 'Memory')
+    } else c.locate(pending.id)
+    navigate(undefined)
+  },[pending,chat])
+  async function reload() { await w.reload(); await refresh() }
+  function open(next:DataTab,ref?:Citation) {
+    w.setIssue(null)
+    c.close()
+    target(ref)
+    setTab(next)
+    void refresh()
+  }
+  function close() { setTab(undefined) }
+  function locate(ref:Citation) {
+    close()
+    navigate(ref)
+    if (chat!==ref.conversationId) void w.open(ref.conversationId)
+  }
+  async function switchProject(id:string) {
+    try {
+      const selected = w.conversations.find(chat => chat.projectId===id)
+      const next = selected?.id ?? unwrap(await window.chatlas.projectChat(id))
+      close()
+      await w.open(next)
+    } catch (e) { w.report(e) }
+  }
+  return { active,info,refresh,reload,open,source,locate,close,tab,switchProject,workspace:w,canvas:c }
+}
+export type LibraryPanel = ReturnType<typeof useLibrary>

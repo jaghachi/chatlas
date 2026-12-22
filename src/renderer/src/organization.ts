@@ -40,7 +40,7 @@ export function useOrganization(workspace: Workspace, path: string[]) {
   useLayoutEffect(() => {
     const additions: Controls = {}
     for (const [provider, list] of Object.entries(catalogs)) {
-      if (list?.models[0] && !prefs[provider + '/@initial']) additions[provider + '/@initial'] = list.models[0]
+      if (list?.models[0] && !prefs[provider + '/@initial']) additions[provider + '/@initial'] = (workspace.host?.mode==='hub' && workspace.host.defaults?.profileId===provider && workspace.host.defaults.model) || list.models[0]
       if (list?.scope && !prefs[provider + '/@scope']) additions[provider + '/@scope'] = list.scope
     }
     if (!Object.keys(additions).length) return
@@ -48,7 +48,7 @@ export function useOrganization(workspace: Workspace, path: string[]) {
     setPrefs(next)
     try { localStorage.setItem(storage, JSON.stringify(next)) }
     catch { setIssue('storage') }
-  }, [catalogs, prefs, setIssue])
+  }, [catalogs, prefs, setIssue,workspace.host])
   useEffect(() => {
     window.chatlas.organizer(undefined).then(unwrap).then(value => {
       setData(value)
@@ -71,7 +71,8 @@ export function useOrganization(workspace: Workspace, path: string[]) {
   const folders = lineage(data, chat && filing(data, chat).folder)
   const boundary = folders.findLastIndex(id => data.folders[id]!.isolated)
   const shared = folders.slice(Math.max(0, boundary))
-  const scopes = ['global', ...shared, chat?.id ?? '', ...path]
+  const parents = ['global', ...shared, chat?.id ?? '']
+  const scopes = [...parents,...path]
   const modelKey = (scope: string, provider = profileId) => provider + '/' + scope
   function preferred(scope: string, provider = profileId) {
     const value = prefs[modelKey(scope, provider)]
@@ -79,7 +80,8 @@ export function useOrganization(workspace: Workspace, path: string[]) {
   }
   const legacy = localStorage.getItem('chatvas.model')
   function initial(provider = profileId) {
-    return (provider === 'ollama' && legacy) || preferred('@initial', provider) || catalogs[provider]?.models[0] || ''
+    const approved=workspace.host?.mode==='hub' && workspace.host.defaults?.profileId===provider && workspace.host.defaults.model
+    return (provider === 'ollama' && legacy) || preferred('@initial', provider) || approved || catalogs[provider]?.models[0] || ''
   }
   // Older conversations could rely on the first catalog row without
   // recording a preference. Recover the requested ID, never a display label
@@ -122,24 +124,32 @@ export function useOrganization(workspace: Workspace, path: string[]) {
   const reasoning = reasoningState(capabilities)
   // An effort can be overridden on a branch independently of its model.
   const settingsScope = path.some(id => get(id).effort !== undefined) ? path.at(-1)! : pickerScope
-  function preferencesBefore(until?: string, name = model): Tuning {
+  function preferencesBefore(until?: string, name = model,provider=profileId,chain=scopes): Tuning {
     let options: Tuning = {}
-    for (const scope of scopes) {
+    for (const scope of chain) {
       if (scope === until) break
-      options = { ...options, ...get(scope, profileId, name) }
+      options = { ...options, ...get(scope, provider, name) }
     }
     return options
   }
-  function inherited(until?: string, name = model) {
-    return validTuning(catalog?.capabilities?.[name] ?? {}, preferencesBefore(until, name))
+  function inherited(until?: string, name = model,provider=profileId) {
+    return validTuning(catalogs[provider]?.capabilities?.[name] ?? {}, preferencesBefore(until, name,provider))
   }
-  const tuning = inherited()
   const sharedText = shared.flatMap(id => {
     const folder = data.folders[id]!
     return [folder.instructions, folder.notes]
   }).filter(Boolean)
-  if (sharedText.length) tuning.instructions = [...sharedText, tuning.instructions].filter(Boolean).join('\n\n')
-  const budget = modelBudget(capabilities, isLocal(profileId), tuning.context, tuning.limit)
+  function modelAt(ids:string[]) {
+    return [...parents,...ids].map(id=>preferred(id)).findLast(Boolean) ?? historical ?? initial()
+  }
+  function tuningFor(provider:string,name:string,ids?:string[]) {
+    const tuning=ids ? validTuning(catalogs[provider]?.capabilities?.[name] ?? {},
+      preferencesBefore(undefined,name,provider,[...parents,...ids])):inherited(undefined,name,provider)
+    if (sharedText.length) tuning.instructions = [...sharedText, tuning.instructions].filter(Boolean).join('\n\n')
+    return tuning
+  }
+  const tuning=tuningFor(profileId,model)
+  const budget = modelBudget(capabilities, isLocal(catalog?.profile), tuning.context, tuning.limit)
   const budgetIssue: Issue | null = !budget.context && tuning.context === undefined ? 'unknownBudget' :
     inputBudget(budget) < minimumInput ? 'tuning' : null
 
@@ -154,8 +164,8 @@ export function useOrganization(workspace: Workspace, path: string[]) {
       setIssue(null)
     } catch { setIssue('storage') }
   }
-  return { data, save, saving, model, modelFor, pickerScope, settingsScope, reasoning, tuning, get, update, inherited, initial, preferred, budgetIssue,
-    inheritedEffort: (scope: string, name: string) => preferencesBefore(scope, name).effort,
+  return { data, save, saving, model, modelFor, modelAt, pickerScope, settingsScope, reasoning, tuning, tuningFor, get, update, inherited, initial, preferred, budgetIssue,
+    inheritedEffort: (scope: string, name: string,provider=profileId) => preferencesBefore(scope, name,provider).effort,
     ready: Boolean(loaded && !budgetIssue && catalog?.models.includes(model) && catalog.profile.available && workspace.profile?.available &&
       !workspace.refreshing && (profileId !== 'unsloth' ||
         (!workspace.switching && !catalog.studio?.loading && catalog.studio?.active === model))),

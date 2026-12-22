@@ -14,13 +14,25 @@ interface StubRequest {
 
 // Only bind a free loopback port. Never stop or replace a user's Ollama service.
 export function stub(t: TestContext) {
+  const sockets=new WeakSet<object>()
   const state = {
+    metadataRequests:0, metadataSockets:0, reusedChatSockets:0,
+    release:undefined as Promise<void>|undefined,
+    respond:undefined as ((messages:Input[])=>string|undefined)|undefined,
+    suspended:undefined as ((messages:Input[])=>boolean)|undefined,
     requests: [] as StubRequest[], aborts: 0, redirect: false, redirected: 0, missing: false, tags: 0,
     offline: false, shows: 0, pause: undefined as Promise<void> | undefined, digest: '0',
     context: 8192 as number | null, names: ['test:1','test:2','test:cloud'],
     efforts: new Map<string, (string | boolean)[]>(), rejectEffort: false
   }
   const server = createServer(async (req, res) => {
+    if (req.url==='/api/chat') {
+      if (sockets.has(req.socket)) state.reusedChatSockets++
+    } else {
+      state.metadataRequests++
+      if (!sockets.has(req.socket)) state.metadataSockets++
+    }
+    sockets.add(req.socket)
     const parts = []
     for await (const chunk of req) parts.push(chunk)
     const body = parts.length ? JSON.parse(Buffer.concat(parts).toString()) : null
@@ -54,12 +66,12 @@ export function stub(t: TestContext) {
       const record = (content: string) => JSON.stringify({ model: body.model, done: false,
         message: { role: 'assistant', content, thinking: 'INTERNAL_ONLY' } }) + '\n'
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
-      if (prompt.includes('[slow]')) {
+      if (prompt.includes('[slow]') || state.suspended?.(request.messages)) {
         const timer = setInterval(() => res.write(record('Partial ')), 25)
         res.on('close', () => { clearInterval(timer); state.aborts++ })
         return
       }
-      let answer = 'Reply ' + state.requests.length + ' · Two alternatives\n\n1. The original branch.\n2. A different path.'
+      let answer = state.respond?.(request.messages) ?? 'Reply ' + state.requests.length + ' · Two alternatives\n\n1. The original branch.\n2. A different path.'
       if (prompt.includes('[hostile]')) {
         answer = [
           '# Markdown heading', '![blocked](http://127.0.0.1:11434/forbidden)',
@@ -72,6 +84,7 @@ export function stub(t: TestContext) {
       const bytes = Buffer.from(record(answer))
       const split = Math.max(1, bytes.indexOf('·') + 1)
       res.write(bytes.subarray(0, split))
+      if (state.release) await state.release
       setTimeout(() => {
         res.write(bytes.subarray(split))
         res.end(JSON.stringify({ done: true, done_reason: 'stop', model: body.model }))

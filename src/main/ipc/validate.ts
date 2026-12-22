@@ -1,8 +1,20 @@
-import { isLocal, type Method, type Requests } from '../../core/contracts'
+import { debateInput,runControl,runRef,launchDebate,extractDebate,saveExcerpt,debateAction } from '../../core/debate'
+import { developerKey } from '../../core/developer'
+import { targetSettings,tuningInput,versionRef,definitionChange,findDefinitions,groupCheck,agentCard,compareStop } from '../../core/agents'
+import { exportStyles,importStyles } from '../../core/prompts'
+import { agentUse } from '../../core/agents'
+import { toolAdmin,toolQuery,manualCall,toolCard } from '../../core/tools'
+import { importOptions,exportOptions } from '../../core/archives'
+import { recallOptions,memoryEdit,projectEdit,searchInput,confirmRemoval } from '../../core/library'
+import { transferInput } from '../../core/graph'
+import { replayInput } from '../../core/graph'
+import { builtinProfileId, type Method, type Requests } from '../../core/contracts'
+import { z } from 'zod'
+import { uid, titleText, bodyText, geometry, revisionNo, sourceRef, synthesisInput, graphRequest, readRevision, historyQuery, materialRef } from '../../core/graph'
 import { check } from '../../core/errors'
 import { cloudModelName, modelName, object, studioPort } from '../guards'
 import { lmIdentifier } from '../providers/localMetadata'
-import { positive, reasoningLevels } from '../../core/capabilities'
+import { positive } from '../../core/capabilities'
 
 function record(value: unknown, keys: string[], optional: string[] = []): asserts value is Record<string, unknown> {
   check(object(value)
@@ -30,6 +42,13 @@ function validatePoint(point: unknown) {
   check(coordinate(point.x) && coordinate(point.y))
 }
 
+function comparisonInput(value:unknown) {
+  record(value,['request','agents'],['settings'])
+  if ('settings' in value) check(z.array(targetSettings).max(2).safeParse(value.settings).success)
+  validate('preview',value.request)
+  return z.tuple([agentUse,agentUse]).safeParse(value.agents).success
+}
+
 function validateModel(value: Record<string, unknown>) {
   if (value.profileId === 'lmstudio') return check(lmIdentifier(value.model), 'lmChanged')
   if (value.profileId === 'unsloth') return check(studioModel(value.model), 'studioChanged')
@@ -43,6 +62,69 @@ function validateIds(ids: unknown) {
 
 export function validate<K extends Method>(method: K, value: unknown): asserts value is Requests[K]['input'] {
   switch (method) {
+    case 'execution': return check(value===undefined)
+    case 'authorizeDesktop': return check(z.strictObject({ confirmed:z.literal(true),
+      profileId:z.enum(['ollama','lmstudio']).optional(),model:z.string().min(1).max(512).optional() }).safeParse(value).success)
+    case 'planRefresh': return check(replayInput.safeParse(value).success)
+    case 'runRefresh': return check(z.strictObject({ stamp:uid, confirmed:z.literal(true) }).safeParse(value).success)
+    case 'cancelRefresh': return check(uid.safeParse(value).success)
+    case 'recoverRefresh': return check(uid.safeParse(value).success)
+    case 'transfer': return check(transferInput.safeParse(value).success)
+    case 'applyImport': return check(z.strictObject({ stamp:uid,confirmed:z.literal(true) }).safeParse(value).success)
+    case 'discardArchive': return check(value === undefined)
+    case 'unsupported': return check(uid.safeParse(value).success)
+    case 'planExport': return check(exportOptions.safeParse(value).success)
+    case 'writeExport': return check(z.strictObject({ stamp:uid,confirmed:z.literal(true) }).safeParse(value).success)
+    case 'library': return check(uid.safeParse(value).success)
+    case 'project': return check(projectEdit.safeParse(value).success)
+    case 'memory': return check(memoryEdit.safeParse(value).success)
+    case 'search': return check(searchInput.safeParse(value).success)
+    case 'rebuild': return check(value === undefined)
+    case 'previewRemoval': return check(uid.safeParse(value).success)
+    case 'removeChat': return check(confirmRemoval.safeParse(value).success)
+    case 'projectChat': return check(uid.safeParse(value).success)
+    case 'estimateRecall': return check(z.strictObject({ projectOnly:z.boolean().optional(),conversationId:uid,query:z.string().max(4000),room:z.int().min(-100000000).max(100000000),options:recallOptions.optional(),represented:z.array(uid).max(51000) }).safeParse(value).success)
+    case 'openSource': return check(z.strictObject({ conversationId:uid,id:uid }).safeParse(value).success)
+    case 'toolAdmin': return check(toolAdmin.safeParse(value).success)
+    case 'toolState': return check(toolQuery.safeParse(value).success)
+    case 'toolCall': return check(manualCall.safeParse(value).success)
+    case 'toolCard': return check(toolCard.safeParse(value).success)
+    case 'activityGraph': return check(uuid(value))
+    case 'definitions': return check(findDefinitions.safeParse(value).success)
+    case 'definition': return check(versionRef.safeParse(value).success)
+    case 'revise': return check(definitionChange.safeParse(value).success)
+    case 'groupReview': return check(groupCheck.safeParse(value).success)
+    case 'agentCard': return check(agentCard.safeParse(value).success)
+    case 'planComparison': return check(comparisonInput(value))
+    case 'compare': return check(z.strictObject({ stamp:uid,confirmed:z.literal(true) }).safeParse(value).success)
+    case 'stopComparison': return check(compareStop.safeParse(value).success)
+    case 'promptFile': return check(value===undefined)
+    case 'importStyles': return check(importStyles.safeParse(value).success)
+    case 'exportStyles': return check(exportStyles.safeParse(value).success)
+    case 'saveDeveloper': return check(developerKey.safeParse(value).success)
+    case 'resolveIdentity': return check(z.strictObject({ conversationId:uid,agent:agentUse,profileId:bodyText(128),model:z.string().max(512) }).safeParse(value).success)
+    case 'reviewDebate': return check(debateInput.safeParse(value).success)
+    case 'launchDebate': return check(launchDebate.safeParse(value).success)
+    case 'declineDebate': return check(uid.safeParse(value).success)
+    case 'debates': return check(uid.safeParse(value).success)
+    case 'debate': return check(runRef.safeParse(value).success)
+    case 'controlDebate': return check(runControl.safeParse(value).success)
+    case 'debateExcerpt': return check(extractDebate.safeParse(value).success)
+    case 'saveDebateExcerpt': return check(saveExcerpt.safeParse(value).success)
+    case 'proposeDebateAction': return check(debateAction.safeParse(value).success)
+    case 'synthesis':
+      check(synthesisInput.safeParse(value).success)
+      if ((value as Requests['synthesis']['input']).method === 'model') validateModel(value as Record<string,unknown>)
+      break
+    case 'generateCard': return check(z.strictObject({ stamp: uid, confirmed:z.literal(true) }).safeParse(value).success)
+    case 'saveCard': return check(z.strictObject({ stamp:uid, title:titleText, text:bodyText(), box:geometry }).safeParse(value).success)
+    case 'readDocument': return check(z.strictObject({ conversationId:uid, expected:revisionNo, box:geometry,
+      replace:sourceRef.optional() }).safeParse(value).success)
+    case 'cardProgress':
+    case 'cancelCard': return check(uid.safeParse(value).success)
+    case 'graph': return check(graphRequest.safeParse(value).success)
+    case 'revision': return check(readRevision.safeParse(value).success)
+    case 'sent': return check(historyQuery.safeParse(value).success)
     case 'organize': {
       record(value, ['folders','chats'])
       const { folders, chats } = value
@@ -73,8 +155,8 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       }
       break
     }
+    case 'importChats': return check(importOptions.safeParse(value).success)
     case 'organizer':
-    case 'importChats':
     case 'list':
     case 'create':
     case 'profiles':
@@ -134,11 +216,11 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       validateModel(value)
       break
     case 'models':
-      check(isLocal(value) || uuid(value), 'profile')
+      check(builtinProfileId(value) || uuid(value), 'profile')
       break
     case 'select':
       record(value, ['conversationId', 'messageId'])
-      check(uuid(value.conversationId) && uuid(value.messageId))
+      check(uuid(value.conversationId) && (value.messageId === null || uuid(value.messageId)))
       break
     case 'saveView': {
       record(value, ['conversationId', 'view'])
@@ -180,29 +262,26 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     }
     case 'preview':
     case 'start': {
-      const remote = typeof value === 'object' && value && 'profileId' in value && !isLocal(value.profileId)
+      // Preserve the original payload for built-in connections. Registered
+      // IDs require a send acknowledgement independent of provider or auth.
+      // The coordinator separately checks the resolved destination.
+      const registered = typeof value === 'object' && value && 'profileId' in value && !builtinProfileId(value.profileId)
       record(value, ['conversationId','targetId','action','text','model','profileId',
-        ...(method === 'start' ? ['operationId','stamp', ...(remote ? ['confirmed'] : [])] : [])],
-        ['contextIds','summaryIds','tuning'])
+        ...(method === 'start' ? ['operationId','stamp', ...(registered ? ['confirmed'] : [])] : [])],
+        ['contextIds','summaryIds','tuning','materials','recall','agent',...(method === 'start' ? ['shared'] : [])])
+      if ('shared' in value) check(value.shared === true)
+      if ('agent' in value) check(agentUse.safeParse(value.agent).success)
+      if ('recall' in value) check(recallOptions.safeParse(value.recall).success)
+      if ('materials' in value) check(materialRef.array().max(512).safeParse(value.materials).success)
       if ('contextIds' in value) validateIds(value.contextIds)
       if ('summaryIds' in value) validateIds(value.summaryIds)
-      if ('tuning' in value) {
-        const options = value.tuning
-        check(object(options))
-        for (const [key,v] of Object.entries(options)) {
-          check(key === 'instructions' ? typeof v === 'string' && v.length <= 100000 && !v.includes('\0') && v.isWellFormed() :
-            key === 'effort' ? typeof v === 'string' && reasoningLevels([v])?.length :
-            typeof v === 'number' && (key === 'limit' || key === 'context' ? positive(v) :
-            key === 'temperature' ? v >= 0 && v <= 2 : key === 'topP' ? v > 0 && v <= 1 :
-            key === 'topK' && Number.isInteger(v) && v >= 1 && v <= 1000), 'tuning')
-        }
-      }
+      if ('tuning' in value) check(tuningInput.safeParse(value.tuning).success && Object.values(value.tuning as object).every(v=>v!==undefined),'tuning')
       check(uuid(value.conversationId) && (value.targetId === null || uuid(value.targetId)))
       check(value.action === 'continue' || value.action === 'answer' || value.action === 'edit')
       // Preview and send enforce the same resolved input budget as the meter.
       check(typeof value.text === 'string', 'budget')
       validateModel(value)
-      if (method === 'start') check(uuid(value.operationId) && receipt(value.stamp) && (!remote || value.confirmed === true))
+      if (method === 'start') check(uuid(value.operationId) && receipt(value.stamp) && (!registered || value.confirmed === true))
       break
     }
     case 'cancel':

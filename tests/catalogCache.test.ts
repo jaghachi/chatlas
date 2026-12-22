@@ -10,14 +10,36 @@ import { API, type Transport } from '../src/main/providers/http'
 import { OpenAIConnections } from '../src/main/providers/openai'
 import { Responses } from '../src/main/providers/responses'
 import { catalogLifetime, configuredRoute, reasoningSource, reasoningState, validTuning } from '../src/core/capabilities'
-import { LOCAL } from '../src/core/connections'
-import { route, temporary } from './helpers'
+import { Connections, LOCAL, type StudioConnection } from '../src/core/connections'
+import { Turns } from '../src/core/turns'
+import { validate } from '../src/main/ipc/validate'
+import { request, route, temporary } from './helpers'
 import { planFixture } from './plan'
 
 const model = 'gpt-6.3-astra'
 const live = () => Response.json({ data: [{ id: model, context_window: 700000, owned_by: 'private-owner' }] })
 const outage = () => new Response('private-info', { status: 503 })
 const unexpected = async () => assert.fail('Unexpected authorization request')
+
+test('CW-01 the same slug on two independent connections keeps its own window when responses arrive in reverse order', async t => {
+  const { id, cloud, server } = fixture(t)
+  const second = cloud.saveKey({ profileId: null, label: 'Another account', key: 'fixture-key-two' })
+  const first = Promise.withResolvers<Response>()
+  server.respond = async (url, options) => {
+    assert.equal(url, API + '/models')
+    assert.equal(options.body, undefined)
+    const token = new Headers(options.headers).get('Authorization')
+    if (token === 'Bearer fixture-key-one') return first.promise
+    assert.equal(token, 'Bearer fixture-key-two')
+    return Response.json({ data: [{ id: model, context_window: 96000 }] })
+  }
+  const slow = cloud.catalog(id)
+  await cloud.catalog(second.id)
+  first.resolve(Response.json({ data: [{ id: model, context_window: 320000 }] }))
+  await slow
+  assert.equal(cloud.resolve(second.id, model).context, 96000)
+  assert.equal(cloud.resolve(id, model).context, 320000)
+})
 
 test('a partial local refresh keeps healthy instances usable without replacing the last complete catalog', t => {
   const { store } = temporary(t)
@@ -341,4 +363,51 @@ test('valid removal, empty results and access denials supersede previous models 
     assert.ok(!(await cloud.catalog(id)).models.includes(model))
     assert.throws(() => cloud.resolve(id, model), { issue: 'cloudModel' })
   }
+})
+
+test('P1 two registered instances of one local provider isolate metadata, authentication, routes and dispatch', async t => {
+  const { store, id } = temporary(t)
+  const calls: string[] = []
+  const local = { models: async () => [], inspect: async () => route, async *stream() { assert.fail('Wrong adapter') } }
+  const runtime = (port: number, context: number, authorization: 'none' | 'apiKey') => {
+    const profile = { ...LOCAL, id: randomUUID(), label: 'Runtime ' + port, authorization,
+      destination: 'http://127.0.0.1:' + port, available: true }
+    store.saveProfile(profile, authorization === 'none' ? null : randomUUID())
+    const connection: StudioConnection = {
+      profile: () => profile,
+      catalog: async () => ({ profile, issue: null, models: [model], capabilities: { [model]: { providerContext: context } } }),
+      resolve: async () => ({ ...route, profile, model, context, capabilities: { providerContext: context } }),
+      async *stream() {
+        calls.push(profile.id)
+        yield { kind: 'text', text: 'OK' }
+        yield { kind: 'end', status: 'completed' }
+      }
+    }
+    return connection
+  }
+  const first = runtime(9001, 32000, 'none')
+  const other = runtime(9002, 64000, 'apiKey')
+  const connections = new Connections(store, local, undefined, first, other)
+  const turns = new Turns(store, connections, () => {})
+  t.after(() => turns.shutdown())
+  for (const client of [first, other]) {
+    const profileId = client.profile().id
+    validate('models', profileId)
+    const catalog = await connections.catalog(profileId)
+    const input = { ...request(id), profileId, model }
+    const preview = await turns.preview(input)
+    assert.equal(preview.route.context, catalog.capabilities![model]!.providerContext)
+    const action = { ...input, operationId: randomUUID(), stamp: preview.stamp, confirmed: true as const }
+    validate('start', action)
+    await turns.start(action)
+    await t.waitFor(() => assert.ok(!store.hasOpen(id)))
+  }
+  assert.deepEqual(calls, [first.profile().id, other.profile().id])
+  first.catalog = other.catalog
+  await assert.rejects(connections.catalog(first.profile().id), { issue: 'profile' })
+  const crossed = { ...await other.resolve(model), profile: { ...other.profile(), id: first.profile().id } }
+  first.resolve = async () => crossed
+  await assert.rejects(connections.resolve(first.profile().id, model), { issue: 'profile' })
+  assert.throws(() => connections.stream(crossed, [], new AbortController().signal), { issue: 'profile' })
+  assert.equal(calls.length, 2)
 })

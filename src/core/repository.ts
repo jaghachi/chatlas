@@ -1,3 +1,5 @@
+import type { Graph, MaterialRef, SentInput } from './graph'
+import type { ContextInput } from './contracts'
 import type {
   Archive, AttemptRef, Catalog, Conversation, Issue, Profile, Route, Status, View
 } from './contracts'
@@ -16,6 +18,7 @@ export interface Attempt extends AttemptRef {
 }
 
 export interface Prepared {
+  sent?: SentInput
   attempt: Attempt
   newPrompt: { parentId: string | null; text: string } | null
   selectionAtStart: string | null
@@ -29,11 +32,18 @@ export interface Progress extends AttemptRef {
 }
 
 export interface Repository {
+  identity?(request:import('./contracts').TurnRequest):import('./agents').Identity|undefined
+  policy(chat:string):string
+  recall(query:import('./library').RecallQuery, route:Route):import('./library').RecallPlan
+  canRetry(chat:string,answerId:string):boolean
+  graphState(id: string): Graph
+  materials(id: string, refs: MaterialRef[]): ContextInput[]
   list(): { currentId: string | null; conversations: Conversation[] }
   create(): string
   read(id: string): Archive
+  view(id: string): View
   activate(id: string): void
-  select(conversationId: string, messageId: string): void
+  select(conversationId: string, messageId: string | null): void
   saveView(conversationId: string, view: View): void
   profiles(): Profile[]
   recordCatalog(catalog: Catalog): Catalog

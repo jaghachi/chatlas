@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { type AttemptRef, type Catalog, type Change, type Conversation, type Issue, type Preview,
-  type Profile, type Result, type Snapshot, type TurnRequest, type View, isLocal, isOpen } from '../../core/contracts'
+import { type AttemptRef, type Catalog, type Change, type Conversation, type Issue, type ExecutionHost, type Preview,
+  type Profile, type Result, type Snapshot, type TurnRequest, type View, builtinProfileId, isLocal, isOpen } from '../../core/contracts'
 import { Fault, publicIssue } from '../../core/errors'
 import { catalogLifetime, catalogReasoning, excludeModel, rejectReasoning } from '../../core/capabilities'
+import type { Graph, GraphEdit } from '../../core/graph'
 import { usePreferences } from './preferences'
 
 export function unwrap<T>(result: Result<T>): T {
@@ -20,7 +21,7 @@ export function applyChange(snapshot: Snapshot, change: Change): Snapshot {
   if (!isOpen(message.status) && !(snapshot.live?.saveFailed && snapshot.live.attemptId === change.attemptId)) return snapshot
   const messages = snapshot.messages.slice()
   messages[index] = {
-    ...message, text: change.text, status: change.status,
+    ...message, text: change.text, status: change.status, ...(change.restricted && { restricted:true }),
     generation: { ...message.generation, reportedModel: change.reportedModel, failure: change.failure }
   }
   return {
@@ -33,11 +34,14 @@ export function useWorkspace() {
   const api = window.chatlas
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [conversations, setConversations] = useState<Conversation[]>([])
+  const [host,setHost]=useState<ExecutionHost>()
+  const [connected,setConnected]=useState(true)
   const [profiles, setProfiles] = useState<Profile[]>([])
   const { prefs, save } = usePreferences()
   const chatId = snapshot?.conversation.id ?? ''
   const override = prefs.overrides[chatId]
-  const profileId = override ?? prefs.provider ?? 'chatgpt'
+  const approvedDefault=host?.mode==='hub' ? host.defaults?.profileId : undefined
+  const profileId = override ?? prefs.provider ?? approvedDefault ?? 'chatgpt'
   const [catalogs, setCatalogs] = useState<Record<string, Catalog | undefined>>({})
   const catalog = catalogs[profileId]
   // Expire cached controls independently from the rest of the listing.
@@ -46,7 +50,7 @@ export function useWorkspace() {
     const timers: number[] = []
     for (const [id, list] of Object.entries(catalogs)) {
       if (!list?.models.length) continue
-      let earliest = isLocal(id) ? undefined : list.refreshedAt
+      let earliest = isLocal(list.profile) ? undefined : list.refreshedAt
       for (const model of list.models) {
         const c = list.capabilities?.[model]
         if (c?.reasoningSource === 'cache' && c.reasoningAt && (!earliest || c.reasoningAt < earliest)) {
@@ -57,7 +61,7 @@ export function useWorkspace() {
       const remaining = earliest + catalogLifetime - Date.now()
       timers.push(window.setTimeout(() => {
         const now = Date.now()
-        const expired = !isLocal(id) && list.refreshedAt &&
+        const expired = !isLocal(list.profile) && list.refreshedAt &&
           (now < list.refreshedAt || now - list.refreshedAt >= catalogLifetime)
         setCatalogs(previous => previous[id] !== list ? previous : { ...previous,
           [id]: expired ? { ...list, models: [], issue: 'expiredCatalog' } : catalogReasoning(list, now) })
@@ -149,9 +153,9 @@ export function useWorkspace() {
   // Reopening a transcript may inspect local services. Remote catalogs are
   // fetched only after an explicit action and reused in this window.
   useEffect(() => {
-    if (chatId && prefs.provider && isLocal(profileId) && !pending.current.has(profileId) &&
+    if (connected && chatId && (prefs.provider || approvedDefault) && builtinProfileId(profileId) && !pending.current.has(profileId) &&
         (!catalog || profileId === 'unsloth')) void fetchModels(profileId)
-  }, [chatId, profileId, fetchModels])
+  }, [chatId, profileId, fetchModels,connected,approvedDefault])
 
   function changeProvider(id: string, global = false) {
     const overrides = { ...prefs.overrides }
@@ -203,6 +207,24 @@ export function useWorkspace() {
   }, [report, show])
 
   useEffect(() => {
+    const connection=api.subscribeHost(available=>{
+      setConnected(available)
+      latest.current.clear()
+      pending.current.clear()
+      setRefreshingIds(new Set())
+      setCatalogs({})
+      setPreview(null)
+      nav.current++
+      selectionRevision.current++
+      if (!available) { setIssue('hubUnavailable'); return }
+      void loadProfiles().catch(report)
+      api.list(undefined).then(unwrap).then(({ conversations,currentId })=>{
+        setConversations(conversations)
+        const selected=current.current?.id ?? currentId ?? conversations[0]?.id
+        if (selected) void open(selected)
+      }).catch(report)
+    })
+    api.execution(undefined).then(unwrap).then(setHost).catch(report)
     const cleanup = api.subscribe(change => {
       latest.current.set(change.conversationId, change)
       setSnapshot(previous => previous ? applyChange(previous, change) : null)
@@ -238,10 +260,10 @@ export function useWorkspace() {
       if (!nav.current) void open(currentId ?? conversations[0]?.id)
     }).catch(report)
     void loadProfiles().catch(report)
-    return cleanup
+    return ()=>{connection();cleanup()}
   }, [open, loadProfiles, report])
 
-  const select = useCallback((messageId: string) => {
+  const select = useCallback((messageId: string | null) => {
     const conversationId = current.current?.id
     if (!conversationId) return
     selectionRevision.current++
@@ -267,7 +289,7 @@ export function useWorkspace() {
   }, [open, report])
 
   const submit = useCallback(async (request: TurnRequest, mode: 'preview' | 'send', reviewed?: Preview) => {
-    if (lock.current) return false
+    if (lock.current || !connected) return false
     const token = nav.current
     const revision = selectionRevision.current
     lock.current = true
@@ -278,26 +300,26 @@ export function useWorkspace() {
       const data = reviewed ?? unwrap(await api.preview(request))
       // Browsing during a slow metadata lookup invalidates the pending preview.
       // Once start has been requested the coordinator owns the exact target.
-      const remote = !isLocal(data.route.profile.id)
+      const remote = !isLocal(data.route.profile)
       const hasSummary = data.messages.some(m => m.modelSummary)
       if (token !== nav.current || revision !== selectionRevision.current) {
-        if (remote || hasSummary) void api.decline(data.stamp)
+        void api.decline(data.stamp)
         return false
       }
       const pins = new Set(snapshot?.view.pinned)
       const included = data.messages.filter(m => m.pinned)
       if (pins.size !== included.length || included.some(m => !m.id || !pins.has(m.id))) {
-        if (remote || hasSummary) void api.decline(data.stamp)
+        void api.decline(data.stamp)
         throw new Fault('changed')
       }
       // AI summaries always stop for source approval or final review, even
       // when entered from Send, Enter, Retry or a node shortcut.
-      if (mode === 'preview' || (!reviewed && hasSummary)) {
+      if (mode === 'preview' || (!reviewed && (hasSummary || data.recall?.review || (remote && data.agent)))) {
         setPreview({ request, data })
         return false
       }
       await api.start({ ...request, operationId: crypto.randomUUID(), stamp: data.stamp,
-        ...(remote ? { confirmed: true } : {}) }).then(unwrap)
+        ...(data.recall?.review && reviewed && { shared:true as const }), ...(!builtinProfileId(request.profileId) ? { confirmed: true } : {}) }).then(unwrap)
       // A user can leave and reopen this conversation during start's second
       // model check, before the new message exists. Refresh the displayed
       // conversation in that case, but never undo a pending navigation.
@@ -320,7 +342,17 @@ export function useWorkspace() {
       setWorking(false)
       lock.current = false
     }
-  }, [report, show, snapshot?.view.pinned, fetchModels])
+  }, [connected,report, show, snapshot?.view.pinned, fetchModels])
+
+  const applyGraph = useCallback((id: string, graph: Graph) => {
+    setSnapshot(previous => previous?.conversation.id === id && (previous.graph?.revision ?? -1) <= graph.revision
+      ? { ...previous, graph } : previous)
+  }, [])
+  const editGraph = useCallback(async (edit: GraphEdit) => {
+    const graph = unwrap(await api.graph({ conversationId: chatId, expected: snapshot?.graph?.revision ?? 0, edit }))
+    applyGraph(chatId,graph)
+    return graph
+  }, [api, chatId, snapshot?.graph?.revision, applyGraph])
 
   function control(change: Change) {
     const { conversationId, attemptId, answerId } = change
@@ -345,7 +377,7 @@ export function useWorkspace() {
     setConversations(conversations)
     if (current.current) await open(current.current.id)
   }
-  return { reload, snapshot, conversations, catalog, issue, setIssue, manageUsage, prefs, override,
+  return { host,setHost,connected,reload, editGraph, applyGraph, report, snapshot, conversations, catalog, issue, setIssue, manageUsage, prefs, override,
     saveCanvas: (canvas: typeof prefs.canvas) => { if (!save({ canvas })) setIssue('storage') },
     profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, acceptCatalog,
     fetchModels, refreshingIds, refreshing: refreshingIds.has(profileId), switching, switchStudio, loadProgress,

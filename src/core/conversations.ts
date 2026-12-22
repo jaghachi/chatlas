@@ -36,10 +36,11 @@ export function ancestry(byId: ReadonlyMap<string, Message>, selected: string | 
 }
 
 export function buildContext(messages: readonly Message[], request: TurnRequest,
-  settings: Pick<View, 'pinned' | 'autoSummary' | 'summaryMode'> = {}, allowEmptyDraft = false) {
+  settings: Pick<View, 'pinned' | 'autoSummary' | 'summaryMode'> = {}, allowEmptyDraft = false, evidence: ContextInput[] = []) {
   const byId = indexMessages(messages, request.conversationId)
   const target = request.targetId === null ? null : byId.get(request.targetId)
   check(target !== undefined, 'history')
+  check(!target?.restricted,'restricted')
   let parentId: string | null
   let existingPrompt: string | null = null
   switch (request.action) {
@@ -74,6 +75,7 @@ export function buildContext(messages: readonly Message[], request: TurnRequest,
   check(summaries.size === (request.summaryIds?.length ?? 0), 'history')
   for (const id of summaries) check(selected.has(id) && !pinned.has(id), 'history')
   const inputs: ContextInput[] = history.map(m => {
+    check(!m.restricted,'restricted')
     check(m.status === 'completed', 'unfinished')
     return { id: m.id, role: m.role, content: m.text, ...(pinned.has(m.id) && { pinned: true }) }
   })
@@ -83,7 +85,7 @@ export function buildContext(messages: readonly Message[], request: TurnRequest,
     ...(existingPrompt && pinned.has(existingPrompt) && { pinned: true }) })
   const offPath = new Set(selected)
   for (const m of path) offPath.delete(m.id)
-  return { parentId, existingPrompt, history, inputs, offPath, summaries,
+  return { parentId, existingPrompt, history, inputs, evidence, offPath, summaries,
     auto: settings.autoSummary !== false, modelSummaries: settings.summaryMode === 'model',
     instructions: request.tuning?.instructions }
 }

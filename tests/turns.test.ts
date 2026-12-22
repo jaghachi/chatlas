@@ -471,6 +471,42 @@ test('changed draft, route, digest, context and profile invalidate consent. No d
   assert.equal(calls.length, 0)
 })
 
+test('an issued receipt authorizes one local operation, including after decline, expiry and a changed review', async t => {
+  const { id, store, turns, calls, events, prepare } = fixture(t)
+  const requestA = request(id)
+  const declined = await prepare(requestA)
+  turns.decline(declined.stamp)
+  await assert.rejects(turns.start(declined), { issue: 'changed' })
+  const accepted = await prepare(requestA)
+  events(text('completed'), complete)
+  const first = await turns.start(accepted)
+  await eventually(() => !store.hasOpen(id))
+  assert.deepEqual(await turns.start(accepted), first)
+  await assert.rejects(turns.start({ ...accepted, operationId: randomUUID() }), { issue: 'changed' })
+  const fresh = await prepare(requestA)
+  await assert.rejects(turns.start({ ...fresh, operationId: accepted.operationId }), { issue: 'conflict' })
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  t.mock.timers.tick(610001)
+  await assert.rejects(turns.start(fresh), { issue: 'changed' })
+  assert.equal(calls.length, 1)
+})
+
+test('pin changes during runtime verification revoke the reviewed input before committing', async t => {
+  const { id, store, calls, provider, turns, prepare } = fixture(t)
+  const first = pending(id)
+  store.commit({ attempt: first, newPrompt: { text: 'Question', parentId: null }, selectionAtStart: null })
+  store.save({ ...first, status: 'completed', text: 'ANSWER' })
+  const start = await prepare(request(id))
+  const inspect = provider.inspect
+  provider.inspect = async model => {
+    store.saveView(id, { ...store.read(id).view, pinned: [first.answerId] })
+    return inspect(model)
+  }
+  await assert.rejects(turns.start(start), { issue: 'changed' })
+  assert.equal(calls.length, 0)
+  assert.equal(store.read(id).messages.length, 2)
+})
+
 test('failed initial transaction rolls back prompt and answer before any dispatch', async t => {
   const { id, store, prepare, turns, calls, filename } = fixture(t)
   const db = new DatabaseSync(filename)

@@ -1,3 +1,5 @@
+import { interruptDebates } from './debateSchema'
+import { Definitions } from './agents'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, openSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
@@ -7,10 +9,18 @@ import { isLocal } from '../../core/contracts'
 import { accessDenied, catalogLifetime, catalogReasoning, rejectReasoning, resolveReasoning } from '../../core/capabilities'
 import { check, Fault } from '../../core/errors'
 import type { Attempt, Prepared, Progress, Repository } from '../../core/repository'
+import { Library } from './library'
+import { ownership,recordSources,restricted } from './policy'
+import { recall,recipientKey } from './recall'
+import type { RecallQuery } from '../../core/library'
+import { prepareSearch } from './librarySchema'
 import { importBatch } from './import'
+import { beforeMigration, verifyDatabase } from './migrations'
+import { GraphStore } from './graph'
+import type { MaterialRef } from '../../core/graph'
 import { migrate } from './schema'
 
-const summary = 'id, title, selectedId, createdAt, updatedAt, importedArchive, importedProject'
+const summary = 'id, title, selectedId, createdAt, updatedAt, importedArchive, importedProject, projectId, mainId'
 const digest = (...values: unknown[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex')
 export interface Registration {
   profileId: string
@@ -20,7 +30,7 @@ export interface Registration {
   welcomed: number
 }
 const messagesQuery = `
-  SELECT m.*, i.model AS importedModel, a.attemptId, a.reportedModel, a.failure, a.status AS attemptStatus,
+  SELECT m.*, i.model AS importedModel, i.messageId AS importedId, im.unknownTime AS missingTime, im.namespace AS originType, im.providerLink IS NOT NULL AS hasLink, a.attemptId, a.reportedModel, a.failure, a.status AS attemptStatus,
     json_extract(a.route, '$.profile.id') AS profileId,
     CASE WHEN json_type(a.route, '$.capabilities') IS NULL
       THEN json_extract(a.route, '$.model') END AS legacyModelId,
@@ -31,14 +41,19 @@ const messagesQuery = `
     coalesce(json_extract(a.route, '$.modelLabel'), json_extract(a.route, '$.model')) AS model
   FROM messages m LEFT JOIN attempts a ON m.id = a.answerId
   LEFT JOIN imported_nodes i ON i.messageId=m.id
+  LEFT JOIN import_meta im ON im.messageId=m.id
   WHERE m.conversationId = ? ORDER BY m.ordinal`
 
-type Row = Omit<Message, 'generation'> & NonNullable<Message['generation']> & { attemptStatus: string; importedModel: string | null }
+type Row = Omit<Message, 'generation'> & NonNullable<Message['generation']> & { attemptStatus: string; importedModel: string | null; importedId:string|null; missingTime:number|null; hasLink:number; originType:string|null }
 function toMessage(row: Row): Message {
   const { attemptId, profileId, legacyModelId, reportedModel, failure, provider, label, account, usage,
-    model, attemptStatus, importedModel, ...message } = row
+    model, attemptStatus, importedModel, importedId, missingTime, hasLink,originType,...message } = row
+  if (importedId) message.imported = true
+  if (missingTime) message.unknownTime = true
+  if (hasLink) message.hasProviderLink = true
   if (message.role === 'assistant' && importedModel !== null && !attemptId) {
-    return { ...message, generation: { attemptId: message.id, provider: 'openai', label: 'ChatGPT',
+    const portable = originType?.startsWith('chatlas-')
+    return { ...message, generation: { provider: portable ? 'archive' : 'openai', label: portable ? 'Chatlas archive':'ChatGPT',
       account: null, usage: 'Imported', model: importedModel, reportedModel: null, failure: null } }
   }
   check(message.role === 'user' ? !attemptId : attemptId && message.status === attemptStatus, 'history')
@@ -46,18 +61,53 @@ function toMessage(row: Row): Message {
     failure, provider, label, account, usage, model } : null }
 }
 
+function decodeView(data:unknown):View {
+  return data ? JSON.parse(data as string) : { collapsed: [], positions: {}, viewport: null }
+}
+
 export class SQLiteStore implements Repository {
   private readonly db: DatabaseSync
+  private client?:string
 
+  // All client views use this owner's connection and transaction boundary.
+  // Changes to a client view cannot reset the original desktop selection.
+  forClient(id:string) {
+    check(!this.client && this.db.prepare("SELECT 1 FROM hub_clients WHERE id=? AND enabled=1 AND role='editor' AND expires>?")
+      .get(id,Date.now()),'restricted')
+    const scoped:SQLiteStore=Object.create(this)
+    scoped.client=id
+    return scoped
+  }
+
+  private operation(id:string) {
+    return this.client ? 'hub.'+digest(this.client,id) : id
+  }
+
+  readonly definitions:Definitions
+  readonly library:Library
+  readonly graph: GraphStore
+  readonly migrationBackup?: string
   constructor(filename: string) {
     // SQLite derives the mode of its WAL and shared memory files from the
     // database. Create it privately even when the desktop user has umask 022.
     if (filename !== ':memory:' && process.platform !== 'win32') closeSync(openSync(filename, 'a', 0o600))
     this.db = new DatabaseSync(filename)
+    this.definitions=new Definitions(this.db,run=>this.transaction(run))
+    this.library = new Library(this.db,run => this.transaction(run))
+    this.graph = new GraphStore(this.db, run => this.transaction(run),(from,to) => {
+      const a = ownership(this.db,from), b = ownership(this.db,to)
+      return a.projectId === b.projectId && a.state !== 'trash'
+    })
     try {
-      this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 3000')
+      this.migrationBackup = beforeMigration(this.db, filename)
+      // Session-only ceiling. SQLite grows the cache on demand. Keeping the
+      // active index pages resident reduces churn during bulk archive writes.
+      this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 3000; PRAGMA cache_size = -24576')
       this.transaction(() => {
         migrate(this.db)
+        this.db.exec(interruptDebates)
+        prepareSearch(this.db)
+        if (this.migrationBackup) verifyDatabase(this.db)
         const abandoned = this.db.prepare(`
           SELECT a.conversationId, a.attemptId, a.answerId, m.text, a.reportedModel FROM attempts a
           JOIN messages m ON a.answerId=m.id WHERE a.status IN ('pending','streaming')`).all()
@@ -70,6 +120,27 @@ export class SQLiteStore implements Repository {
       throw error
     }
   }
+
+  identity(request:import('../../core/contracts').TurnRequest) {
+    const result=this.definitions.identity(request)
+    if (result?.memory==='personal' && !ownership(this.db,request.conversationId).personal) result.memory='project'
+    return result
+  }
+  policy(chat:string) { return this.library.version(chat) }
+  canRetry(chat:string,answerId:string) {
+    return !restricted(this.db,answerId) && ownership(this.db,chat).state!=='trash'
+  }
+  private recipient(profile:Profile) {
+    return isLocal(profile) ? undefined : this.catalogScope(profile) ?? digest(profile.id,profile.account,profile.destination,profile.provider)
+  }
+  estimateRecall(query:RecallQuery) {
+    return recall(this.db,query,this.policy(query.conversationId))
+  }
+  recall(query:RecallQuery,route:Route) {
+    return recall(this.db,query,this.policy(query.conversationId),this.recipient(route.profile))
+  }
+  graphState(id: string) { return this.graph.load(id) }
+  materials(id: string, refs: MaterialRef[]) { return this.graph.materials(id,refs) }
 
   close() { this.db.close() }
 
@@ -93,6 +164,8 @@ export class SQLiteStore implements Repository {
     this.db.prepare('UPDATE workspace SET organizer=?').run(JSON.stringify(value))
   }
 
+  atomic<T>(run:(db:DatabaseSync) => T) { return this.transaction(() => run(this.db)) }
+
   importChats(rows: unknown[]) {
     return this.transaction(() => importBatch(this.db, rows))
   }
@@ -100,40 +173,70 @@ export class SQLiteStore implements Repository {
   list() {
     const currentId = this.db.prepare('SELECT currentId FROM workspace').get()!.currentId as string | null
     const conversations = this.db.prepare(`SELECT ${summary} FROM conversations ORDER BY updatedAt DESC, rowid DESC`).all()
-    return { currentId, conversations: conversations as unknown as Conversation[] }
+    if (!this.client) return { currentId, conversations: conversations as unknown as Conversation[] }
+    const selected=new Map(this.db.prepare('SELECT conversationId,selectedId FROM client_views WHERE client=?')
+      .all(this.client).map(r=>[r.conversationId,r.selectedId]))
+    for (const chat of conversations) chat.selectedId=selected.get(chat.id) ?? null
+    return { currentId:this.db.prepare('SELECT currentId FROM hub_clients WHERE id=?').get(this.client)!.currentId as string|null,
+      conversations:conversations as unknown as Conversation[] }
   }
 
-  create() {
+  create(projectId?:string) {
     const id = randomUUID()
     const now = Date.now()
     return this.transaction(() => {
       this.db.prepare('INSERT INTO conversations(id, title, createdAt, updatedAt) VALUES (?, ?, ?, ?)')
         .run(id, 'New conversation', now, now)
+      if (projectId) this.db.prepare('UPDATE conversations SET projectId=? WHERE id=?').run(projectId,id)
       this.activate(id)
       return id
     })
   }
 
+  private savedView(id:string) {
+    return this.client ? this.db.prepare('SELECT data,selectedId FROM client_views WHERE client=? AND conversationId=?').get(this.client,id)
+      : this.db.prepare('SELECT data FROM views WHERE conversationId=?').get(id)
+  }
+
+  // Recheck pins and compression after async work without decoding the transcript.
+  view(id:string):View {
+    return decodeView(this.savedView(id)?.data)
+  }
+
   read(id: string): Archive {
     const conversation = this.db.prepare(`SELECT ${summary} FROM conversations WHERE id=?`).get(id) as unknown as Conversation
     check(conversation, 'history')
+    const saved=this.savedView(id)
+    if (this.client) conversation.selectedId=saved?.selectedId as string|null ?? null
     const rows = this.db.prepare(messagesQuery).all(id) as unknown as Row[]
-    const messages = rows.map(toMessage)
+    const hidden = new Set(this.db.prepare('SELECT id FROM restricted_items WHERE conversationId=?').all(id).map(r => r.id))
+    const messages = rows.map(row => {
+      const message = toMessage(row)
+      return hidden.has(message.id) ? { ...message,restricted:true as const,text:'Source unavailable' } : message
+    })
     const indexed = indexMessages(messages, id)
     check(conversation.selectedId === null || indexed.has(conversation.selectedId), 'history')
-    const saved = this.db.prepare('SELECT data FROM views WHERE conversationId=?').get(id)
-    const view: View = saved ? JSON.parse(saved.data as string) : { collapsed: [], positions: {}, viewport: null }
-    return { conversation, messages, view }
+    return { conversation, messages, view:decodeView(saved?.data) }
   }
 
   activate(id: string) {
+    if (this.client) {
+      this.db.prepare('UPDATE hub_clients SET currentId=? WHERE id=?').run(id,this.client)
+      return
+    }
     this.db.prepare('UPDATE workspace SET currentId=? WHERE singleton=1').run(id)
   }
 
-  select(conversationId: string, messageId: string) {
+  select(conversationId: string, messageId: string | null) {
+    if (this.client) {
+      check(messageId===null || this.db.prepare('SELECT 1 FROM messages WHERE conversationId=? AND id=?').get(conversationId,messageId),'history')
+      this.db.prepare(`INSERT INTO client_views(client,conversationId,selectedId) VALUES (?,?,?)
+        ON CONFLICT(client,conversationId) DO UPDATE SET selectedId=excluded.selectedId`).run(this.client,conversationId,messageId)
+      return
+    }
     const result = this.db.prepare(`UPDATE conversations SET selectedId=? WHERE id=?
-      AND EXISTS (SELECT 1 FROM messages WHERE conversationId=? AND id=?)`)
-      .run(messageId, conversationId, conversationId, messageId)
+      AND (? IS NULL OR EXISTS (SELECT 1 FROM messages WHERE conversationId=? AND id=?))`)
+      .run(messageId, conversationId, messageId, conversationId, messageId)
     check(result.changes, 'history')
   }
 
@@ -143,6 +246,11 @@ export class SQLiteStore implements Repository {
     check([...view.collapsed, ...Object.keys(view.positions), ...Object.keys(view.sizes ?? {})].every(id => ids.has(id)), 'history')
     check(!view.draft?.parentId || ids.has(view.draft.parentId), 'history')
     check(view.pinned?.every(id => ids.get(id) === 'completed') ?? true, 'history')
+    if (this.client) {
+      this.db.prepare(`INSERT INTO client_views(client,conversationId,data) VALUES (?,?,?)
+        ON CONFLICT(client,conversationId) DO UPDATE SET data=excluded.data`).run(this.client,conversationId,JSON.stringify(view))
+      return
+    }
     this.db.prepare(`INSERT INTO views VALUES (?,?) ON CONFLICT(conversationId)
       DO UPDATE SET data=excluded.data`).run(conversationId, JSON.stringify(view))
   }
@@ -232,7 +340,7 @@ export class SQLiteStore implements Repository {
       // A malformed sibling cannot undo an explicit access restriction or
       // hide a verified model. Keep the old snapshot's age and membership
       // for unrelated rows, but never resurrect a denied ID on outage.
-      if (!isLocal(id) && issue === 'malformedCatalog' && catalog.returned) {
+      if (!isLocal(profile) && issue === 'malformedCatalog' && catalog.returned) {
         const verified = new Set(catalog.models)
         const denied = catalog.excluded?.filter(row => !row.malformed && !verified.has(row.id)) ?? []
         const blocked = new Set(denied.map(row => row.id))
@@ -250,10 +358,10 @@ export class SQLiteStore implements Repository {
       }
       // Independently verified local instances remain usable after partial
       // discovery. The complete previous snapshot stays on disk.
-      if (fresh?.models.length && !(isLocal(id) && catalog.models.length) &&
+      if (fresh?.models.length && !(isLocal(profile) && catalog.models.length) &&
           ['cloudBusy','cloudOffline','rate','cloudError','malformedCatalog','offline','provider','stream',
             'studioOffline','studioError','studioService','lmOffline','lmError'].includes(issue)) {
-        return catalogReasoning({ ...fresh, ...preferences, profile: isLocal(id) ? { ...profile, available: false } : profile,
+        return catalogReasoning({ ...fresh, ...preferences, profile: isLocal(profile) ? { ...profile, available: false } : profile,
           refreshedAt, issue, cached: true }, now)
       }
       return catalogReasoning({ ...catalog, ...preferences, refreshedAt }, now, fresh)
@@ -309,10 +417,10 @@ export class SQLiteStore implements Repository {
   }
 
   byOperation(operationId: string): Attempt | null {
-    const row = this.db.prepare('SELECT * FROM attempts WHERE operationId=?').get(operationId)
+    const row = this.db.prepare('SELECT * FROM attempts WHERE operationId=?').get(this.operation(operationId))
     if (!row) return null
     return {
-      ...row as unknown as Attempt, inputIds: JSON.parse(row.inputIds as string),
+      ...row as unknown as Attempt, operationId, inputIds: JSON.parse(row.inputIds as string),
       route: JSON.parse(row.route as string)
     }
   }
@@ -321,7 +429,7 @@ export class SQLiteStore implements Repository {
     return Boolean(this.db.prepare("SELECT 1 FROM attempts WHERE conversationId=? AND status IN ('pending','streaming')").get(id))
   }
 
-  commit({ attempt: a, newPrompt, selectionAtStart }: Prepared) {
+  commit({ attempt: a, newPrompt, selectionAtStart, sent }: Prepared) {
     this.transaction(() => {
       check(!this.hasOpen(a.conversationId), 'busy')
       const row = this.db.prepare('SELECT nextOrdinal FROM conversations WHERE id=?').get(a.conversationId)
@@ -334,13 +442,38 @@ export class SQLiteStore implements Repository {
       insert.run(a.answerId, a.conversationId, a.promptId, 'assistant', '', order++, 'pending', a.createdAt, a.createdAt)
       this.db.prepare(`INSERT INTO attempts (attemptId,operationId,requestHash,conversationId,promptId,answerId,
         inputIds,route,status,createdAt,updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
-        a.attemptId, a.operationId, a.requestHash, a.conversationId, a.promptId, a.answerId,
+        a.attemptId, this.operation(a.operationId), a.requestHash, a.conversationId, a.promptId, a.answerId,
         JSON.stringify(a.inputIds), JSON.stringify(a.route), 'pending', a.createdAt, a.createdAt)
+      if (sent) {
+        const { route: _route, ...data } = sent
+        if (sent.recall?.included.length) {
+          const { projectId,revision } = ownership(this.db,a.conversationId)
+          check(sent.recall.policy === this.policy(a.conversationId),'changed')
+          const recipient = this.recipient(a.route.profile)
+          recordSources(this.db,a.conversationId,a.answerId,sent.recall.included.map(row => row.source))
+          if (recipient) for (const entry of sent.recall.included) {
+            this.db.prepare('INSERT OR REPLACE INTO disclosures VALUES (?,?,?)').run(projectId,recipientKey(recipient,entry),revision)
+          }
+        }
+        if (sent.sources.length) {
+          const direct = sent.sources.filter(s => s.revision > 0)
+          const previous = this.db.prepare(`SELECT DISTINCT id FROM dependent_sources WHERE conversationId=? AND
+            id IN (SELECT value FROM json_each(?))`).all(a.conversationId,JSON.stringify(a.inputIds))
+          recordSources(this.db,a.conversationId,a.answerId,[...direct,...previous.map(r => ({ id:String(r.id) }))])
+        }
+        this.db.prepare('INSERT INTO effective_inputs VALUES (?,?,?,?,?)')
+          .run(a.attemptId,a.conversationId,sent.digest,JSON.stringify(sent.sources),JSON.stringify(data))
+      }
       const title = Array.from(newPrompt?.text.trim().replace(/\s+/g, ' ').slice(0, 128) ?? '').slice(0, 64).join('')
       this.db.prepare(`UPDATE conversations SET nextOrdinal=?, updatedAt=?,
         title=CASE WHEN nextOrdinal=1 THEN ? ELSE title END,
         selectedId=CASE WHEN selectedId IS ? THEN ? ELSE selectedId END WHERE id=?`)
-        .run(order, a.createdAt, title, selectionAtStart, a.answerId, a.conversationId)
+        .run(order, a.createdAt, title, this.client || sent?.replayOf ? '' : selectionAtStart, a.answerId, a.conversationId)
+      if (this.client && !sent?.replayOf) {
+        const selection=this.db.prepare('SELECT selectedId FROM client_views WHERE client=? AND conversationId=?')
+          .get(this.client,a.conversationId)?.selectedId ?? null
+        if (selection===selectionAtStart) this.select(a.conversationId,a.answerId)
+      }
     })
   }
 

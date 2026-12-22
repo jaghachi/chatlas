@@ -18,7 +18,7 @@ export interface Selection {
 }
 
 export function selectable(message: Message, selection: Selection) {
-  return message.status === 'completed' && message.id !== selection.promptId && !selection.pinned.has(message.id)
+  return !message.restricted && message.status === 'completed' && message.id !== selection.promptId && !selection.pinned.has(message.id)
 }
 
 export function setChecked(selection: Selection, messages: Message[], checked: boolean, summarize?: boolean) {

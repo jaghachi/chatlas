@@ -92,7 +92,7 @@ export async function studioStatus({ port, key }: StudioSession) {
   const gate = status.reasoning_style === 'enable_thinking_effort'
   const capabilities: Capabilities = {
     ...chatControls(booleanField(status.is_vision), booleanField(status.supports_tools), status, object(local) ? local : {}),
-    structured: booleanField(status.supports_structured_outputs),
+    maxTopK: 100, structured: booleanField(status.supports_structured_outputs),
     runtimeContext: positive(status.context_length), architecture: positive(status.native_context_length),
     connectionContext: positive(status.mlx_context_budget),
     ...studioReasoning(status, loading ? null : active)

@@ -1,4 +1,4 @@
-import { request } from 'node:http'
+import { Agent, request } from 'node:http'
 import { LOCAL } from '../../core/connections'
 import { Fault, check } from '../../core/errors'
 import { object } from '../guards'
@@ -7,13 +7,17 @@ import { rejectedRequest } from './localMetadata'
 type Endpoint = '/api/tags' | '/api/show' | '/api/ps' | '/api/chat'
 export type Transport = (path: Endpoint, body: object | null, signal: AbortSignal) => Promise<AsyncIterable<Uint8Array>>
 
-// A fresh, direct socket to a numeric loopback address. No proxy, redirects,
-// authorization headers, cookies, Electron session or automatic retry.
+// Runtime checks recur at each peer barrier and before every dispatch.
+// Reuse only the transport for metadata, never an inspection result. A
+// private agent targets this one numeric loopback address without a proxy.
+// Chat bodies always use fresh sockets. No redirects, cookies or retries.
+const inspections = new Agent({ keepAlive: true, maxSockets: 4, maxFreeSockets: 2, timeout: 1000 })
+
 export const loopback: Transport = (path, body, signal) => new Promise((resolve, reject) => {
   const payload = body ? JSON.stringify(body) : null
   const call = request(LOCAL.destination + path, {
     method: payload ? 'POST' : 'GET',
-    agent: false,
+    agent: path === '/api/chat' ? false : inspections,
     signal,
     headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}
   }, response => {

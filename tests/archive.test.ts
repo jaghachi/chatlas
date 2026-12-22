@@ -5,6 +5,8 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { buildContext, indexMessages } from '../src/core/conversations'
 import { Fault } from '../src/core/errors'
+import { migrate } from '../src/main/storage/schema'
+import { schemaVersion, verifyDatabase } from '../src/main/storage/migrations'
 import { SQLiteStore } from '../src/main/storage'
 import { pending, request, temporary } from './helpers'
 
@@ -29,7 +31,7 @@ test('versioned archive restores selection, sibling order, model snapshots, view
   assert.deepEqual(snapshot.messages.map(m => m.text), ['👋 π', 'Hello', 'Hi'])
   const db = new DatabaseSync(filename)
   db.exec("UPDATE profiles SET label='New profile'")
-  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 4)
+  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, schemaVersion)
   assert.equal(db.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok')
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
   db.close()
@@ -113,7 +115,7 @@ test('restart interrupts streaming and pending attempts once with no automatic r
   assert.equal(reopen().read(id).messages.length, 2)
 })
 
-for (const version of [1, 2, 3]) test(`schema ${version} upgrades preserve the archive across two opens`, t => {
+for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9]) test(`schema ${version} upgrades preserve the archive across two opens`, t => {
   const { store, id, filename, reopen } = temporary(t)
   const a = pending(id)
   store.commit({ attempt: a, newPrompt: { parentId: null, text: 'Original question' }, selectionAtStart: null })
@@ -128,23 +130,37 @@ for (const version of [1, 2, 3]) test(`schema ${version} upgrades preserve the a
       { profileId, clientId: 'fixture', subjectHash: 'fixture', state: 'disconnected', welcomed: 1 }, ref)
   }
   const registrations = store.registrations()
-  // Recreate the old shape in this disposable archive only. Older versions
-  // share the same base tables, triggers and view JSON.
+  // Build the exact historical schema, copying supported columns only.
   {
     using db = new DatabaseSync(filename)
-    db.exec(`DROP TABLE model_catalogs; PRAGMA user_version = ${version}`)
-    if (version < 3) db.exec(`
-      DROP TABLE imported_nodes;
-      DROP INDEX imported_chat;
-      ALTER TABLE conversations DROP COLUMN source;
-      ALTER TABLE conversations DROP COLUMN importedArchive;
-      ALTER TABLE conversations DROP COLUMN importedProject;
-      ALTER TABLE workspace DROP COLUMN organizer;
-      PRAGMA user_version = ${version};
-    `)
-    if (version === 1) db.exec('DROP TABLE registrations; ALTER TABLE workspace DROP COLUMN hostId')
+    db.exec('PRAGMA foreign_keys=OFF; ATTACH DATABASE \':memory:\' AS saved')
+    db.exec("DROP VIEW IF EXISTS completed_messages; DROP VIEW IF EXISTS active_materials; DROP TABLE IF EXISTS search_fts")
+    const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()
+    const base = ['workspace','conversations','profiles','messages','attempts','views','registrations','imported_nodes','model_catalogs']
+    for (const table of base) db.exec('CREATE TABLE saved.' + table + ' AS SELECT * FROM main.' + table)
+    for (const { name } of tables) {
+      if (db.prepare("SELECT 1 FROM main.sqlite_schema WHERE name=?").get(name!)) db.exec('DROP TABLE main.' + name)
+    }
+    db.exec('PRAGMA user_version=0')
+    migrate(db, version)
+    for (const table of base) {
+      const columns = db.prepare('PRAGMA main.table_info(' + table + ')').all().map(r => r.name)
+      if (!columns.length) continue
+      // Recreate attempts before closing them to exercise normal triggers.
+      if (table === 'messages') db.exec("INSERT INTO messages SELECT id, conversationId,parentId,role,CASE WHEN role='assistant' THEN '' ELSE text END,ordinal,CASE WHEN role='assistant' THEN 'pending' ELSE status END,createdAt,updatedAt FROM saved.messages")
+      else if (table === 'attempts') {
+        db.exec("INSERT INTO attempts SELECT attemptId,operationId,requestHash,conversationId,promptId,answerId,inputIds,route,reportedModel,'pending',failure,createdAt,updatedAt FROM saved.attempts")
+        db.exec("UPDATE attempts SET status='completed'; UPDATE messages SET status='completed',text='Original answer' WHERE role='assistant'")
+      } else db.exec('INSERT OR REPLACE INTO main.' + table + ' SELECT ' + columns.join(',') + ' FROM saved.' + table)
+    }
   }
   const upgraded = reopen()
+  assert.ok(upgraded.migrationBackup)
+  {
+    using copy = new DatabaseSync(upgraded.migrationBackup, { readOnly: true })
+    verifyDatabase(copy, version)
+    assert.equal(copy.prepare('SELECT text FROM messages WHERE id=?').get(a.answerId)?.text, 'Original answer')
+  }
   const hostId = upgraded.hostId()
   if (host) assert.equal(hostId, host)
   assert.deepEqual(upgraded.read(id), snapshot)
@@ -157,7 +173,7 @@ for (const version of [1, 2, 3]) test(`schema ${version} upgrades preserve the a
   assert.deepEqual(restored.registrations(), registrations)
   if (version >= 2) assert.equal(restored.credentialRef(profileId), ref)
   using db = new DatabaseSync(filename, { readOnly: true })
-  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 4)
+  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, schemaVersion)
   assert.equal(db.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok')
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
 })

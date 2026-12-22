@@ -106,7 +106,7 @@ export function catalogReasoning(catalog: Catalog, now: number, previous?: Catal
     const current = capabilities[model]
     if (!current) continue
     const prior = previous?.capabilities?.[model]
-    const c = resolveReasoning(freshReasoning(current, now), prior, now, isLocal(catalog.profile.id))
+    const c = resolveReasoning(freshReasoning(current, now), prior, now, isLocal(catalog.profile))
     const source = reasoningSource(c)
     capabilities[model] = (source === 'catalog' || source === 'detail') && !c.reasoningAt
       ? { ...c, reasoningAt: catalog.refreshedAt ?? now } : c
@@ -150,17 +150,17 @@ function smallest(...values: unknown[]) {
 }
 
 // A manual value is a planning choice. It cannot change an already loaded
-// runtime or lift a server cap. Only Ollama requests num_ctx explicitly.
+// runtime or lift a server cap unless an adapter supports an explicit allocation.
 export function contextCeiling(c: Capabilities) {
   return smallest(c.connectionContext, c.providerContext, c.maxContext,
-    c.endpoint === 'ollama' ? c.architecture : c.runtimeContext,
-    !positive(c.maxContext) && c.endpoint !== 'ollama' ? c.defaultContext : undefined)
+    c.adjustableContext ? c.architecture : c.runtimeContext,
+    !positive(c.maxContext) && !c.adjustableContext ? c.defaultContext : undefined)
 }
 
 function detectedWindow(c: Capabilities) {
   const detected = positive(c.runtimeContext) ?? positive(c.defaultContext) ??
     positive(c.connectionContext) ?? positive(c.providerContext) ??
-    (c.endpoint === 'ollama' ? positive(c.architecture) : undefined)
+    (c.adjustableContext ? positive(c.architecture) : undefined)
   return detected && smallest(detected, contextCeiling(c))
 }
 
@@ -181,7 +181,7 @@ export function modelBudget(c: Capabilities, local: boolean, manual?: number, li
   const maxOutput = positive(c.maxOutput)
   const reserve = limit === undefined
     ? Math.min(maxOutput ?? context, local ? 2048 : 8192, Math.floor(context / 4), Math.max(0, context - minimumInput))
-    : positive(limit) && limit >= (c.endpoint === 'responses' ? 16 : 1) &&
+    : positive(limit) && limit >= (c.minOutput ?? 1) &&
       (!maxOutput || limit <= maxOutput) && limit < context ? limit : 0
   // The provider's percentage is already an input allowance after
   // headroom. Never subtract the output reserve from that allowance again.
@@ -212,8 +212,8 @@ export function configuredRoute(base: Route, tuning: Tuning = {}): Route {
   const c = base.capabilities
   const settings = c ? validTuning(c, options) : options
   check(Object.keys(settings).length === Object.keys(options).length, 'tuning')
-  check(base.profile.id !== 'unsloth' || (settings.topK ?? 0) <= 100, 'tuning')
-  const budget = c ? modelBudget(c, isLocal(base.profile.id), manual, settings.limit)
+  check((settings.topK ?? 0) <= (c?.maxTopK ?? 1000), 'tuning')
+  const budget = c ? modelBudget(c, isLocal(base.profile), manual, settings.limit)
     : { context: base.context, reserve: settings.limit ?? base.reserve }
   check(positive(budget.context), manual === undefined ? 'unknownBudget' : 'tuning')
   check(inputBudget(budget) > 0, 'budget')

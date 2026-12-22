@@ -5,6 +5,8 @@ const assert = require('node:assert/strict')
 const { readdirSync, readFileSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 
+assert.equal(process.env.HOME, __dirname)
+assert.equal(process.env.USERPROFILE, __dirname)
 app.setPath('appData', __dirname)
 app.setPath('userData', __dirname)
 app.setPath('sessionData', __dirname)
@@ -24,6 +26,7 @@ app.once('browser-window-created', (_, win) => {
       const { available, ...state } = await win.webContents.executeJavaScript(`
         (async () => {
           while (!document.querySelector('.first-provider')) await new Promise(requestAnimationFrame)
+          const screenMs=Date.now()-Number(${JSON.stringify(process.env.CHATLAS_DEV_STARTED)})
           const api = window.chatlas
           if (${legacy}) {
             localStorage.setItem('chatvas.theme', 'nord')
@@ -31,7 +34,7 @@ app.once('browser-window-created', (_, win) => {
           }
           const { currentId } = (await api.list()).value
           const profile = (await api.profiles()).value.find(p => p.label === 'Fixture')
-          return { currentId, origin: location.origin, theme: localStorage.getItem('chatvas.theme'),
+          return { screenMs,currentId, origin: location.origin, theme: localStorage.getItem('chatvas.theme'),
             profileId: profile.id, available: profile.available, mode: (await api.protection()).value }
         })()
       `)

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import type { Attempt } from '../src/core/repository'
 import { SQLiteStore } from '../src/main/storage'
+import { isolatedHome } from './home'
 import { temporaryProfile } from './harness'
 import { pending } from './helpers'
 
@@ -22,12 +23,15 @@ test('npm run dev preserves the original Electron profile through the rename and
 
   const launch = (identity = manifest) => {
     writeFileSync(join(home, 'package.json'), JSON.stringify({ ...identity, main: 'entry.cjs' }))
+    const launchStart=Date.now()
     execFileSync(process.execPath, [npm, 'run', 'dev'], {
-      env: { ...process.env, ELECTRON_ENTRY: home }, stdio: 'inherit', timeout: 90_000
+      env: { ...isolatedHome(home), ELECTRON_ENTRY: home, CHATLAS_DEV_STARTED:String(launchStart) }, stdio: 'inherit', timeout: 90_000
     })
     // Require a fresh renderer result. Quitting before a window opens can exit 0.
     const marker = join(home, 'startup.json')
-    const { name, ...state } = JSON.parse(readFileSync(marker, 'utf8'))
+    const { name, screenMs, ...state } = JSON.parse(readFileSync(marker, 'utf8'))
+    assert.ok(Number.isSafeInteger(screenMs) && screenMs>0)
+    t.diagnostic('Development launch from npm to first local provider choice in ms · '+screenMs)
     unlinkSync(marker)
     assert.equal(name, identity.productName ?? identity.name)
     assert.ok(existsSync(db))

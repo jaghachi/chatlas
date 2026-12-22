@@ -1,3 +1,14 @@
+import type { DebateInput,Debate,DebatePreview,RunControl,RunSummary,RunRef,LaunchDebate,ExtractDebate,DebateExcerpt,SaveExcerpt,DebateAction } from './debate'
+import type { AgentUse,Identity } from './agents'
+import type { DeveloperKey } from './developer'
+import type { Version,VersionRef,DefinitionChange,FindDefinitions,GroupCheck,GroupReview,CompareRequest,ComparePreview,CompareResult } from './agents'
+import type { PromptStage,ImportStyles } from './prompts'
+import type { ToolAdmin,ToolQuery,ToolState,Candidate,Outcome,Invocation } from './tools'
+import type { RecallQuery } from './library'
+import type { Evidence, RecallPlan, RecallOptions, LibraryInfo, ProjectEdit, Memory, MemoryEdit, SearchInput, SearchResult, Removal } from './library'
+import type { TransferInput } from './graph'
+import type { ReplayInput, ReplayPlan, ReplayResult } from './graph'
+import type { Geometry, SynthesisInput, SynthesisReview, CardRevision, Graph, GraphRequest, MaterialRef, SentInput, SourceRef } from './graph'
 // Plain data crossing the preload bridge. KeyInput is a one-way settings
 // submission. No saved secret, provider client or SQL crosses back.
 export type Role = 'user' | 'assistant'
@@ -6,7 +17,12 @@ export type Status = 'pending' | 'streaming' | Terminal
 export const isOpen = (status: Status) => status === 'pending' || status === 'streaming'
 // A Studio key authenticates a loopback server. Billing/consent must be
 // determined by the trusted destination, independently of credential type.
-export const isLocal = (id: unknown) => id === 'ollama' || id === 'unsloth' || id === 'lmstudio'
+export const builtinProfileId = (id: unknown) => id === 'ollama' || id === 'unsloth' || id === 'lmstudio'
+
+// Called on adapter-resolved profiles. The profile ID and credential type
+// identify a connection, neither establishes a local destination.
+export const isLocal = (profile?: Pick<Profile, 'destination'>) =>
+  !!profile && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(profile.destination)
 
 export type PlanState = 'disconnected' | 'authorized' | 'noPlan' | 'expired' | 'denied' | 'unsupported' | 'limited'
 
@@ -52,16 +68,23 @@ export interface Organizer {
   folders: Record<string, Folder>
   chats: Record<string, Filing>
 }
-interface ImportReport { added: number; updated: number; skipped: number; omitted: number }
+import type { ImportOptions, ImportPreview, ImportProgress, ExportOptions, ExportPreview, Unsupported } from './archives'
 
 // Missing means unknown. Explicit false and empty lists are authoritative.
 export interface Capabilities {
-  endpoint?: 'responses' | 'chat' | 'ollama'
+  endpoint?: 'responses' | 'chat' | 'ollama' | 'messages' | 'generateContent'
+  routeVersion?:string
+  verification?:'configured'|'unverified'|'live-verified'|'unsupported'
+  nativeTools?:boolean
+  quotaScope?:string
   reasoning?: 'configurable' | 'fixed' | 'unsupported' | 'unknown'
   reasoningSource?: 'catalog' | 'detail' | 'cache' | 'registry' | 'default' | 'rejected'
   reasoningIdentity?: string
   reasoningAt?: number
   booleanEfforts?: string[]
+  adjustableContext?: boolean
+  minOutput?: number
+  maxTopK?: number
   architecture?: number
   providerContext?: number
   connectionContext?: number
@@ -109,6 +132,9 @@ export type ContextBudget = Pick<Route, 'context' | 'reserve' | 'overhead' | 'ma
 }
 
 export interface Message {
+  restricted?:true
+  imported?: true
+  unknownTime?: true
   id: string
   conversationId: string
   parentId: string | null
@@ -118,8 +144,9 @@ export interface Message {
   status: Status
   createdAt: number
   updatedAt: number
+  hasProviderLink?:true
   generation: {
-    attemptId: string
+    attemptId?: string
     profileId?: string
     legacyModelId?: string | null
     provider: string
@@ -133,6 +160,8 @@ export interface Message {
 }
 
 export interface Conversation {
+  projectId?:string
+  mainId?:string|null
   importedProject?: string | null
   importedArchive?: number
   id: string
@@ -163,6 +192,9 @@ export interface Archive {
 }
 
 export interface TurnRequest {
+  agent?:import('./agents').AgentUse
+  recall?:RecallOptions
+  materials?: MaterialRef[]
   tuning?: Tuning
   // Omit for the target's ancestry. Pins are always included.
   contextIds?: string[]
@@ -181,6 +213,8 @@ export interface Input {
 }
 
 export interface ContextInput extends Input {
+  evidence?:Evidence
+  source?: MaterialRef
   id: string | null
   pinned?: true
   summaryOf?: string[]
@@ -188,6 +222,9 @@ export interface ContextInput extends Input {
 }
 
 export interface Preview {
+  agent?:import('./agents').Execution
+  tools?:import('./tools').Tool[]
+  recall?:RecallPlan
   messages: ContextInput[]
   route: Route
   estimate: number
@@ -197,6 +234,7 @@ export interface Preview {
 }
 
 export interface StartRequest extends TurnRequest {
+  shared?:true
   operationId: string
   stamp: string
   confirmed?: true
@@ -209,6 +247,8 @@ export interface AttemptRef {
 }
 
 export interface Change extends AttemptRef {
+  restricted?:true
+  queued?:boolean
   catalogAt?: number
   reasoningRejected?: { profileId: string; model: string }
   unavailable?: { profileId: string; model: string }
@@ -222,6 +262,7 @@ export interface Change extends AttemptRef {
 }
 
 export interface Snapshot extends Archive {
+  graph?: Graph
   sequence: number
   live: Change | null
 }
@@ -247,14 +288,76 @@ export interface KeyInput {
   key: string
 }
 
+export interface ExecutionHost {
+  mode:'standalone'|'hub'; label:string; workspace:string; approved:boolean
+  defaults?:{ profileId:string; model?:string }
+}
 export type Requests = {
+  execution: { input:undefined;output:ExecutionHost }
+  authorizeDesktop:{ input:{ confirmed:true;profileId?:string;model?:string }; output:ExecutionHost }
+  planRefresh: { input: ReplayInput; output: ReplayPlan }
+  runRefresh: { input: { stamp:string; confirmed:true }; output: ReplayResult[] }
+  cancelRefresh: { input: string; output: void }
+  recoverRefresh: { input: string; output: Graph }
+  transfer: { input: TransferInput; output: { conversationId:string;source:SourceRef } }
+  applyImport: { input: { stamp:string;confirmed:true }; output: ImportProgress }
+  discardArchive: { input: undefined; output: void }
+  unsupported: { input: string; output: Unsupported[] }
+  planExport: { input: ExportOptions; output: ExportPreview }
+  writeExport: { input: { stamp:string;confirmed:true }; output: boolean }
+  library: { input: string; output: LibraryInfo }
+  project: { input: ProjectEdit; output: string }
+  memory: { input: MemoryEdit; output: Memory|null }
+  search: { input: SearchInput; output: SearchResult }
+  rebuild: { input: undefined; output: boolean }
+  previewRemoval: { input: string; output: Removal }
+  removeChat: { input: { id:string;stamp:string;confirmed:true }; output: void }
+  projectChat: { input: string; output: string }
+  estimateRecall: { input: RecallQuery; output: RecallPlan }
+  openSource: { input: { conversationId:string;id:string }; output: void }
+  toolAdmin: { input: ToolAdmin; output: Candidate[] }
+  toolState: { input: ToolQuery; output: ToolState }
+  toolCall: { input: Invocation & { conversationId:string }; output: Outcome }
+  toolCard: { input: { id:string;conversationId:string;expected:number;box:Geometry }; output: Graph }
+  activityGraph: { input: string; output: Graph }
+  definitions: { input: FindDefinitions; output: Version[] }
+  definition: { input: VersionRef; output: Version }
+  revise: { input: DefinitionChange; output: Version }
+  groupReview: { input: GroupCheck; output: GroupReview }
+  agentCard: { input: { conversationId:string;ref:VersionRef;expected:number;box:Geometry }; output: Graph }
+  planComparison: { input: CompareRequest; output: ComparePreview }
+  compare: { input: { stamp:string;confirmed:true }; output: CompareResult[] }
+  stopComparison: { input: { stamp:string;index:0|1 }; output: void }
+  promptFile: { input: undefined; output: PromptStage|null }
+  importStyles: { input: ImportStyles; output: { imported:number;duplicates:number } }
+  exportStyles: { input: VersionRef[]; output: boolean }
+  saveDeveloper: { input: DeveloperKey; output: Profile }
+  resolveIdentity: { input: { conversationId:string;agent:AgentUse;profileId:string;model:string }; output: Identity }
+  reviewDebate: { input: DebateInput; output: DebatePreview }
+  launchDebate: { input: LaunchDebate; output: { graph:Graph;id:string } }
+  declineDebate: { input: string; output: void }
+  debates: { input: string; output: RunSummary[] }
+  debate: { input: RunRef; output: Debate }
+  controlDebate: { input: RunControl; output: void }
+  debateExcerpt: { input: ExtractDebate; output: DebateExcerpt }
+  saveDebateExcerpt: { input: SaveExcerpt; output: Graph }
+  proposeDebateAction: { input: DebateAction; output: Outcome }
+  synthesis: { input: SynthesisInput; output: SynthesisReview }
+  generateCard: { input: { stamp: string; confirmed: true }; output: SynthesisReview }
+  cardProgress: { input: string; output: number }
+  saveCard: { input: { stamp: string; title: string; text: string; box: Geometry }; output: Graph }
+  cancelCard: { input: string; output: void }
+  readDocument: { input: { conversationId: string; expected: number; box: Geometry; replace?: SourceRef }; output: Graph | null }
+  graph: { input: GraphRequest; output: Graph }
+  revision: { input: { conversationId: string; source: SourceRef }; output: CardRevision }
+  sent: { input: { conversationId: string; answerId: string }; output: SentInput | null }
   organizer: { input: undefined; output: Organizer }
   organize: { input: Organizer; output: void }
-  importChats: { input: undefined; output: ImportReport | null }
+  importChats: { input: ImportOptions; output: ImportPreview | null }
   list: { input: undefined; output: { currentId: string | null; conversations: Conversation[] } }
   create: { input: undefined; output: Snapshot }
   open: { input: string; output: Snapshot }
-  select: { input: { conversationId: string; messageId: string }; output: void }
+  select: { input: { conversationId: string; messageId: string | null }; output: void }
   saveView: { input: { conversationId: string; view: View }; output: void }
   profiles: { input: undefined; output: Profile[] }
   protection: { input: undefined; output: 'protected' | 'session' }
@@ -283,11 +386,36 @@ export type Method = keyof Requests
 export type Result<T> = { ok: true; value: T } | { ok: false; issue: Issue }
 export type ChatlasBridge = {
   [K in Method]: (input: Requests[K]['input']) => Promise<Result<Requests[K]['output']>>
-} & { subscribe: (listener: (event: Change) => void) => () => void }
+ } & { subscribeHost:(listener:(online:boolean)=>void)=>()=>void; subscribeDebates:(listener:(chat:string)=>void)=>()=>void; subscribeTools:(listener:()=>void)=>()=>void; subscribe: (listener: (event: Change) => void) => () => void }
 
 // Only these public diagnostics may leave the trusted side or enter the archive.
 export const issues = {
-  importFailed: 'Choose a ChatGPT ZIP or conversations JSON file. Each JSON part must be under 256 MiB.',
+  hubUnavailable:'The local hub is offline or this desktop is no longer authorized. Your draft stays here. Reconnect and review before sending.',
+  hubLocal:'This action needs the local owner. Manage it on the host or switch back to standalone.',
+  hubLocked:'This host cannot unlock the desktop credential. Reauthorize locally in standalone or choose an available local model.',
+  debateState:'This debate or attempt has changed. Review the latest state before continuing.',
+  debateBudget:'The full round does not fit. Fork with less material or choose a larger verified context.',
+  debatePermission:'The approved participants, sources or permissions changed. Review the affected scope and start a new run.',
+  debateValidation:'This contribution does not meet the round requirements. Inspect the response before retrying.',
+  promptFile:'Choose valid UTF-8 prompts.chat CSV or Chatlas personality JSON up to 16 MiB with data fields only.',
+  promptRights:'Choose a reviewed, shareable personality. Remove credentials or verify its source rights first.',
+  comparison:'Both agents need identical authorized evidence. Align their memory scope or reduce the selected context.',
+  identity:'A saved identity, revision or model is unresolved. Review the selection and choose a replacement.',
+  toolAccess:'This tool or its resource is unavailable. Review project policy, grants, expiry and the approved destination.',
+  toolChanged:'The reviewed program or its file arguments changed. Reconnect after reviewing the new version.',
+  toolTarget:'Could not verify this server. Check the exact executable, arguments, working directory and permitted variables.',
+  toolSchema:'This tool definition changed or has unsupported limits. Review its name, schema, effect and exact resource.',
+  toolBudget:'The tool limit or available context was reached. The reply is incomplete.',
+  restricted:'The source is no longer available in this project. Remove it or review access before sending.',
+  project:'Choose an available project and review its sharing settings.',
+  staleImport:'The archive or its destination changed. Preview the import again before applying.',
+  exportFailed:'Could not write the data archive. Check the selection and destination and try again.',
+  cycle: 'That connection would create a cycle. The original links are unchanged.',
+  duplicate: 'That item is already connected.',
+  denied: 'This source or action is outside the current permissions. Review access and try again.',
+  document: 'Choose a readable text, Markdown or text-based PDF file under 16 MiB with up to 200 pages and two million characters. Image-only and password-protected files are unavailable.',
+  unavailable: 'This revision is unavailable or was removed. Choose a current source.',
+  importFailed: 'Choose a safe ChatGPT ZIP, conversations JSON or Chatlas data archive. Maximum 64 MiB per part, 256 MiB total.',
   tuning: 'These model settings are unavailable. Reset them or select another model.',
   invalid: 'This request is invalid. Reopen the conversation and try again.',
   history: 'This branch has an invalid or missing parent. Select a different branch.',
@@ -324,8 +452,10 @@ export const issues = {
   studioStream: 'Studio returned an invalid reply. Check the active model and retry.',
   studioError: 'Studio rejected the request. Check the model and Studio settings.',
   consent: 'The send request has expired. Check the destination and send again.',
+  safetyStop:'The provider stopped the response for a safety policy.',
+  promptBlocked:'The provider blocked the prompt before generating a reply.',
   keyRequired: 'Add a key for this profile in Manage connections.',
-  keyInvalid: 'OpenAI rejected the API key. Replace it in Manage connections.',
+  keyInvalid: 'The provider rejected the API key. Replace it in Manage connections.',
   keyFormat: 'Enter a valid profile name and API key. Keep the key out of the name.',
   duplicateLabel: 'Choose a unique name for this API profile.',
   vault: 'Could not access secure credential storage. Check your system keyring and try again.',
@@ -334,10 +464,10 @@ export const issues = {
   rate: 'Too many requests. Wait before retrying.',
   cloudModel: 'This model is unavailable to this connection. Refresh models and choose another.',
   catalog: 'No compatible text models are available. Check access and refresh models.',
-  cloudOffline: 'Can’t reach OpenAI. Check your connection and try again.',
-  cloudBusy: 'OpenAI is temporarily unavailable. Try again later.',
-  cloudError: 'OpenAI rejected the request. Check the model and prompt before retrying.',
-  cloudStream: 'OpenAI returned an invalid or inconsistent response stream.',
+  cloudOffline: 'Can’t reach the provider. Check your connection and try again.',
+  cloudBusy: 'The provider is temporarily unavailable. Try again later.',
+  cloudError: 'The provider rejected the request. Check the model and prompt before retrying.',
+  cloudStream: 'The provider returned an invalid or inconsistent response stream.',
   signIn: 'Sign in to this ChatGPT account to use its plan.',
   signInBusy: 'An account change is in progress. Finish or cancel it first.',
   signInCancelled: 'Sign-in cancelled. Your connection has not changed.',
@@ -366,7 +496,7 @@ export const issues = {
   length: 'The model reached its reply limit.',
   reason: 'The model stopped without a recognized completion reason.',
   empty: 'The model returned no visible text.',
-  tool: 'The model requested a tool. This workspace only supports text replies.',
+  tool: 'This request did not authorize the model’s proposed tool call.',
   refused: 'The model declined this request.'
 } as const
 export type Issue = keyof typeof issues

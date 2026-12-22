@@ -1,3 +1,4 @@
+import { vendors,isVendor } from '../../../core/developer'
 import { useEffect, useState, type FormEvent } from 'react'
 import { Check, KeyRound, LoaderCircle, Plus, ShieldCheck, UserRound, X } from 'lucide-react'
 import { issues, type Issue, type PlanState, type Profile } from '../../../core/contracts'
@@ -6,7 +7,7 @@ import { unwrap, type Workspace } from '../workspace'
 import { Modal } from './Controls'
 import chatgptLogo from './chatgpt-logo-white.svg'
 
-export type SettingsPage = 'settings' | 'add' | 'plan'
+export type SettingsPage = 'settings' | 'add' | 'plan' | 'developer'
 const status: Record<PlanState, string> = {
   authorized: 'Plan access enabled', disconnected: 'Signed out', noPlan: 'Signed in without plan access',
   expired: 'Session expired', denied: 'Permission denied', unsupported: 'Plan unavailable', limited: 'Usage limit reached'
@@ -16,7 +17,8 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
   initial: SettingsPage; workspace: Workspace; close: () => void; onUse?: (id: string) => void
 }) {
   const [protection, setProtection] = useState<'session' | 'protected'>()
-  const [edit, setEdit] = useState<Profile | 'new' | null>(initial === 'add' ? 'new' : null)
+  const [edit, setEdit] = useState<Profile | 'new' | null>(initial === 'add' || initial==='developer' ? 'new' : null)
+  const [provider,selectProvider]=useState(initial==='developer'?'claude':'openai')
   const [removing, setRemoving] = useState('')
   const [busy, setBusy] = useState(false)
   const [signingIn, setSigningIn] = useState(false)
@@ -25,7 +27,7 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
     workspace.profile?.authorization === 'oauth' ? workspace.profileId : '')
   const [issue, setIssue] = useState<Issue | null>(null)
   const api = window.chatlas
-  const keys = workspace.profiles.filter(profile => profile.provider === 'openai' && profile.authorization === 'apiKey')
+  const keys = workspace.profiles.filter(profile => (profile.provider==='openai' || isVendor(profile.provider)) && profile.authorization === 'apiKey')
   const plans = workspace.profiles.filter(profile => profile.authorization === 'oauth')
   const selected = plans.find(p => p.id === account)
   const report = (error: unknown) => setIssue(publicIssue(error))
@@ -97,7 +99,12 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
     setBusy(true)
     setIssue(null)
     try {
-      const pending = api.saveKey({ label, profileId: edit === 'new' ? null : edit.id, key: key.value.trim() })
+      const values=new FormData(form)
+      const quota=String(values.get('quota') ?? '').trim()
+      const workspaceId=String(values.get('workspace') ?? '').trim()
+      const input={ label,profileId:edit==='new'?null:edit.id,key:key.value.trim() }
+      const pending=isVendor(provider) ? api.saveDeveloper({ ...input,provider,...(quota && { quota }),
+        ...(workspaceId && { workspace:workspaceId }) }) : api.saveKey(input)
       key.value = ''
       const profile = unwrap(await pending)
       if (onUse) {
@@ -166,20 +173,33 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
         </button>}
       </section>}
       {!signingIn && <section>
-        <h3><KeyRound/>OpenAI API · separately billed</h3>
+        <h3><KeyRound/>API profiles · separately billed</h3>
         {edit ? <form onSubmit={save} autoComplete="off">
+          <label>API provider<select aria-label="API provider" value={provider} disabled={edit!=='new'} onChange={e=>{
+            const form=e.currentTarget.form!
+            const secret=form.elements.namedItem('secret') as HTMLInputElement
+            secret.value=''
+            selectProvider(e.target.value)
+          }}><option value="openai">OpenAI</option>{Object.entries(vendors).map(([k,value])=>
+            <option key={k} value={k}>{value}</option>)}</select></label>
           <label>Profile name<input name="label" required autoFocus maxLength={40} autoComplete="off"
             placeholder="Personal project" defaultValue={edit === 'new' ? '' : edit.label}/></label>
           <label>API key<input name="secret" type="password" spellCheck={false} required maxLength={1024}
             placeholder={edit === 'new' ? 'Enter your API key' : 'Enter a replacement key'} autoComplete="new-password"/></label>
-          <p>Saving checks available models at api.openai.com. Sending a prompt shares it and your selected context with OpenAI.</p>
+          {isVendor(provider) ? <>
+            <label>Quota group<input name="quota" maxLength={64} autoComplete="off" defaultValue={edit==='new'?'':edit.account ?? ''}
+              placeholder="Shared provider default"/></label>
+            {provider==='claude' && <label>Anthropic workspace ID<input name="workspace" autoComplete="off" placeholder="Required for organization keys"/></label>}
+            <p>Use the same quota label for keys in one {provider==='grok'?'team':provider==='gemini'?'project':'organization'}.
+              Saving checks {vendors[provider]} model availability. API usage · charges may apply. Consumer subscriptions are separate.</p>
+          </> : <p>Saving checks available models at api.openai.com. Sending a prompt shares it and your selected context with OpenAI.</p>}
           <div className="actions">
             <button type="button" className="secondary" disabled={busy} onClick={() => { setEdit(null); setIssue(null) }}>Cancel</button>
             <button className="primary" disabled={busy || !protection} type="submit">{onUse ? 'Save key' : 'Save and use'}</button>
           </div>
         </form> : <>
           {keys.map(profile => <div className="profile-row" key={profile.id}>
-            <div><strong>{workspace.profileId === profile.id && <Check/>}{profile.label}</strong>
+            <div><strong>{workspace.profileId === profile.id && <Check/>}{isVendor(profile.provider) ? vendors[profile.provider]:'OpenAI'} · {profile.label}</strong>
               <p>{removing === profile.id ? 'Remove this key? Saved chats will remain.' :
                 profile.available ? 'API key saved' : 'Key needed for this session'}</p>
             </div>
@@ -188,13 +208,13 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
               <button className="secondary" disabled={busy} onClick={() => remove(profile.id)}>Remove key</button>
             </> : <>
               <button disabled={busy} onClick={() => setRemoving(profile.id)}>Remove</button>
-              <button disabled={busy} onClick={() => { setEdit(profile); setIssue(null) }}>Replace key</button>
+              <button disabled={busy} onClick={() => { selectProvider(profile.provider); setEdit(profile); setIssue(null) }}>Replace key</button>
               {profile.available && <button className="secondary" disabled={busy} onClick={() => useProfile(profile.id)}>
                 {onUse ? 'Set as default' : 'Use'}
               </button>}
             </>}
           </div>)}
-          <button className="secondary" disabled={busy} onClick={() => { setEdit('new'); setIssue(null) }}><Plus/>Add API key</button>
+          <button className="secondary" disabled={busy} onClick={() => { selectProvider('openai'); setEdit('new'); setIssue(null) }}><Plus/>Add API key</button>
         </>}
       </section>}
     </div>

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { buildContext, measureContext } from '../src/core/conversations'
 import { planContext } from '../src/core/contextPlan'
 import type { Message } from '../src/core/contracts'
+import { contextWires } from '../src/renderer/src/components/contextWires'
 import { request } from './helpers'
 
 function line(texts: string[]) {
@@ -67,6 +68,18 @@ test('a reply from another branch is shared by its preview number, even without 
   assert.doesNotMatch(checked.messages[0]!.content, /pinned/)
   const plain = planContext(buildContext(history, turn), budget)
   assert.deepEqual(plain.messages.map(m => m.content), ['Start', 'Ready', 'New thread', 'OK', turn.text])
+})
+
+test('the visual overlay reports pins, summaries and off-path selections without changing the serialized request', () => {
+  const history = line(['A', 'selected', 'B', 'second answer', 'C', 'active'])
+  history[4]!.parentId = '1'
+  const turn = { ...request('chat', '5'), contextIds: ['0','1','3','4','5'], summaryIds: ['1'] }
+  const view = { collapsed: ['1'], positions: {}, viewport: null, pinned: ['0'] }
+  const budget = { context: 8192, reserve: 2048, overhead: 0 }
+  const bytes = () => JSON.stringify(planContext(buildContext(history, turn, view), budget).messages)
+  const before = bytes()
+  assert.deepEqual([...contextWires(history, turn, view, budget)], [['0','Pinned'],['1','Summary source'],['3','Selected']])
+  assert.equal(bytes(), before)
 })
 
 test('whole-tree summaries separate interleaved alternatives and keep their links to the shared segment', () => {

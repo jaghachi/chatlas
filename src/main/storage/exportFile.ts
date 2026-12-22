@@ -1,38 +1,40 @@
-import { createReadStream } from 'node:fs'
-import { createRequire } from 'node:module'
-import type { Readable } from 'node:stream'
+import { Worker } from 'node:worker_threads'
+import { join } from 'node:path'
 import { check, Fault } from '../../core/errors'
 
-interface Entry { path: string; uncompressedSize: number; stream(): Readable }
-const zip: { Open: { file(file: string): Promise<{ files: Entry[] }> } } = createRequire(import.meta.url)('unzipper')
-const max = 256 * 1024 ** 2
+export type ArchiveChunk = { rows:unknown[] } | { portable:unknown }
 
-async function parse(stream: Readable) {
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of stream) {
-    size += chunk.length
-    check(size <= max, 'importFailed')
-    chunks.push(chunk)
-  }
-  const rows: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, ''))
-  check(Array.isArray(rows), 'importFailed')
-  return rows
-}
-
-export async function* readExport(file: string) {
+// No paths are extracted. The worker waits for the previous batch to be
+// consumed before cloning more data across the boundary.
+export async function* readExport(files:string|string[],root = process.cwd(),signal?:AbortSignal):AsyncGenerator<ArchiveChunk> {
+  const worker = new Worker(join(root,'src/main/storage/archiveWorker.mjs'),{
+    workerData:typeof files === 'string' ? [files] : files, resourceLimits:{ maxOldGenerationSizeMb:512 },
+    stdout:true, stderr:true
+  })
+  const stop = () => { void worker.terminate() }
+  const timer = setTimeout(stop,60000)
+  signal?.addEventListener('abort',stop,{ once:true })
+  type Event = ArchiveChunk | { done:true } | { failed:true }
+  let next = Promise.withResolvers<Event>()
+  let failed = false
+  const fail = () => { failed = true; next.resolve({ failed:true }) }
+  worker.on('message',(result:Event) => next.resolve(result))
+  worker.on('error',fail)
+  worker.on('exit',code => { if (code) fail() })
   try {
-    if (/\.json$/i.test(file)) {
-      yield await parse(createReadStream(file))
-      return
-    }
-    // Only stream conversation data. Never extract archive paths to disk.
-    const { files } = await zip.Open.file(file)
-    const parts = files.filter(f => /(^|\/)conversations(?:[-_]\d+)?\.json$/i.test(f.path))
-    check(parts.length > 0 && parts.length <= 1024, 'importFailed')
-    for (const part of parts) {
-      check(part.uncompressedSize <= max, 'importFailed')
-      yield await parse(part.stream())
+    for (;;) {
+      check(!signal?.aborted && !failed,'importFailed')
+      const part = await next.promise
+      check(!('failed' in part),'importFailed')
+      if ('done' in part) return
+      yield part
+      next = Promise.withResolvers<Event>()
+      worker.postMessage(true)
     }
   } catch { throw new Fault('importFailed') }
+  finally {
+    signal?.removeEventListener('abort',stop)
+    clearTimeout(timer)
+    await worker.terminate()
+  }
 }

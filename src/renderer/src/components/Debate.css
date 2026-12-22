@@ -1,0 +1,31 @@
+.debate-dialog { width:min(1210px,96vw); height:min(850px,90vh); overflow:auto; }
+.debate-dialog > :is(header,.work-bar,footer,[role=alert]) { flex-shrink:0; }
+.debate-dialog p { margin:5px 0; white-space:pre-wrap; }
+.debate-dialog :is(p,summary,span,td,th,strong) { overflow-wrap:anywhere; }
+.debate-dialog .work-bar { padding:8px 18px; }
+.debate-dialog .work-bar > strong { margin-right:auto; }
+.debate-dialog .work-bar span { color:var(--secondary); font-size:13px; }
+.debate-dialog .work-bar select { margin-left:auto; max-width:250px; }
+.debate-dialog .work-bar details { max-height:215px; overflow:auto; }
+.debate-dialog .debate-row { display:flex; justify-content:space-between; flex-wrap:wrap; border-bottom:var(--line); }
+.debate-setup label:has(textarea) { flex-direction:column; align-items:stretch; }
+.debate-setup .time-buttons select { max-width:100%; }
+.debate-dialog .peer-answer > pre { max-height:260px; margin:4px 0; padding:10px 0; }
+.round-columns { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(300px,1fr); gap:12px; overflow:auto; padding-bottom:16px; }
+.peer-column { border:var(--line); border-radius:14px; padding:14px; min-width:0; }
+.peer-column > .time-buttons > strong { margin-right:auto; }
+.peer-column .time-buttons button svg { width:14px; }
+.peer-column > details { margin-top:12px; border-top:var(--line); }
+.peer-answer { overflow-wrap:anywhere; }
+.discussion-position { border-left:3px solid var(--tint); padding:8px 14px; margin:10px 0; }
+.vote-table { overflow:auto; max-height:45vh; }
+.vote-table table { border-spacing:0; width:100%; text-align:left; font-size:13px; }
+.vote-table :is(td,th) { padding:8px 5px; border-bottom:var(--line); min-width:98px; }
+.vote-table th:first-child { min-width:200px; max-width:330px; }
+.vote-table td:last-child { min-width:165px; }
+.vote-table thead { position:sticky; top:0; background:var(--surface); }
+.vote-table td[data-vote=agree] button { color:var(--accent); }
+.vote-table td[data-vote=object] button { background:var(--tint); font-weight:650; }
+@media(max-height:680px) {
+  .debate-dialog .work-body { min-height:245px; }
+}

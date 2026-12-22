@@ -6,7 +6,7 @@ export const fixtureKey = 'sk-unsloth-fixture-only'
 
 export async function studioStub(t: TestContext) {
   const state = {
-    port: 0, health: true, denied: false, context: 8192 as number | null, model: 'studio-a' as string | null,
+    reply: 'Hello 🌱', port: 0, health: true, denied: false, context: 8192 as number | null, model: 'studio-a' as string | null,
     loaded: undefined as string | undefined, loading: false, fail: false, cached: false, redirect: false,
     requests: [] as { model: string; messages: Input[]; stream: boolean; max_tokens: number; enable_tools: boolean }[],
     loads: [] as string[], auth: [] as string[], aborts: 0, progress: null as number | null,
@@ -63,7 +63,7 @@ export async function studioStub(t: TestContext) {
       const event = (content: string, finish_reason: string | null = null) => 'data: ' + JSON.stringify({
         model: state.model, choices: [{ delta: { content }, finish_reason }]
       }) + '\n\n'
-      const first = Buffer.from(event('Hello 🌱'))
+      const first = Buffer.from(event(state.reply))
       const offset = first.indexOf('🌱') + 1
       res.write(first.subarray(0, offset))
       res.write(first.subarray(offset))

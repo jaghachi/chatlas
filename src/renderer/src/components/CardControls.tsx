@@ -29,6 +29,7 @@ type Gesture = {
 }
 
 type Geometry = {
+  group?: (id:string) => string[] | undefined
   tree: TreeShape
   positions: ReadonlyMap<string, Point>
   sizes: ReadonlyMap<string, Size>
@@ -85,7 +86,7 @@ export function useCardGestures(geometry: Geometry, zoom: () => number, commit: 
   const [live, setLive] = useState<Partial<View> | null>(null)
   function begin(id: string, edge: string, branch: boolean) {
     const positions = new Map<string, Point>()
-    const ids = branch && !edge ? branchIds(geometry.tree, id) : [id]
+    const ids = edge ? [id] : geometry.group?.(id) ?? (branch ? branchIds(geometry.tree, id) : [id])
     for (const key of ids) {
       const point = geometry.positions.get(key)
       if (point) positions.set(key, point)

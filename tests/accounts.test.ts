@@ -7,10 +7,12 @@ import { Accounts } from '../src/main/credentials/accounts'
 import { ISSUER } from '../src/main/credentials/authorization'
 import { OAuth } from '../src/main/credentials/oauth'
 import { Vault } from '../src/main/credentials/vault'
+import { Connections } from '../src/core/connections'
+import { CloudRoutes, DeveloperConnections } from '../src/main/providers/developer'
 import { API } from '../src/main/providers/http'
 import { OpenAIConnections } from '../src/main/providers/openai'
 import { Responses } from '../src/main/providers/responses'
-import { temporary } from './helpers'
+import { temporary, route } from './helpers'
 import { planFixture } from './plan'
 
 function protection() {
@@ -338,4 +340,41 @@ test('plan limits and unavailable grants never silently retry or change billing'
   assert.equal((await cloud.catalog(id)).issue, 'planUnsupported')
   await assert.rejects(accounts.access(id), { issue: 'planUnsupported' })
   assert.equal(calls, 3)
+})
+
+test('P1 a damaged legacy registration stays isolated from working profiles and cannot sign in', async t => {
+  const { store, filename } = temporary(t)
+  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const { oauth, state } = await planFixture()
+  const accounts = new Accounts(store, vault, oauth)
+  const responses = new Responses(async () => { throw new Error('No network') })
+  const cloud = new CloudRoutes(new OpenAIConnections(store, vault, responses, accounts), new DeveloperConnections(store, vault))
+  t.after(() => cloud.close())
+  const developer = cloud.developer.save({ provider:'gemini', profileId:null, label:'Project A', key:'test-key-synthetic' })
+  const key = cloud.saveKey({ label:'API A', profileId:null, key:'local-fake-key' })
+  const good = randomUUID(), bad = randomUUID()
+  const db = store.library.db
+  const profile = db.prepare("INSERT INTO profiles VALUES (?,?,'openai',?,'oauth',?,?,?,0)")
+  const registration = db.prepare("INSERT INTO registrations VALUES (?,?,?,'disconnected',1)")
+  profile.run(bad,'Old',API,'Test',null,null)
+  profile.run(good,'Saved',API,'Using ChatGPT plan','Account 1',null)
+  for (const id of [bad,good]) registration.run(id,randomUUID(),'synthetic')
+  assert.deepEqual(cloud.profiles().map(({id}) => id),[key.id,good,developer.id])
+  assert.throws(() => accounts.checkPlan(bad), { issue:'profile' })
+  await assert.rejects(accounts.signIn(bad, true), { issue:'profile' })
+  assert.equal(state.exchanges,0)
+  assert.throws(() => accounts.checkPlan(good), { issue:'signIn' })
+  assert.equal(store.registrations().length,2)
+  assert.throws(() => cloud.saveKey({ label:developer.label, profileId:null, key:'local-test-key' }),{issue:'duplicateLabel'})
+  db.prepare("UPDATE profiles SET credentialRef='malformed' WHERE id=?").run(good)
+  assert.equal(cloud.profiles().find(p=>p.id===good)?.available,false)
+  const connections = new Connections(store,{ models:async()=>[],inspect:async()=>route,async *stream(){ throw Error() } },cloud)
+  const claimed = { ...route,profile:developer,capabilities:{tools:true} }
+  assert.equal(connections.supportsFunctions({ ...claimed,profile:key }),true)
+  assert.equal(connections.supportsFunctions({ ...claimed,profile:key,capabilities:{} }),false)
+  assert.equal(connections.supportsFunctions(claimed),false)
+  const tools = { tools:[],history:[] }
+  const signal = new AbortController().signal
+  assert.throws(() => connections.stream(claimed,[],signal,tools),{issue:'toolAccess'})
+  assert.throws(() => cloud.stream(claimed,[],signal,tools),{issue:'toolAccess'})
 })

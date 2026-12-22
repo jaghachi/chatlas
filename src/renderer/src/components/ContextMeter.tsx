@@ -3,7 +3,9 @@ import { ListCollapse, Pin, Sparkles } from 'lucide-react'
 import type { Catalog, ContextBudget, Result, Snapshot, TurnRequest, Tuning } from '../../../core/contracts'
 import { buildContext, inputCost, measuredPrefix } from '../../../core/conversations'
 import { inputBudget, framing } from '../../../core/capabilities'
-import { planContext } from '../../../core/contextPlan'
+import { quotedMaterial } from '../../../core/graph'
+import type { RecallPlan } from '../../../core/library'
+import { planContext,recallQuery,withEvidence } from '../../../core/contextPlan'
 
 // Fetch model metadata only on model/catalog changes. Draft text never crosses
 // the bridge for the meter, and a measurement cannot consume a preview receipt.
@@ -24,36 +26,65 @@ export function useBudget(catalog: Catalog | undefined, model: string, revision?
     result.limit === limit && result.context === context ? result.response : undefined
 }
 
-export function ContextMeter({ snapshot, request, budget, review, disabled }: {
+export function ContextMeter({ snapshot, request, budget, review, disabled, recallActive,projectOnly }: {
+  projectOnly?:boolean
+  recallActive?:number
   snapshot: Snapshot; request: TurnRequest; budget: ContextBudget | null | undefined
   review: () => void; disabled: boolean
 }) {
   const { messages, view, live } = snapshot
+  const [local,setLocal] = useState<{ key:string; plan:RecallPlan }>()
+  const recallKey = !live && budget && (recallActive || request.recall?.include?.length) && !request.recall?.disabled ?
+    JSON.stringify([request,view.pinned,view.autoSummary,view.summaryMode,snapshot.graph?.revision,budget,recallActive]) : ''
+  useEffect(() => {
+    if (!recallKey || !budget) return
+    let active = true
+    // Debounce this local-only lookup. There is no provider access here.
+    const timer = setTimeout(() => {
+      try {
+        const evidence = request.materials?.map(ref => quotedMaterial(snapshot.graph!.materials.find(m => m.id===ref.id &&
+          m.revision===ref.revision)!,ref))
+        const context = buildContext(messages,request,view,true,evidence)
+        const { messages:prepared } = planContext(context,budget)
+        void window.chatlas.estimateRecall({ ...recallQuery(request,context,prepared,budget),projectOnly }).then(result => {
+          if (active && result.ok) setLocal({ key:recallKey,plan:result.value })
+        })
+      } catch { /* The send-time checks show any validation failure. */ }
+    },180)
+    return () => { active=false; clearTimeout(timer) }
+  },[recallKey])
+  const recalled = local?.key === recallKey ? local.plan : undefined
   const available = budget ? inputBudget(budget) : 0
   const plan = useMemo(() => {
     if (!budget || available <= 0 || live) return
     try {
-      const context = buildContext(messages, request, view, true)
+      const evidence = request.materials?.map(ref => {
+        const card = snapshot.graph?.materials.find(c => c.id === ref.id && c.revision === ref.revision)
+        if (!card) throw new Error('Revision changed')
+        return quotedMaterial(card, ref)
+      })
+      const context = buildContext(messages, request, view, true, evidence)
       const plan = planContext(context, budget)
       const ai = plan.messages.some(m => m.modelSummary)
       const measured = ai ? planContext({ ...context, auto: false, summaries: new Set() }, budget) : plan
-      const prefix = measuredPrefix(measured.messages, budget)
+      const combined = withEvidence(measured.messages,recalled)
+      const prefix = measuredPrefix(combined, budget)
       const parts = { Instructions: 0, History: 0, 'Selected context': 0, Draft: 0,
         'Formatting and safety': framing.safety + (prefix ? 0 : budget.overhead) }
       if (prefix) parts[request.contextIds ? 'Selected context' : 'History'] = prefix.tokens
-      measured.messages.forEach((m, i) => {
+      combined.forEach((m, i) => {
         if (i < (prefix?.ids.length ?? 0)) return
-        const group = m.role === 'system' ? 'Instructions' : i === measured.messages.length - 1 ? 'Draft' :
-          m.pinned || request.contextIds || m.summaryOf ? 'Selected context' : 'History'
+        const group = m.role === 'system' ? 'Instructions' : i === combined.length - 1 ? 'Draft' :
+          m.source || m.evidence || m.pinned || request.contextIds || m.summaryOf ? 'Selected context' : 'History'
         parts[group] += inputCost(m) - framing.message
         parts['Formatting and safety'] += framing.message
       })
-      return { ...plan, ai, estimate: measured.estimate, parts, prefix }
+      return { ...plan, ai, estimate: measured.estimate + (recalled?.included.reduce((n,m) => n+m.estimate,0) ?? 0), parts, prefix }
     } catch {
       // A partial draft may be invalid. Send always verifies independently.
       return
     }
-  }, [messages, view, request, budget, available, live])
+  }, [messages, view, request, budget, available, live, snapshot.graph,recalled])
   if (!plan || !budget) return <div className="context-meter">
     {live ? 'Reply in progress…' : budget === undefined ? 'Checking context limit…' :
       budget && available <= 0 ? 'Reply limit exceeds the context window. Lower it in model settings.' : 'Context estimate unavailable'}
@@ -84,6 +115,8 @@ export function ContextMeter({ snapshot, request, budget, review, disabled }: {
       {!!summarized && <span className="context-stat" title="Messages represented by local excerpts. Preview to read them.">
         <ListCollapse/>{summarized} summarized</span>}
     </>}
+    {!!recalled?.included.length && <button className="context-stat" onClick={review} disabled={disabled}
+      aria-label="Review project evidence">{recalled.included.length} recalled</button>}
     {!!pins && <span className="context-stat" title="Pinned messages always sent in full"><Pin/>{pins} pinned</span>}
   </div>
 }

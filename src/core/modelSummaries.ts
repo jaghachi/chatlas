@@ -31,8 +31,9 @@ function splitMessage(source: Buffer, capacity: number) {
   return space >= start ? space + 1 : end
 }
 
-function chunks(messages: Message[], route: Route) {
-  const system: Input = { role: 'system', content: summaryInstruction }
+export function summaryChunks(messages: { role: string; text: string; label?: string }[], route: Route,
+  instructions = summaryInstruction) {
+  const system: Input = { role: 'system', content: instructions }
   const space = inputBudget(route) - measureContext([system, { role: 'user', content: '' }], route)
   check(space >= 64, 'summaryBudget')
   const requests: Input[][] = []
@@ -44,20 +45,21 @@ function chunks(messages: Message[], route: Route) {
     left = space
   }
   for (const m of messages) {
-    const speaker = m.role === 'user' ? 'User' : 'Assistant'
-    let prefix = speaker + '\n'
+    const speaker = m.label?.slice(0, 48).replace(/[\r\n]/g,' ') ?? (m.role === 'user' ? 'User' : 'Assistant')
+    const label = Buffer.byteLength(speaker) > space - 32 ? 'Source' : speaker
+    let prefix = label + '\n'
     let body = Buffer.from(m.text)
-    if (part && left < 2 + prefix.length + body.length) flush()
+    if (part && left < 2 + Buffer.byteLength(prefix) + body.length) flush()
     if (part) prefix = '\n\n' + prefix
-    while (body.length > left - prefix.length) {
-      const end = splitMessage(body, left - prefix.length)
+    while (body.length > left - Buffer.byteLength(prefix)) {
+      const end = splitMessage(body, left - Buffer.byteLength(prefix))
       part += prefix + body.toString('utf8', 0, end)
       flush()
       body = body.subarray(end)
-      prefix = speaker + ' (continued)\n'
+      prefix = label + ' (continued)\n'
     }
     part += prefix + body.toString()
-    left -= prefix.length + body.length
+    left -= Buffer.byteLength(prefix) + body.length
   }
   if (part) flush()
   return requests
@@ -69,7 +71,7 @@ export function summaryBatch(plan: ContextInput[], history: Message[], route: Ro
   const slots = plan.filter(m => m.modelSummary)
   if (!slots.length) return
   const byId = new Map(history.map(m => [m.id, m]))
-  const groups = slots.map(slot => chunks(slot.summaryOf!.map(id => byId.get(id)!), route))
+  const groups = slots.map(slot => summaryChunks(slot.summaryOf!.map(id => byId.get(id)!), route))
   return { route, groups }
 }
 
@@ -86,10 +88,10 @@ export function fillSummaries(plan: ContextInput[], texts: string[]) {
   return messages
 }
 
-async function generate(connections: Connections, route: Route, input: Input[], signal: AbortSignal) {
+export async function generate(connections: Connections, route: Route, input: Input[], signal: AbortSignal, guard?:()=>void) {
   let text = ''
   check(!signal.aborted, 'summaryIncomplete')
-  for await (const event of connections.stream(route, input, signal)) {
+  for await (const event of connections.stream(route, input, signal,undefined,guard)) {
     check(!signal.aborted, 'summaryIncomplete')
     if (event.kind === 'end') {
       check(event.status === 'completed' && !event.failure && text.trim(), event.failure ?? 'summaryIncomplete')
@@ -101,12 +103,12 @@ async function generate(connections: Connections, route: Route, input: Input[], 
   throw new Fault('summaryIncomplete')
 }
 
-export async function generateBatch(batch: SummaryBatch, connections: Connections, signal: AbortSignal) {
+export async function generateBatch(batch: SummaryBatch, connections: Connections, signal: AbortSignal, guard?:()=>void) {
   const result: string[] = []
   try {
     for (const group of batch.groups) {
       const parts: string[] = []
-      for (const input of group) parts.push(await generate(connections, batch.route, input, signal))
+      for (const input of group) parts.push(await generate(connections, batch.route, input, signal,guard))
       result.push(parts.join('\n\n'))
     }
     return result

@@ -12,10 +12,10 @@ type Props = {
   open: (id: string) => void
   org: Organization
   search: string
-  reload: () => Promise<void>
+  importChats: () => void
 }
 
-export function Folders({ conversations, current, open, org, search, reload }: Props) {
+export function Folders({ conversations, current, open, org, search, importChats }: Props) {
   const { data, save } = org
   const { folders, chats } = data
   const [collapsed, fold] = useState<string[]>([])
@@ -23,8 +23,6 @@ export function Folders({ conversations, current, open, org, search, reload }: P
   const [selection, select] = useState<string[]>([])
   const [multi, setMulti] = useState(false)
   const [manage, setManage] = useState<string[]>([])
-  const [notice, tell] = useState('')
-  const [busy, setBusy] = useState(false)
   const [view, setView] = useState('Chats')
   const query = search.trim().toLowerCase()
   const entries = Object.entries(folders).sort((a,b) => a[1].name.localeCompare(b[1].name))
@@ -58,19 +56,6 @@ export function Folders({ conversations, current, open, org, search, reload }: P
         } else if (conversations.some(c => c.id === id)) void apply(selection.includes(id) ? selection : [id], { folder, state: '' })
       }
     }
-  }
-  async function importChats() {
-    setBusy(true)
-    tell('Choose your ChatGPT ZIP or JSON file…')
-    try {
-      const result = await window.chatlas.importChats(undefined)
-      await reload()
-      if (!result.ok) { tell('Import failed. Check the export format and available space. You can retry safely.'); return }
-      const r = result.value
-      tell(r ? r.added + ' new, ' + r.updated + ' updated, ' + r.skipped + ' skipped. ' + r.omitted + ' unmapped or adjusted nodes. Attachment names only.' : '')
-      if (r) setView('Chats')
-    } catch { tell('Could not refresh conversations.') }
-    finally { setBusy(false) }
   }
   function chatRow(c: Conversation) {
     const info = filing(data, c)
@@ -126,13 +111,12 @@ export function Folders({ conversations, current, open, org, search, reload }: P
       </select>
       <button className="icon" title="New folder" aria-label="New folder" onClick={() => setEdit({ id: '', folder: empty })}><FolderPlus/></button>
       <button className="icon" title="Select chats" aria-label="Select chats" aria-pressed={multi} onClick={() => { setMulti(!multi); select([]) }}><ListChecks/></button>
-      <button className="icon" title="Import ChatGPT ZIP or JSON" aria-label="Import ChatGPT" disabled={busy} onClick={importChats}><Import/></button>
+      <button className="icon" title="Import ChatGPT ZIP or JSON" aria-label="Import ChatGPT" onClick={importChats}><Import/></button>
     </div>
     {multi && <button className="secondary" disabled={!selection.length} onClick={() => setManage(selection)}>Organize selected ({selection.length})</button>}
-    {notice && <button className="report" role="status" onClick={() => tell('')}>{notice}</button>}
     <nav>
       {flat ? rows.map(chatRow) : <>
-        {entries.length > 0 && <><h2>Projects</h2>{tree('')}</>}
+        {entries.length > 0 && <><h2>Folders</h2>{tree('')}</>}
         <h2 {...drop('')}>Unfiled chats</h2>
         {grouped.get('')?.map(chatRow)}
       </>}

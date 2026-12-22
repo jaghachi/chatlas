@@ -1,13 +1,16 @@
+import { isVendor,vendors } from '../../../core/developer'
 import { useMemo, useState } from 'react'
 import { ArrowUp, LoaderCircle, PencilLine, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { isLocal, issues, type Message, type Preview } from '../../../core/contracts'
+import type { Citation, RecallOptions } from '../../../core/library'
 import { publicIssue } from '../../../core/errors'
 import { inputBudget } from '../../../core/capabilities'
 import { summaryInstruction } from '../../../core/modelSummaries'
 import { unwrap } from '../workspace'
 import { Modal } from './Controls'
 
-export function PreviewDialog({ preview, messages: archive, send, close, update, disabled }: {
+export function PreviewDialog({ preview, messages: archive, send, close, update, disabled, options, locate, correct, revise }: {
+  options?:RecallOptions; locate:(source:Citation)=>void; correct:(source:Citation)=>void; revise:(options:RecallOptions)=>void
   preview: Preview; messages: Message[]; send: () => void; close: () => void; disabled: boolean
   update: (preview: Preview) => void
 }) {
@@ -16,7 +19,8 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
   const [edits, setEdits] = useState<string[]>()
   const { route, messages, estimate, summaryRequests, stamp } = preview
   const byId = useMemo(() => new Map(archive.map(m => [m.id, m])), [archive])
-  const remote = !isLocal(route.profile.id)
+  const remote = !isLocal(route.profile)
+  const provider=isVendor(route.profile.provider)?vendors[route.profile.provider]:'OpenAI'
   const slots = useMemo(() => messages.filter(m => m.modelSummary), [messages])
   const slotIndex = useMemo(() => new Map(slots.map((m, i) => [m, i])), [slots])
   const sources = slots.reduce((n, m) => n + m.summaryOf!.length, 0)
@@ -48,19 +52,21 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
       <button className="icon" onClick={close} aria-label="Close preview"><X/></button>
     </header>
     <div className="preview-meta">
-      <strong><ShieldCheck size={17}/> {route.profile.usage} · {route.profile.account ?? route.profile.label}</strong>
+      <strong><ShieldCheck size={17}/> {route.profile.usage} · {remote && provider+' · '}{route.profile.label}{route.profile.account && ' · '+route.profile.account}</strong>
       <span>{route.modelLabel ?? route.model} · {route.profile.destination}</span>
+      {preview.agent && <span>{preview.agent.alias} · v{preview.agent.agent?.revision} · {preview.agent.role} · {preview.agent.style ?? 'Model default'} · Memory {preview.agent.memory}
+        {!!preview.agent.missing.length && ' · Unavailable tools '+preview.agent.missing.join(', ')}</span>}
       {summaryRequests ? <>
         <span>Generating sends the {sources} original {sources === 1 ? 'message' : 'messages'} below
-          {' '}and the summary instructions to {remote ? 'OpenAI' : 'your local model'}.
+          {' '}and the summary instructions to {remote ? provider : 'your local model'}.
           {' '}Your draft and pins stay out of this step.</span>
         <b>{summaryRequests} extra model {summaryRequests === 1 ? 'request' : 'requests'}
           {remote && (route.profile.authorization === 'oauth' ? ' · Uses your ChatGPT plan' : ' · API charges apply')}</b>
       </> : <>
         {route.tuning && <span>{Object.entries(route.tuning).map(([k,v]) => k + ' ' + v).join(' / ')}</span>}
         {route.profile.authorization === 'oauth' && <span>Saved in Chatlas only. Uses your ChatGPT plan.</span>}
-        {remote && <span>{slots.length ? 'OpenAI receives the summaries in place of the originals in this request.' :
-          'Only the messages below will be sent to OpenAI.'}</span>}
+        {remote && <span>{slots.length ? provider+' receives the summaries in place of the originals in this request.' :
+          'The reviewed inputs below will be sent to '+provider+'.'}</span>}
         {!edits && <span>Estimated input ≤ {estimate.toLocaleString()} tokens · {inputBudget(route).toLocaleString()} input budget · {route.reserve.toLocaleString()} reserved for reply · {route.context.toLocaleString()} context</span>}
       </>}
     </div>
@@ -70,6 +76,19 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
       {edits ? <button className="secondary" onClick={() => setEdits(undefined)} disabled={busy}>Discard edits</button> :
         <button className="secondary" onClick={() => setEdits(slots.map(m => m.content.slice(m.content.indexOf('\n') + 1)))}>
           <PencilLine/>Edit summaries</button>}
+    </div>}
+    {!!preview.tools?.length && !summaryRequests && <details className="evidence-review">
+      <summary>{preview.tools.length} permitted tools · definitions sent with this request</summary>
+      {preview.tools.map(tool=><pre key={tool.name}>{JSON.stringify(tool,null,2)}</pre>)}
+      Cloud results require approval before delivery. External changes always require approval.
+    </details>}
+    {!!preview.recall && !summaryRequests && <div className="evidence-review">
+      <strong>{preview.recall.review ? 'Review new sharing with this connection' : 'Project evidence'}</strong>
+      <span>{preview.recall.included.length} included · {preview.recall.omitted.length} omitted</span>
+      <button disabled={busy || disabled} onClick={() => revise({ disabled:true })}>Disable recall for this turn</button>
+      {!!preview.recall.omitted.length && <details><summary>Why omitted</summary>
+        {preview.recall.omitted.map((r,i) => <div key={i}>{r.id.slice(0,8)} · {r.reason}</div>)}
+      </details>}
     </div>}
     <div className="preview-list" tabIndex={0}>
       {summaryRequests ? <>
@@ -82,7 +101,7 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
           {messages[0]?.role === 'system' ? i : i + 1} · {m.role === 'assistant' ? 'Assistant' : 'User'}
           {m.summaryOf ? (m.modelSummary ? ' · AI summary of ' : ' · Local summary of ') +
             m.summaryOf.slice(0, 8).map(id => '#' + byId.get(id)?.ordinal).join(', ') +
-            (m.summaryOf.length > 8 ? ' and ' + (m.summaryOf.length - 8) + ' more' : '') : !m.id && ' · Draft'}
+            (m.summaryOf.length > 8 ? ' and ' + (m.summaryOf.length - 8) + ' more' : '') : m.evidence ? ' · ' + m.evidence.reason : m.source ? ' · Material v' + m.source.revision : !m.id && ' · Draft'}
           {m.pinned && ' · Pinned'}
         </>}</h3>
         {edits && m.modelSummary ? <textarea className="summary-edit" aria-label={'Edit summary ' + (slotIndex.get(m)! + 1)}
@@ -91,6 +110,17 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
             next[slotIndex.get(m)!] = e.target.value
             setEdits(next)
           }}/> : <pre>{m.content}</pre>}
+        {m.evidence && <div className="evidence-review">
+          <span>{m.evidence.label} · ~{m.evidence.estimate} tokens</span>
+          <button onClick={() => locate(m.evidence!.source)}>Open source</button>
+          {m.evidence.source.kind==='memory' && <button onClick={() => correct(m.evidence!.source)}>Correct</button>}
+          <button disabled={busy || disabled} onClick={() => revise({ ...options,
+            include:(options?.include ?? []).filter(r => r.id!==m.evidence!.source.id),
+            exclude:[...new Set([...(options?.exclude ?? []),m.evidence!.source.id])] })}>Exclude</button>
+          <button disabled={busy || disabled} onClick={() => revise({ ...options,include:m.evidence!.required ?
+            options?.include?.filter(r => r.id!==m.evidence!.source.id) : [...(options?.include ?? []),m.evidence!.source] })}>
+            {m.evidence.required ? 'Unpin' : 'Pin for this turn'}</button>
+        </div>}
         {m.modelSummary && <details><summary>Compare with original messages</summary>{original(m.summaryOf!)}</details>}
       </section>)}
     </div>

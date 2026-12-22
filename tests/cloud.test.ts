@@ -401,3 +401,24 @@ test('actual serializers keep preview, input IDs and branches identical across c
   assert.equal(messages.find(m => m.id === ids.get('A3'))?.generation?.usage, 'Using ChatGPT plan')
   assert.deepEqual(messages.filter(m => m.parentId === ids.get('U2')).map(m => m.id), [ids.get('A3'), ids.get('A4')])
 })
+
+test('P1B and P1C suppress reflected credentials across text deltas and the final snapshot', async () => {
+  const token = 'fixture-opaque-credential'
+  const prefix = 'Safe beginning 🌱 '
+  for (const plan of [false, true]) {
+    for (const data of [done(prefix + token), delta(prefix + token.slice(0, 12)) + done(prefix + token),
+      delta(prefix) + [...token].map(delta).join('') + done(prefix + token)]) {
+      const responses = new Responses(async () => stream(data))
+      let visible = ''
+      await assert.rejects(async () => {
+        for await (const event of responses.stream(token, 'future', [], new AbortController().signal, plan))
+          if (event.kind === 'text') visible += event.text
+      }, { issue: 'cloudStream' })
+      assert.ok(visible === '' || visible === prefix)
+    }
+    const text = prefix + 'fixture-opaque-symbol f'
+    const responses = new Responses(async () => stream([...text].map(delta).join('') + done(text)))
+    const events = await collect(responses.stream(token, 'future', [], new AbortController().signal, plan))
+    assert.equal(events.map(e => e.kind === 'text' ? e.text : '').join(''), text)
+  }
+})

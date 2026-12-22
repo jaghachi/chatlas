@@ -1,4 +1,6 @@
-import { createParser, type EventSourceMessage } from 'eventsource-parser'
+import type { ToolRound } from '../../core/toolLoop'
+import { ResponseCalls,responseFunctions } from './functionCalls'
+import { protectCredential, sse } from './framing'
 import type { StreamEvent } from '../../core/connections'
 import type { Input, Issue, Tuning } from '../../core/contracts'
 import { check, Fault } from '../../core/errors'
@@ -66,40 +68,6 @@ async function accepted(response: Response, plan: boolean, sentEffort = false) {
   throw new Fault(failure(body, plan, response.status, sentEffort))
 }
 
-async function* sse(body: ReadableStream<Uint8Array>) {
-  const queue: (EventSourceMessage | null)[] = []
-  const parser = createParser({
-    maxBufferSize: 8 * 1024 * 1024,
-    onEvent: event => queue.push(event),
-    onError: () => queue.push(null)
-  })
-  const decoder = new TextDecoder('utf-8', { fatal: true })
-  const reader = body.getReader()
-  try {
-    while (true) {
-      // Network/read errors are interruptions. A well-framed but invalid
-      // provider event is a failure. Preserve text preceding either one.
-      const { value, done } = await reader.read()
-      try { parser.feed(decoder.decode(value, { stream: !done })) }
-      catch { queue.push(null) }
-      for (const event of queue) {
-        check(event, 'cloudStream')
-        if (event.data === '[DONE]') return
-        let data: unknown
-        try { data = JSON.parse(event.data) } catch { throw new Fault('cloudStream') }
-        check(object(data) && typeof data.type === 'string' &&
-          (!event.event || event.event === 'message' || event.event === data.type), 'cloudStream')
-        yield data
-      }
-      queue.length = 0
-      if (done) return
-    }
-  } finally {
-    await reader.cancel().catch(() => {})
-    reader.releaseLock()
-  }
-}
-
 function visible(output: unknown) {
   check(Array.isArray(output), 'cloudStream')
   let text = ''
@@ -128,7 +96,8 @@ function safeText(value: unknown): asserts value is string {
 
 const maxTextBytes = 4 * 1024 * 1024
 
-async function* events(body: ReadableStream<Uint8Array>, plan: boolean, sentEffort: boolean, token: string): AsyncGenerator<StreamEvent> {
+async function* events(body: ReadableStream<Uint8Array>, plan: boolean, sentEffort: boolean, token: string,functions=false): AsyncGenerator<StreamEvent> {
+  const pending=functions ? new ResponseCalls(token,plan) : undefined
   let text = ''
   let bytes = 0
   let refused = false
@@ -141,6 +110,7 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean, sentEffo
     if (cloudModelName(response?.model) && !response.model.includes(token)) {
       reportedModel = response.model
     }
+    pending?.add(event)
     switch (event.type) {
       case 'response.output_text.delta':
       case 'response.refusal.delta':
@@ -198,6 +168,11 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean, sentEffo
           if (snapshot.length > text.length) yield { kind: 'text', text: snapshot.slice(text.length), reportedModel }
           text = snapshot
         }
+        const structured = completed && !refused ? pending?.finish(output) : undefined
+        if (structured?.calls.length) {
+          yield { kind:'end',status:'completed',reportedModel,...structured }
+          return
+        }
         if (tool) {
           yield { kind: 'end', status: 'incomplete', failure: 'tool', reportedModel }
           return
@@ -253,13 +228,14 @@ export class Responses {
     return { choices, excluded, returned: rows.length }
   }
 
-  async *stream(token: string, model: string, input: readonly Input[], signal: AbortSignal, plan = false, tuning?: Tuning) {
+  async *stream(token: string, model: string, input: readonly Input[], signal: AbortSignal, plan = false, tuning?: Tuning,round?:ToolRound) {
+    const extra=round && responseFunctions(round,plan)
     // Exactly one fetch, with explicit history. Do not replay an uncertain POST.
     const response = await request(this.transport, API + '/responses', {
       method: 'POST', signal,
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ model, input: input.map(({ role, content }) =>
-        ({ role: plan && role === 'system' ? 'developer' : role, content })), stream: true, store: false,
+      body: JSON.stringify({ model, input: [...input.map(({ role, content }) =>
+        ({ role: plan && role === 'system' ? 'developer' : role, content })),...(extra?.history ?? [])], stream: true, store: false,tools:extra?.tools,
         reasoning: tuning?.effort ? { effort: tuning.effort } : undefined,
         ...(!plan && { max_output_tokens: tuning?.limit, temperature: tuning?.temperature, top_p: tuning?.topP }) })
     }, 10 * 60_000)
@@ -272,6 +248,6 @@ export class Responses {
       await discardBody(response)
       throw new Fault('cloudStream')
     }
-    yield* events(response.body, plan, sentEffort, token)
+    yield* protectCredential(events(response.body, plan, sentEffort, token,!!round), token)
   }
 }

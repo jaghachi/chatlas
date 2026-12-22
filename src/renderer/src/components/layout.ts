@@ -80,6 +80,29 @@ export function selectionMarker(selected: Point, input: Point, width: number, he
     .sort((a, b) => distance(a) - distance(b))[0] ?? selected
 }
 
+function freeOffset(ranges: [number, number][]) {
+  let lo = 0, hi = 0
+  ranges.sort((a, b) => a[0] - b[0])
+  for (const [a, b] of ranges) if (a < hi && b > hi) hi = b
+  for (const [a, b] of ranges.reverse()) if (a < lo && b > lo) lo = a
+  return -lo < hi ? lo : hi
+}
+
+// Keep automatic placements clear of the draft, originals and other cards.
+// An explicit point from the canvas bypasses this calculation.
+export function placeMaterial(origin: Point, size: Size, positions: ReadonlyMap<string, Point>, sizes: ReadonlyMap<string, Size>) {
+  const horizontal: [number, number][] = [], vertical: [number, number][] = []
+  const gap = 24
+  for (const [id, point] of positions) {
+    const other = sizes.get(id)!
+    const x = point.x - origin.x, y = point.y - origin.y
+    if (y + other.height + gap > 0 && y < size.height + gap) horizontal.push([x - size.width - gap, x + other.width + gap])
+    if (x + other.width + gap > 0 && x < size.width + gap) vertical.push([y - size.height - gap, y + other.height + gap])
+  }
+  const dx = freeOffset(horizontal), dy = freeOffset(vertical)
+  return Math.abs(dx) <= Math.abs(dy) ? { x: origin.x + dx, y: origin.y } : { x: origin.x, y: origin.y + dy }
+}
+
 // Rebase the tidy subtree at its current root. If the area below that root
 // is occupied by hand-placed cards, move just its children to the closest
 // free horizontal interval. Unrelated cards remain exactly where they were.
@@ -108,11 +131,7 @@ export function arrangeBranch(tree: TreeShape, root: string, positions: Readonly
     if (y + size.height + gap <= top || bottom + gap <= y) continue
     ranges.push([x - gap - right, x + size.width + gap - left])
   }
-  let lo = 0, hi = 0
-  ranges.sort((a, b) => a[0] - b[0])
-  for (const [a, b] of ranges) if (a < hi && b > hi) hi = b
-  for (const [a, b] of ranges.reverse()) if (a < lo && b > lo) lo = a
-  const offset = -lo < hi ? lo : hi
+  const offset = freeOffset(ranges)
   if (offset) for (const [id, point] of result) if (id !== root) point.x += offset
   return result
 }

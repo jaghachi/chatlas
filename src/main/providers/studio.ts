@@ -1,7 +1,9 @@
+import { protectCredential } from './framing'
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { modelBudget, resolveReasoning } from '../../core/capabilities'
 import type { StudioConnection, StreamEvent } from '../../core/connections'
+import type { ToolRound } from '../../core/toolLoop'
 import type { Catalog, Input, Profile, Route } from '../../core/contracts'
 import { check, Fault, publicIssue } from '../../core/errors'
 import type { Vault } from '../credentials/vault'
@@ -202,12 +204,13 @@ export class Studio implements StudioConnection {
     return (await this.inspect(model)).route
   }
 
-  async *stream(route: Route, messages: readonly Input[], signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  async *stream(route: Route, messages: readonly Input[], signal: AbortSignal, _tools?:ToolRound, guard?:()=>void): AsyncGenerator<StreamEvent> {
     check(!this.changing, 'studioBusy')
     this.replies++
     try {
       const { route: current, session, identifier, gate } = await this.inspect(route.model)
       check(current.digest === route.digest, 'studioChanged')
+      guard?.()
       const options = route.tuning
       const caps = resolveReasoning(current.capabilities!, route.capabilities, Date.now(), true, true)
       const effort = options?.effort && caps.reasoning === 'configurable' && caps.efforts?.includes(options.effort)
@@ -215,12 +218,12 @@ export class Studio implements StudioConnection {
       const reasoning = !effort ? {} : caps.booleanEfforts?.includes(effort)
         ? { enable_thinking: effort === 'true' }
         : { reasoning_effort: effort, ...(gate && { enable_thinking: true }) }
-      yield* studioChat(session.port, session.key, identifier, {
+      yield* protectCredential(studioChat(session.port, session.key, identifier, {
         model: identifier, messages, stream: true, stream_options: { include_usage: true }, max_tokens: options?.limit,
         temperature: options?.temperature, top_p: options?.topP, top_k: options?.topK,
         ...reasoning,
         enable_tools: false, enabled_tools: [], max_tool_calls_per_message: 0
-      }, signal)
+      }, signal), session.key, 'studioStream')
     } catch (error) {
       if (error instanceof Fault) throw error
       throw new Fault('disconnected')

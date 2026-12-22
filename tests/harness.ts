@@ -1,3 +1,4 @@
+import { isolatedHome } from './home'
 import { _electron, type Page } from 'playwright-core'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { resolve, join } from 'node:path'
@@ -21,7 +22,7 @@ export function temporaryProfile(t: TestContext) {
   return dir
 }
 
-export async function desktop(dir: string, options: { startupNetLog?: string; firstRun?: boolean } = {}) {
+export async function desktop(dir: string, options: { startupNetLog?: string; firstRun?: boolean; stressOpen?: boolean } = {}) {
   const { exe } = testEnvironment()
   const args = exe ? [] : [resolve('.')]
   if (options.startupNetLog) args.push('--log-net-log=' + options.startupNetLog)
@@ -29,6 +30,7 @@ export async function desktop(dir: string, options: { startupNetLog?: string; fi
   const external: string[] = []
   const app = await _electron.launch({
     executablePath: exe || undefined,
+    env: isolatedHome(dir),
     args: [...args, '--user-data-dir=' + dir, '--disable-gpu'],
     chromiumSandbox: true,
     timeout: 20000
@@ -36,14 +38,34 @@ export async function desktop(dir: string, options: { startupNetLog?: string; fi
   try {
     const page = await app.firstWindow()
     page.setDefaultTimeout(9000)
-    page.on('pageerror', e => errors.push(e.name))
+    page.on('pageerror', e => {
+      errors.push(e.name)
+      if (options.stressOpen) console.error(e.name,e.stack?.split('\n').slice(1,5).join('\n'))
+    })
     page.on('request', r => {
       const url = new URL(r.url())
       if (!['file:', 'data:'].includes(url.protocol) && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
         external.push(url.protocol)
       }
     })
-    await page.locator('main').waitFor()
+    if (options.stressOpen) {
+      // Observe peak materialization as well as the settled DOM. Avoid
+      // measuring only the much smaller subset left after virtualization.
+      const countCards=()=>{
+        const record=window as Window & { peakCards?:number }
+        if (record.peakCards!==undefined) return
+        record.peakCards=document.querySelectorAll('.tree-card').length
+        new MutationObserver(()=>{
+          record.peakCards=Math.max(record.peakCards!,document.querySelectorAll('.tree-card').length)
+        }).observe(document,{childList:true,subtree:true})
+      }
+      await page.addInitScript(countCards)
+      await page.evaluate(countCards).catch(()=>{}) // Navigation may still replace about:blank.
+      await page.locator('main').waitFor({timeout:60000}).catch(async error=>{
+        console.error('Opening stress profile',errors,await page.locator('.startup').count())
+        throw error
+      })
+    } else await page.locator('main').waitFor()
     if (!options.firstRun && await page.locator('.first-provider').count()) {
       await page.getByRole('radio', { name: 'Local · Ollama' }).check()
       await button(page, 'Set default').click()

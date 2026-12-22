@@ -1,18 +1,15 @@
 import { app, BrowserWindow, dialog, safeStorage, shell } from 'electron'
 import { mkdirSync } from 'node:fs'
-import { join, sep } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { Connections, type Provider } from '../core/connections'
+import { join,sep } from 'node:path'
+import { fileURLToPath,pathToFileURL } from 'node:url'
+import type { Provider } from '../core/connections'
 import { Turns } from '../core/turns'
-import { installBridge } from './ipc'
-import { SQLiteStore } from './storage'
+import { AttachedDesktop,HubClient } from '../hub/client'
+import { desktopKey } from './approvals'
+import { installBridge,standalone } from './ipc'
 import { Vault } from './credentials/vault'
-import { OpenAIConnections } from './providers/openai'
-import { Studio } from './providers/studio'
-import { LMStudio } from './providers/lmstudio'
-import { Responses } from './providers/responses'
-import { Accounts } from './credentials/accounts'
-import { OAuth } from './credentials/oauth'
+import { services } from './services'
+import { Lease,loadState } from './workspace'
 
 const renderer = join(__dirname, '../renderer')
 function localDevURL() {
@@ -48,7 +45,13 @@ function protectWindow(window: BrowserWindow, dev: URL | null) {
 }
 
 function startupFailed() {
-  dialog.showErrorBox('Chatlas could not open', 'Check the app installation and access to your local data directory. Your archive has not been reset.')
+  let issue='Check access to the local directory and close any competing owner.'
+  try {
+    const state=loadState(app.getPath('userData'))
+    if (state && state.phase!=='active') issue='The workspace is '+state.phase+'. Complete or recover the transition locally before opening it.'
+    else if (state?.mode==='hub') issue='Local hub mode is selected. Start the approved hub and check authorization on this device.'
+  } catch { issue='Verify the workspace ownership record before opening it.' }
+  dialog.showErrorBox('Chatlas could not open',issue+' Your archive has not been reset.')
   app.quit()
 }
 
@@ -73,9 +76,10 @@ export function runDesktop(provider: Provider) {
     session.setSpellCheckerLanguages([])
   })
   let window: BrowserWindow | null = null
-  let store: SQLiteStore | undefined
-  let turns: Turns | undefined
-  let cloud: OpenAIConnections | undefined
+  let lease:Lease|undefined
+  let servicesHere:ReturnType<typeof services>|undefined
+  let turns:Turns|undefined
+  let attached:AttachedDesktop|undefined
 
   app.on('second-instance', () => {
     if (window?.isMinimized()) window.restore()
@@ -84,17 +88,34 @@ export function runDesktop(provider: Provider) {
   app.whenReady().then(async () => {
     const dev = localDevURL()
     const url = dev?.href ?? pathToFileURL(join(renderer, 'index.html')).href
-    store = new SQLiteStore(join(app.getPath('userData'), 'chatvas.sqlite'))
-    const vault = new Vault(join(app.getPath('userData'), 'credentials'), safeStorage)
-    const accounts = new Accounts(store, vault, new OAuth(url => shell.openExternal(url)))
-    cloud = new OpenAIConnections(store, vault, new Responses(), accounts)
-    const studio = new Studio(store, vault)
-    const connections = new Connections(store, provider, cloud, studio, new LMStudio())
-    turns = new Turns(store, connections, change => {
+    const root=app.getPath('userData')
+    const desktopVault=new Vault(join(root,'client-credentials'),safeStorage)
+    const state=loadState(root)
+    const publish=(channel:string,value?:unknown)=>{
       if (!window || window.isDestroyed()) return
-      const contents = window.webContents
-      if (!contents.isDestroyed() && contents.getURL() === url) contents.send('chatlas:change', change)
-    })
+      const contents=window.webContents
+      if (!contents.isDestroyed() && contents.getURL()===url) contents.send('chatlas:'+channel,value)
+    }
+    if (state?.phase==='active' && state.mode==='hub') {
+      const client=new HubClient(root,state,desktopKey(desktopVault,state.workspace))
+      attached=new AttachedDesktop(client,event=>{
+        if (typeof event==='boolean') publish('host',event)
+        else if (event.kind==='change') publish('change',event.change)
+        else if (event.kind==='discussion') publish('discussion',event.chat)
+        else if (event.kind==='tools') publish('tools')
+      })
+      await attached.start()
+    } else {
+      lease=await Lease.acquire(root)
+      const store=lease.open('standalone')
+      const vault=new Vault(join(root,'credentials'),safeStorage)
+      servicesHere=services(root,store,provider,vault,target=>shell.openExternal(target),()=>{
+        turns?.revalidateSources()
+        publish('tools')
+      })
+      await servicesHere.bridge.sync().catch(()=>{}) // Local chat stays available during bridge recovery.
+      turns=new Turns(store,servicesHere.connections,change=>publish('change',change),servicesHere.gateway)
+    }
     window = new BrowserWindow({
       width: 1440, height: 920, minWidth: 840, minHeight: 580,
       title: 'Chatlas', backgroundColor: '#f7f8f8', autoHideMenuBar: true,
@@ -107,13 +128,18 @@ export function runDesktop(provider: Provider) {
     })
     window.on('closed', () => { window = null })
     protectWindow(window, dev)
-    installBridge(window, url, store, connections, cloud, turns, studio)
+    if (attached) installBridge(window,url,attached)
+    else {
+      const { store,connections,cloud,studio,gateway,bridge }=servicesHere!
+      installBridge(window,url,standalone(window,url,store,connections,cloud,turns!,studio,gateway,bridge,desktopVault))
+    }
     await window.loadURL(url)
   }).catch(startupFailed)
   app.on('window-all-closed', () => app.quit())
   app.once('will-quit', () => {
     turns?.shutdown()
-    cloud?.close()
-    store?.close()
+    attached?.close()
+    servicesHere?.close()
+    lease?.close()
   })
 }

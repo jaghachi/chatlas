@@ -1,3 +1,5 @@
+import { uid } from '../../core/graph'
+import type { ToolRound } from '../../core/toolLoop'
 import { randomUUID } from 'node:crypto'
 import type { RemoteConnections, StreamEvent } from '../../core/connections'
 import type { Catalog, Input, Issue, KeyInput, Profile, Route } from '../../core/contracts'
@@ -21,6 +23,7 @@ const apiProfile = {
 } as const
 
 export class OpenAIConnections implements RemoteConnections {
+  functions() { return true }
   private readonly catalogs = new Map<string, Listing>()
 
   constructor(private readonly store: SQLiteStore, readonly vault: Vault,
@@ -29,7 +32,7 @@ export class OpenAIConnections implements RemoteConnections {
   profiles() {
     const profiles: Profile[] = []
     for (const profile of this.store.profiles()) {
-      if (profile.provider !== 'openai' || profile.destination !== API) continue
+      if (profile.provider !== 'openai' || profile.destination !== API || !uid.safeParse(profile.id).success) continue
       if (profile.authorization !== 'apiKey' || profile.account !== null || profile.usage !== apiProfile.usage) continue
       const ref = this.store.credentialRef(profile.id)
       profiles.push({ ...profile, available: Boolean(ref && this.vault.has(ref)) })
@@ -50,7 +53,7 @@ export class OpenAIConnections implements RemoteConnections {
 
   saveKey({ profileId, label, key }: KeyInput) {
     if (profileId) check(this.profile(profileId).authorization === 'apiKey', 'profile')
-    check(!this.profiles().some(p => p.id !== profileId && p.label.toLowerCase() === label.toLowerCase()), 'duplicateLabel')
+    check(!this.store.profiles().some(p => p.id !== profileId && p.label.toLowerCase() === label.toLowerCase()), 'duplicateLabel')
     const id = profileId ?? randomUUID()
     const old = this.store.credentialRef(id)
     const profile = { ...apiProfile, id, label, available: true }
@@ -162,16 +165,17 @@ export class OpenAIConnections implements RemoteConnections {
     }
   }
 
-  async *stream(route: Route, input: readonly Input[], signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  async *stream(route: Route, input: readonly Input[], signal: AbortSignal,round?:ToolRound,guard?:()=>void): AsyncGenerator<StreamEvent> {
     const { id } = route.profile
     const current = this.resolve(id, route.model)
     check(current.digest === route.digest && current.capabilities, 'changed')
     const plan = route.profile.authorization === 'oauth'
     const token = await this.token(route.profile)
     check(this.catalogs.get(id)?.digest === route.digest, 'changed')
+    guard?.()
     try {
       const settings = validTuning(current.capabilities, route.tuning ?? {})
-      for await (const event of this.responses.stream(token, route.model, input, signal, plan, settings)) {
+      for await (const event of this.responses.stream(token, route.model, input, signal, plan, settings,round)) {
         if (event.kind === 'end' && event.failure) {
           if (plan) this.accounts.observed(id, token, event.failure)
           this.rejected(route, event.failure)

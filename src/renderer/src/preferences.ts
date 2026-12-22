@@ -1,5 +1,6 @@
+import { isVendor,vendors } from '../../core/developer'
 import { useCallback, useRef, useState } from 'react'
-import { isLocal, type Profile } from '../../core/contracts'
+import { builtinProfileId, isLocal, type Profile } from '../../core/contracts'
 
 export const canvasDefaults = { width: 544, height: 440, zoom: 100, spacing: 36, minimap: 166 }
 export type CanvasDefaults = typeof canvasDefaults
@@ -19,7 +20,7 @@ interface Preferences {
 
 const storage = 'chatvas.preferences'
 const valid = (id: unknown): id is string => typeof id === 'string' &&
-  (isLocal(id) || id === 'chatgpt' || /^[0-9a-f-]{36}$/i.test(id))
+  (builtinProfileId(id) || id === 'chatgpt' || /^[0-9a-f-]{36}$/i.test(id))
 
 function readPreferences(): Preferences {
   const prefs: Preferences = { provider: null, overrides: {}, canvas: { ...canvasDefaults } }
@@ -39,7 +40,8 @@ function readPreferences(): Preferences {
 }
 
 export function connectionName(profile: Profile) {
-  if (isLocal(profile.id)) return 'Local · ' + profile.label
+  if (isVendor(profile.provider)) return vendors[profile.provider]+' · '+profile.label
+  if (isLocal(profile)) return 'Local · ' + profile.label
   return profile.authorization === 'oauth' ? profile.label : 'API key · ' + profile.label
 }
 

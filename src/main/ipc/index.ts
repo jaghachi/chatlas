@@ -1,58 +1,140 @@
-import { readExport } from '../storage/exportFile'
-import { dialog, ipcMain, type BrowserWindow } from 'electron'
-import type { Method, Requests, Result } from '../../core/contracts'
+import { DebateCoordinator } from '../debate'
+import { PromptFiles } from '../storage/prompts'
+import { Participants } from '../participants'
+import type { ToolGateway } from '../tools/gateway'
+import type { PairedBridge } from '../tools/bridge'
+import { Archives } from '../storage/archives'
+import { readLocalDocument } from '../storage/document'
+import { app, dialog, ipcMain, shell, type BrowserWindow } from 'electron'
+import type { Method, Result } from '../../core/contracts'
 import type { SQLiteStore } from '../storage'
 import type { Connections } from '../../core/connections'
 import type { Turns } from '../../core/turns'
-import type { OpenAIConnections } from '../providers/openai'
+import type { CloudRoutes } from '../providers/developer'
 import type { Studio } from '../providers/studio'
 import { check, publicIssue } from '../../core/errors'
 import { trustedFrame, validate } from './validate'
 
-export function installBridge(window: BrowserWindow, trustedURL: string, store: SQLiteStore,
-                              connections: Connections, cloud: OpenAIConnections, turns: Turns, studio: Studio) {
-  const sender = window.webContents
-  const channels: string[] = []
-  window.once('closed', () => {
+import { editorOperations } from '../operations'
+import type { Vault } from '../credentials/vault'
+import { approve,execution } from '../approvals'
+import { modelName } from '../guards'
+import { lmIdentifier } from '../providers/localMetadata'
+
+export interface Endpoint {
+  keys():Iterable<Method>
+  call(method:Method,input:unknown):Promise<unknown>
+  close():void
+}
+export function installBridge(window:BrowserWindow,trustedURL:string,endpoint:Endpoint) {
+  const sender=window.webContents
+  const channels:string[]=[]
+  window.once('closed',()=>{
+    endpoint.close()
     for (const channel of channels) ipcMain.removeHandler(channel)
   })
-  function handle<K extends Method>(method: K,
-    handler: (input: Requests[K]['input']) => Requests[K]['output'] | Promise<Requests[K]['output']>) {
-    const channel = 'chatlas:' + method
-    ipcMain.handle(channel, async (event, input: unknown, ...extra: unknown[]): Promise<Result<Requests[K]['output']>> => {
+  for (const method of endpoint.keys()) {
+    const channel='chatlas:'+method
+    ipcMain.handle(channel,async(event,input:unknown,...extra:unknown[]):Promise<Result<unknown>>=>{
       try {
-        check(!sender.isDestroyed() && extra.length === 0 && trustedFrame(event.senderFrame, sender.mainFrame,
-          event.sender, sender, event.senderFrame?.url, trustedURL))
-        validate(method, input)
-        return { ok: true, value: await handler(input) }
-      } catch (error) {
-        return { ok: false, issue: publicIssue(error) }
-      }
+        check(!sender.isDestroyed() && extra.length===0 && trustedFrame(event.senderFrame,sender.mainFrame,
+          event.sender,sender,event.senderFrame?.url,trustedURL))
+        validate(method,input)
+        return { ok:true,value:await endpoint.call(method,input) }
+      } catch (error) { return { ok:false,issue:publicIssue(error) } }
     })
     channels.push(channel)
   }
-  handle('organizer', () => store.organizer())
-  handle('organize', data => store.organize(data))
-  handle('importChats', async () => {
-    const { filePaths } = await dialog.showOpenDialog(window, {
-      title: 'Import ChatGPT conversations', properties: ['openFile'],
-      filters: [{ name: 'ChatGPT export', extensions: ['zip', 'json'] }]
+}
+
+export function standalone(window: BrowserWindow, trustedURL: string, store: SQLiteStore,
+                              connections: Connections, cloud: CloudRoutes, turns: Turns, studio: Studio,gateway:ToolGateway,bridge:PairedBridge,desktopVault:Vault) {
+  const archives = new Archives(store)
+  const participants=new Participants(store,connections,gateway)
+  const promptFiles=new PromptFiles(store)
+  const debates=new DebateCoordinator(participants,chat=>{
+    if (!window.isDestroyed() && !window.webContents.isDestroyed() && window.webContents.getURL()===trustedURL)
+      window.webContents.send('chatlas:discussion',chat)
+  })
+  const { registry,clear }=editorOperations(store,connections,turns,gateway,debates)
+  const handle=registry.handle
+  const info=()=>execution(store.library.db,'standalone',desktopVault)
+  handle('execution',info)
+  handle('authorizeDesktop',async({ confirmed,profileId,model })=>{
+    check(confirmed && (!model || (profileId && (profileId==='ollama' ? modelName(model) : lmIdentifier(model)))))
+    const answer=await dialog.showMessageBox(window,{ type:'question',buttons:['Cancel','Authorize this desktop'],
+      defaultId:0,cancelId:0,message:'Authorize this desktop as a hub editor for 30 days?',
+      detail:'This device can read and edit the whole workspace and use host inference. Owner settings, keys and approvals stay local. '+
+        (profileId ? 'Save the default '+profileId+' '+(model ?? '')+'.' : 'No provider defaults will transfer.') })
+    if (answer.response===1) store.atomic(db=>approve(db,desktopVault,profileId ? { profileId,model }:undefined))
+    return info()
+  })
+  handle('applyImport', ({ stamp,confirmed }) => archives.apply(stamp,confirmed))
+  handle('discardArchive', () => archives.cancel())
+  handle('unsupported', chat => archives.unsupported(chat))
+  handle('planExport', input => archives.planExport(input))
+  handle('writeExport', async ({ stamp,confirmed }) => {
+    const { canceled,filePath } = await dialog.showSaveDialog(window,{ title:'Save plaintext Chatlas data',
+      defaultPath:'chatlas-project.json',filters:[{ name:'Chatlas data',extensions:['json'] }] })
+    if (canceled || !filePath) return false
+    await archives.save(filePath,stamp,confirmed)
+    return true
+  })
+  handle('project', input => store.library.change(input))
+  handle('memory', input => store.library.memory(input))
+  handle('rebuild', () => store.library.rebuildOnline())
+  handle('previewRemoval', id => store.library.previewRemoval(id))
+  handle('removeChat', ({ id,stamp,confirmed }) => {
+    store.library.remove(id,stamp,confirmed)
+    clear()
+    archives.cancel()
+  })
+  handle('openSource', ({ conversationId,id }) => shell.openExternal(archives.providerLink(conversationId,id)))
+  handle('toolAdmin', async input => {
+    const result=await gateway.admin(input)
+    await bridge.sync()
+    return result
+  })
+  handle('toolState', query => ({ ...gateway.state(query),ownerFile:bridge.filename,root:app.getAppPath() }))
+  handle('toolCall', ({ conversationId,...call }) => gateway.invoke(gateway.owner(conversationId),call))
+  handle('toolCard', input => gateway.card(input))
+  handle('promptFile', async ()=>{
+    const { filePaths }=await dialog.showOpenDialog(window,{ title:'Review local personalities',properties:['openFile'],
+      filters:[{ name:'prompts.chat CSV or Chatlas personalities',extensions:['csv','json'] }] })
+    return filePaths[0] ? promptFiles.preview(filePaths[0]) : null
+  })
+  handle('importStyles', input=>promptFiles.apply(input))
+  handle('exportStyles', async refs=>{
+    const { filePath }=await dialog.showSaveDialog(window,{ title:'Export shareable personalities',defaultPath:'personalities.json',
+      filters:[{ name:'Chatlas personality data',extensions:['json'] }] })
+    if (!filePath) return false
+    await promptFiles.save(refs,filePath)
+    return true
+  })
+  handle('saveDeveloper', input=>{
+    const profile=cloud.developer.save(input)
+    turns.cancelProfile(profile.id)
+    return profile
+  })
+  handle('proposeDebateAction', input=>debates.propose(input))
+  handle('readDocument', async ({ conversationId,expected,box,replace }) => {
+    const { filePaths } = await dialog.showOpenDialog(window,{
+      title:'Read a local document',properties:['openFile'],filters:[{ name:'Text and PDF',extensions:['txt','md','markdown','pdf'] }]
     })
     if (!filePaths[0]) return null
-    const report = { added: 0, updated: 0, skipped: 0, omitted: 0 }
-    for await (const rows of readExport(filePaths[0])) {
-      const part = store.importChats(rows)
-      for (const key of Object.keys(report) as (keyof typeof report)[]) report[key] += part[key]
-    }
-    return report
+    const doc = await readLocalDocument(filePaths[0],app.getAppPath())
+    if (replace && store.graph.revision(conversationId,replace).digest === doc.digest) return store.graphState(conversationId)
+    return store.graph.insert(conversationId,expected,doc,box,replace)
   })
-  handle('list', () => store.list())
-  handle('create', () => turns.open(store.create()))
-  handle('open', id => turns.open(id))
-  handle('select', ({ conversationId, messageId }) => store.select(conversationId, messageId))
-  handle('saveView', ({ conversationId, view }) => store.saveView(conversationId, view))
-  handle('profiles', () => connections.profiles())
-  handle('protection', () => cloud.vault.mode)
+  handle('organize', data => store.organize(data))
+  handle('importChats', async input => {
+    const { filePaths } = await dialog.showOpenDialog(window, {
+      title:'Choose ChatGPT conversations or Chatlas data',properties:['openFile','multiSelections'],
+      filters:[{ name:'Local archives', extensions:['zip','json'] }]
+    })
+    return filePaths.length ? archives.preview(filePaths,input,app.getAppPath()) : null
+  })
+  handle('protection', () => cloud.openai.vault.mode)
   handle('startStudio', port => studio.start(port))
   handle('connectStudio', async input => store.recordCatalog(await studio.connect(input)))
   handle('forgetStudio', () => studio.forget())
@@ -68,25 +150,21 @@ export function installBridge(window: BrowserWindow, trustedURL: string, store: 
     turns.cancelProfile(id)
   })
   handle('signIn', async ({ profileId, enablePlan }) => {
-    const result = await cloud.signIn(profileId, enablePlan)
+    const result = await cloud.openai.signIn(profileId, enablePlan)
     turns.cancelProfile(result.profile.id)
     return result
   })
-  handle('cancelSignIn', () => cloud.cancelSignIn())
+  handle('cancelSignIn', () => cloud.openai.cancelSignIn())
   handle('signOut', id => {
-    const signingOut = cloud.signOut(id)
+    const signingOut = cloud.openai.signOut(id)
     turns.cancelProfile(id)
     return signingOut
   })
-  handle('manageUsage', () => cloud.usage())
-  handle('models', id => connections.catalog(id))
-  handle('budget', async ({ profileId, model, ...settings }) =>
-    turns.budget(await connections.resolve(profileId, model, settings)))
-  handle('preview', request => turns.preview(request))
-  handle('generateSummaries', ({ stamp, confirmed }) => turns.generateSummaries(stamp, confirmed))
-  handle('reviseSummaries', ({ stamp, texts }) => turns.reviseSummaries(stamp, texts))
-  handle('decline', stamp => turns.decline(stamp))
-  handle('start', request => turns.start(request))
-  handle('cancel', ref => turns.cancel(ref))
-  handle('recover', ref => turns.recover(ref))
+  handle('manageUsage', () => cloud.openai.usage())
+  return { keys:()=>registry.keys(),call:(method:Method,input:unknown)=>registry.call(method,input),close(){
+    archives.cancel()
+    clear()
+    promptFiles.clear()
+    debates.close()
+  } }
 }

@@ -1,4 +1,6 @@
-import { memo } from 'react'
+import { Discuss } from './Discussion'
+import { ToolActivity } from './ToolActivity'
+import { createContext, memo, useContext } from 'react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { ChevronDown, ChevronRight, GitBranchPlus, Pencil, RefreshCw, RotateCcw, Sparkle, UserRound } from 'lucide-react'
 import { isOpen, type Message } from '../../../core/contracts'
@@ -14,11 +16,19 @@ export type NodeActions = {
   focusInput: () => void
 }
 
-export type CardNode = Node<NodeActions & CardControls & {
-  message: Message
-  active: boolean
-  current: boolean
+// Streamed text and the draft checklist change much more frequently than
+// geometry. Only mounted cards need a fresh copy of these values.
+export const MessageContent = createContext<(NodeActions & {
+  messages: ReadonlyMap<string,Message>
+  path: ReadonlySet<string>
+  selectedId: string | null
   selection: Selection
+}) | null>(null)
+
+export type CardNode = Node<CardControls & {
+  inspect: (id:string) => void
+  landmark?:string
+  stale: boolean
   count: number
   collapsed: boolean
   toggle: (id: string) => void
@@ -26,7 +36,11 @@ export type CardNode = Node<NodeActions & CardControls & {
 }, 'message'>
 
 export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
-  const { message: m, active, current, count, collapsed, toggle, choose, selection, busy, answer, edit, focusInput } = data
+  const { count, collapsed, toggle, choose } = data
+  const { messages, path, selectedId, selection, busy, answer, edit, focusInput } = useContext(MessageContent)!
+  const m = messages.get(id)
+  if (!m) return null
+  const active = path.has(id), current = selectedId === id
   const user = m.role === 'user'
   const prompt = selection.promptId === id
   const included = prompt || selection.ids.has(id)
@@ -62,6 +76,8 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
       </label>
     </div>
     <MessageText message={m}/>
+    {g?.attemptId && <ToolActivity attempt={g.attemptId}/>}
+    <div className="topic-preview" aria-hidden="true">{data.landmark && <strong>{data.landmark} · </strong>}{m.text.slice(0,180)}</div>
     <div className="message-actions nodrag nopan">
       {user ? <>
         <button onClick={() => edit(m)}><Pencil/>Edit</button>
@@ -70,6 +86,9 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
         <button className="branch-here" onClick={() => { choose(id); focusInput() }}><GitBranchPlus/>Branch here</button>
         <button disabled={busy} onClick={() => answer(m.parentId!)}><RefreshCw/>Regenerate</button>
       </> : !open && <button disabled={busy} onClick={() => answer(m.parentId!)}><RotateCcw/>Retry</button>}
+      <button aria-label={'Inspect message ' + m.ordinal} title="Inspect inputs and links" onClick={() => data.inspect(id)}>
+        {data.stale ? 'Out of date' : 'Inspect'}</button>
+      {m.status==='completed' && !m.restricted && <Discuss compact origin={id} label={'Start debate at message '+m.ordinal}/>}
       {count > 0 && <button className="fold" onClick={() => toggle(id)}
         title={collapsed ? 'Expand branch' : 'Collapse branch'}
         aria-label={collapsed ? 'Expand branch' : 'Collapse branch'} aria-expanded={!collapsed}>

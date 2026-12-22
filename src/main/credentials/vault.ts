@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { check, Fault } from '../../core/errors'
 import type { Grant } from './oauth'
 
+const reference = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+
 interface Protection {
   isEncryptionAvailable(): boolean
   getSelectedStorageBackend(): string
@@ -11,7 +13,9 @@ interface Protection {
   decryptString(value: Buffer): string
 }
 
-type Credential = { kind: 'apiKey'; profileId: string; key: string }
+type Credential = { kind:'desktop';profileId:string; key:string }
+  | { kind: 'apiKey'; profileId: string; key: string }
+  | { kind:'developer';profileId:string;provider:import('../../core/developer').Vendor;key:string;workspace?:string }
   | { kind: 'studio'; profileId: 'unsloth'; port: number; key: string }
   | { kind: 'oauth'; profileId: string; grant: Grant }
 
@@ -34,11 +38,12 @@ export class Vault {
   }
 
   private filename(ref: string) {
-    check(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(ref), 'vault')
+    check(reference.test(ref), 'vault')
     return join(this.directory, ref + '.bin')
   }
 
   has(ref: string) {
+    if (typeof ref !== 'string' || !reference.test(ref)) return false
     return this.mode === 'session' ? this.session.has(ref) : existsSync(this.filename(ref))
   }
 

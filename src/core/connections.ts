@@ -1,3 +1,4 @@
+import type { Call, ToolRound } from './toolLoop'
 import type { Catalog, Input, Issue, Profile, Route, Terminal, Tuning } from './contracts'
 import { isLocal } from './contracts'
 import { configuredRoute } from './capabilities'
@@ -10,20 +11,24 @@ export const LOCAL: Profile = {
 }
 
 export type StreamEvent =
-  | { kind: 'text'; text: string; reportedModel?: string }
-  | { kind: 'end'; status: Terminal; reportedModel?: string; failure?: Issue; inputTokens?: number }
+  | { kind: 'text'; text: string; queued?:boolean; reportedModel?: string }
+  | { kind: 'end'; status: Terminal; reportedModel?: string; failure?: Issue; inputTokens?: number; calls?:Call[]; continuation?:unknown[] }
 
 export interface Provider {
   catalog?(): Promise<Catalog>
   models(): Promise<string[]>
   inspect(model: string): Promise<Omit<Route, 'profile' | 'model'>>
-  stream(route: Route, input: readonly Input[], signal: AbortSignal): AsyncIterable<StreamEvent>
+  functions?:boolean
+  // An adapter that awaits quota, credentials or runtime metadata must call
+  // this guard again immediately before transmitting user content.
+  stream(route: Route, input: readonly Input[], signal: AbortSignal, tools?:ToolRound, guard?:()=>void): AsyncIterable<StreamEvent>
 }
 
 export interface RemoteConnections {
   profiles(): Profile[]
   catalog(id: string): Promise<Catalog>
   resolve(id: string, model: string): Route
+  functions?(id:string):boolean
   stream: Provider['stream']
 }
 
@@ -31,19 +36,26 @@ export interface StudioConnection {
   profile(): Profile
   catalog(): Promise<Catalog>
   resolve(model: string): Promise<Route>
+  functions?:boolean
   stream: Provider['stream']
 }
 
 // Only a trusted adapter can resolve a non-local profile. No caller-provided origins.
 export class Connections {
   private readonly inspections = new Map<string, symbol>()
+  private readonly instances = new Map<string, StudioConnection>()
   constructor(private readonly store: Repository, private readonly local: Provider,
-    private readonly remote?: RemoteConnections, private readonly studio?: StudioConnection,
-    private readonly lm?: StudioConnection) {}
+    private readonly remote?: RemoteConnections, ...instances: (StudioConnection | undefined)[]) {
+    for (const instance of instances) {
+      if (!instance) continue
+      const profile = instance.profile()
+      check(isLocal(profile) && profile.id !== LOCAL.id && !this.instances.has(profile.id), 'profile')
+      this.instances.set(profile.id, instance)
+    }
+  }
 
   profiles() {
-    return [this.profile(LOCAL.id), ...(this.studio ? [this.studio.profile()] : []),
-      ...(this.lm ? [this.lm.profile()] : []), ...(this.remote?.profiles() ?? [])]
+    return [this.profile(LOCAL.id), ...Array.from(this.instances.values(), client => client.profile()), ...(this.remote?.profiles() ?? [])]
   }
 
   private profile(id: string): Profile {
@@ -54,22 +66,32 @@ export class Connections {
     return profile
   }
 
+  // Check the adapter result before it can replace another connection's
+  // catalog or use a different runtime. Cloud adapters own the registration
+  // and credential lookup for their individual accounts.
+  private verify(id: string, profile: Profile) {
+    const bound = id === LOCAL.id ? LOCAL : this.instances.get(id)?.profile()
+    check(profile.id === id && isLocal(profile) === !!bound, 'profile')
+    if (bound) check(bound.id === id && profile.provider === bound.provider &&
+      profile.destination === bound.destination && profile.authorization === bound.authorization, 'profile')
+  }
+
   async catalog(id: string): Promise<Catalog> {
-    if (!isLocal(id)) {
+    const instance = this.instances.get(id)
+    if (id !== LOCAL.id && !instance) {
       check(this.remote, 'profile')
-      return this.remote.catalog(id)
+      const result = await this.remote.catalog(id)
+      this.verify(id, result.profile)
+      return result
     }
     const inspection = Symbol()
     this.inspections.set(id, inspection)
     const remember = (result: Catalog) => {
       check(this.inspections.get(id) === inspection, 'changed')
+      this.verify(id, result.profile)
       return this.store.recordCatalog(result)
     }
-    if (id === 'unsloth' || id === 'lmstudio') {
-      const client = id === 'unsloth' ? this.studio : this.lm
-      check(client, 'profile')
-      return remember(await client.catalog())
-    }
+    if (instance) return remember(await instance.catalog())
     const profile = this.profile(id)
     if (this.local.catalog) {
       const catalog = remember(await this.local.catalog())
@@ -91,18 +113,14 @@ export class Connections {
 
   async resolve(profileId: string, model: string, tuning?: Tuning): Promise<Route> {
     const route = await this.lookup(profileId, model)
-    return configuredRoute(isLocal(profileId) ? this.store.localReasoning(route) : route, tuning)
+    check(route.model === model, 'profile')
+    this.verify(profileId, route.profile)
+    return configuredRoute(isLocal(route.profile) ? this.store.localReasoning(route) : route, tuning)
   }
 
   private async lookup(profileId: string, model: string): Promise<Route> {
-    if (profileId === 'lmstudio') {
-      check(this.lm, 'profile')
-      return this.lm.resolve(model)
-    }
-    if (profileId === 'unsloth') {
-      check(this.studio, 'profile')
-      return this.studio.resolve(model)
-    }
+    const instance = this.instances.get(profileId)
+    if (instance) return instance.resolve(model)
     if (profileId !== LOCAL.id) {
       check(this.remote, 'profile')
       return this.remote.resolve(profileId, model)
@@ -114,17 +132,21 @@ export class Connections {
     return { ...info, profile: { ...profile, available: true }, model }
   }
 
-  stream(route: Route, input: readonly Input[], signal: AbortSignal) {
-    if (route.profile.id === LOCAL.id) return this.local.stream(route, input, signal)
-    if (route.profile.id === 'lmstudio') {
-      check(this.lm, 'profile')
-      return this.lm.stream(route, input, signal)
-    }
-    if (route.profile.id === 'unsloth') {
-      check(this.studio, 'profile')
-      return this.studio.stream(route, input, signal)
-    }
+  supportsFunctions(route:Route) {
+    if (route.capabilities?.tools!==true) return false
+    const id=route.profile.id
+    const instance=id===LOCAL.id ? this.local : this.instances.get(id)
+    return instance ? instance.functions===true : this.remote?.functions?.(id)===true
+  }
+
+  stream(route: Route, input: readonly Input[], signal: AbortSignal, tools?:ToolRound, guard?:()=>void) {
+    const authorize=()=>{ signal.throwIfAborted(); this.verify(route.profile.id,route.profile); guard?.() }
+    authorize()
+    check(!tools || this.supportsFunctions(route),'toolAccess')
+    if (route.profile.id === LOCAL.id) return this.local.stream(route, input, signal, tools, authorize)
+    const instance = this.instances.get(route.profile.id)
+    if (instance) return instance.stream(route, input, signal, tools, authorize)
     check(this.remote, 'profile')
-    return this.remote.stream(route, input, signal)
+    return this.remote.stream(route, input, signal, tools, authorize)
   }
 }

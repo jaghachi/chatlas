@@ -1,3 +1,5 @@
+import type { Call,ToolRound } from '../../core/toolLoop'
+import { localCalls,ollamaFunctions } from './functionCalls'
 import { LOCAL, type Provider, type StreamEvent } from '../../core/connections'
 import type { Capabilities, Catalog, Input, Issue, Route } from '../../core/contracts'
 import { freshReasoning, modelBudget, positive } from '../../core/capabilities'
@@ -71,7 +73,7 @@ function describe(info: Record<string, unknown>, entry: Tag, runtimeContext?: nu
     ? Number(info.parameters.match(/^num_ctx\s+(\d+)\s*$/m)?.[1]) : undefined
   const capabilities: Capabilities = {
     ...chatControls(features.includes('vision'), features.includes('tools'), info), endpoint: 'ollama', structured: true,
-    architecture: capacity, maxContext: capacity, runtimeContext,
+    adjustableContext: true, architecture: capacity, maxContext: capacity, runtimeContext,
     // Ollama's localServingContextLength resolves the current server/model
     // defaults. Request options.num_ctx can override them up to the model's
     // own window. /api/ps reports the allocation for a running instance.
@@ -110,6 +112,7 @@ async function* records(chunks: AsyncIterable<Uint8Array>) {
 }
 
 export async function* parseOllama(chunks: AsyncIterable<Uint8Array>, body?: object): AsyncGenerator<StreamEvent> {
+  const calls:Call[]=[]
   let reportedModel: string | undefined
   let bytes = 0
   for await (const record of records(chunks)) {
@@ -123,7 +126,10 @@ export async function* parseOllama(chunks: AsyncIterable<Uint8Array>, body?: obj
     if (message !== undefined) {
       check(object(message) && message.role === 'assistant', 'stream')
       if (message.refusal) throw new Fault('refused')
-      if (Array.isArray(message.tool_calls) && message.tool_calls.length) throw new Fault('tool')
+      if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
+        check(body && 'tools' in body && Array.isArray(body.tools) && body.tools.length,'tool')
+        localCalls(calls,message.tool_calls)
+      }
       check(typeof message.content === 'string', 'stream')
       if (message.content) {
         check(!message.content.includes('\0') && message.content.isWellFormed(), 'stream')
@@ -135,7 +141,7 @@ export async function* parseOllama(chunks: AsyncIterable<Uint8Array>, body?: obj
     if (record.done) {
       const inputTokens = positive(record.prompt_eval_count)
       const usage = inputTokens ? { inputTokens } : {}
-      if (record.done_reason === 'stop') yield { kind: 'end', status: 'completed', reportedModel, ...usage }
+      if (record.done_reason === 'stop') yield { kind: 'end', status: 'completed', reportedModel, ...usage,...(calls.length && { calls }) }
       else yield {
         kind: 'end', status: 'incomplete', reportedModel, ...usage,
         failure: record.done_reason === 'length' ? 'length' : 'reason'
@@ -148,6 +154,7 @@ export async function* parseOllama(chunks: AsyncIterable<Uint8Array>, body?: obj
 }
 
 export class Ollama implements Provider {
+  readonly functions=true
   constructor(private readonly transport: Transport = loopback) {}
 
   private async tags() {
@@ -231,14 +238,16 @@ export class Ollama implements Provider {
     return this.describe(entry, await this.running())
   }
 
-  async *stream(route: Route, messages: readonly Input[], signal: AbortSignal) {
+  async *stream(route: Route, messages: readonly Input[], signal: AbortSignal,round?:ToolRound) {
     check(route.profile.destination === LOCAL.destination && route.profile.id === LOCAL.id, 'profile')
     const level = route.tuning?.effort
     const caps = route.capabilities && freshReasoning(route.capabilities, Date.now())
     const sendLevel = level && caps?.reasoning === 'configurable' && caps.efforts?.includes(level) &&
       caps.reasoningIdentity === route.digest
+    const extra=round && ollamaFunctions(round)
     const body = {
-      model: localRef(route.model), messages, stream: true,
+      model: localRef(route.model), messages:extra ? [...messages,...extra.history] : messages, stream: true,
+      ...(extra && { tools:extra.tools }),
       ...(sendLevel && { think: caps.booleanEfforts?.includes(level) ? level === 'true' : level }),
       truncate: false, shift: false, options: { num_ctx: route.context,
         ...(route.tuning?.limit && { num_predict: route.tuning.limit }),

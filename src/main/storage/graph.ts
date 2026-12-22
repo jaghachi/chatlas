@@ -1,0 +1,386 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { ownership,recordSources,restricted,visibleDebate } from './policy'
+import { check } from '../../core/errors'
+import { dependencyOrder, geometry, graphRequest, quotedMaterial, staleSources, type Activity, type CardRevision,
+  type Geometry, type Graph, type GraphHead, type GraphRequest, type Link, type MaterialRef, type SentInput,
+  type SourceRef, type TransferInput, transferInput, type SynthesisInput, type SynthesisReview } from '../../core/graph'
+
+const empty = (): GraphHead => ({ cards: {}, links: [], labels: {} })
+type Head = { data: GraphHead; revision: number; cursor: number }
+type NewCard = Omit<CardRevision, 'id' | 'revision' | 'previous' | 'createdAt' | 'updatedAt' | 'author'>
+type Transaction = <T>(run: () => T) => T
+
+export class GraphStore {
+  constructor(private readonly db: DatabaseSync, private readonly transaction: Transaction,
+    private readonly allowed:(from:string,to:string) => boolean = () => true) {}
+
+  policy(chat:string) { return JSON.stringify(ownership(this.db,chat)) }
+
+  head(id: string): Head {
+    const row = this.db.prepare('SELECT * FROM graph_states WHERE conversationId=?').get(id)
+    if (!row) {
+      check(this.db.prepare('SELECT 1 FROM conversations WHERE id=?').get(id), 'history')
+      return { data: empty(), revision: 0, cursor: 0 }
+    }
+    return { data: JSON.parse(String(row.data)), revision: Number(row.revision), cursor: Number(row.cursor) }
+  }
+
+  private readCard(chat: string, id: string, revision: number): CardRevision {
+    const row = this.db.prepare('SELECT data FROM card_revisions WHERE conversationId=? AND cardId=? AND revision=?')
+      .get(chat, id, revision)
+    check(row, 'unavailable')
+    const card:CardRevision = JSON.parse(String(row.data))
+    if (restricted(this.db,id) || card.debate && !visibleDebate(this.db,chat,card.debate)) return { id, revision, kind:card.kind, createdAt:card.createdAt,updatedAt:card.updatedAt,
+      author:'Owner',title:'Source unavailable',body:'',sources:[],unavailable:true }
+    // Transfers retain only a scoped range. Resolve the actual text from
+    // the source on each read so archives and permission changes take effect.
+    if (card.origin) {
+      const { conversationId,source,start,end } = card.origin
+      try {
+        check(this.allowed(conversationId,chat),'denied')
+        const original = card.origin.archive ? this.archived(conversationId,source.id) : this.source(conversationId,{ ...source,fixed:true })
+        card.body = original.text.slice(start,end)
+        card.title = ('From ' + original.label).slice(0,160).toWellFormed()
+      } catch {
+        card.body = ''
+        card.title = 'Source unavailable'
+        card.unavailable = true
+      }
+    }
+    return card
+  }
+
+  private archived(chat:string,id:string) {
+    const row = this.db.prepare('SELECT text FROM import_archive WHERE conversationId=? AND id=?').get(chat,id)
+    check(row && row.text,'unavailable')
+    return { text:String(row.text),label:'Reviewed import excerpt' }
+  }
+
+  transfer(input:TransferInput,activate?:(id:string)=>void) {
+    check(transferInput.safeParse(input).success)
+    return this.transaction(() => {
+      const { conversationId,source,start,end } = input
+      const original = source.revision ? this.revision(conversationId,source) : undefined
+      check(!original?.origin && !source.fixed,'denied')
+      const { text } = input.archive ? this.archived(conversationId,source.id) : this.source(conversationId,source)
+      const quote = text.slice(start,end)
+      check(start < end && end <= text.length && quote.trim() && quote.length <= 200000 && quote.isWellFormed(),'draft')
+      const chat = randomUUID()
+      const now = Date.now()
+      this.db.prepare('INSERT INTO conversations (id,title,createdAt,updatedAt) VALUES (?,?,?,?)').run(chat,'New conversation',now,now)
+      this.db.prepare('UPDATE conversations SET projectId=? WHERE id=?').run(ownership(this.db,conversationId).projectId,chat)
+      check(this.allowed(conversationId,chat),'denied')
+      const state = this.head(chat)
+      const id = this.put(chat,state.data,{ kind:original?.kind === 'summary' ? 'summary':'excerpt',
+        title:'Transferred material',body:'',sources:[],origin:input },{ x:620,y:0,width:364,height:244 })
+      this.commit(chat,state,'Transfer',[id])
+      if (activate) activate(chat)
+      else this.db.prepare('UPDATE workspace SET currentId=? WHERE singleton=1').run(chat)
+      return { conversationId:chat,source:{ id,revision:1 } }
+    })
+  }
+
+  revision(chat: string, ref: SourceRef) {
+    check(this.head(chat).data.cards[ref.id], 'unavailable')
+    const card = this.readCard(chat, ref.id, ref.revision)
+    check(!card.unavailable,'restricted')
+    return card
+  }
+
+  source(chat: string, ref: SourceRef, data = this.head(chat).data) {
+    check(!restricted(this.db,ref.id),'restricted')
+    if (ref.revision === 0) {
+      const row = this.db.prepare("SELECT ordinal,role,text FROM messages WHERE conversationId=? AND id=? AND status='completed'")
+        .get(chat, ref.id)
+      check(row, 'unavailable')
+      return { label: '#' + row.ordinal + ' · ' + row.role, text: String(row.text) }
+    }
+    const head = data.cards[ref.id]
+    check(head && (ref.fixed || head.revision === ref.revision), 'changed')
+    const card = this.readCard(chat, ref.id, ref.revision)
+    check(!card.unavailable && !['frame','reviewer','agent','debate'].includes(card.kind), 'unavailable')
+    return { label: card.title + ' · v' + card.revision, text: card.body }
+  }
+
+  reviewCriteria(input:SynthesisInput) {
+    const { conversationId:chat,reviewer,operation,sources } = input
+    if (operation !== 'Review now') { check(!reviewer); return '' }
+    // A watch is read-only. A review cannot watch or consume a review card.
+    check(sources.every(ref => ref.revision === 0),'denied')
+    if (!reviewer) return ''
+    const graph = this.head(chat).data
+    check(graph.cards[reviewer.id]?.revision === reviewer.revision,'changed')
+    const card = this.readCard(chat,reviewer.id,reviewer.revision)
+    check(card.kind === 'reviewer' && card.body.length <= 4000,'denied')
+    const path = new Set<string>()
+    const parents = new Map(this.db.prepare("SELECT id,parentId FROM messages WHERE conversationId=? AND status='completed'")
+      .all(chat).map(row => [String(row.id),row.parentId ? String(row.parentId) : null]))
+    let id:string|null = sources.at(-1)!.id
+    while (id && !path.has(id)) { path.add(id); id = parents.get(id) ?? null }
+    check(sources.every(ref => path.has(ref.id)) && graph.links.some(l => l.kind === 'reviewer' &&
+      l.enabled && l.target === reviewer.id && path.has(l.source)),'denied')
+    return '\nReview criteria · v' + card.revision + '\n' + card.body
+  }
+
+  materials(chat: string, refs: MaterialRef[]) {
+    if (!refs.length) return []
+    const { data } = this.head(chat)
+    const seen = new Set<string>()
+    return refs.map(ref => {
+      check(!seen.has(ref.id) && ref.revision > 0, 'duplicate')
+      seen.add(ref.id)
+      const active = data.cards[ref.id]
+      check(active && (ref.fixed || ref.revision === active.revision), 'changed')
+      return quotedMaterial(this.readCard(chat, ref.id, ref.revision), ref)
+    })
+  }
+
+  sent(chat: string, answerId: string): SentInput | null {
+    check(!restricted(this.db,answerId),'restricted')
+    const row = this.db.prepare(`SELECT i.data, a.route FROM attempts a LEFT JOIN effective_inputs i
+      ON i.attemptId=a.attemptId AND i.conversationId=a.conversationId WHERE a.answerId=? AND a.conversationId=?`).get(answerId, chat)
+    check(row, 'history')
+    return row.data ? { ...JSON.parse(String(row.data)), route: JSON.parse(String(row.route)) } : null
+  }
+
+  activity(chat: string, action: string, affected: string[], actor = 'Owner') {
+    this.db.prepare('INSERT INTO activity(conversationId,at,actor,action,affected) VALUES (?,?,?,?,?)')
+      .run(chat, Date.now(), actor, action, JSON.stringify(affected))
+  }
+
+  private materialsFor(chat: string, data: GraphHead) {
+    return Object.entries(data.cards).map(([id, view]) => this.readCard(chat, id, view.revision))
+  }
+
+  load(chat: string): Graph {
+    const { data, revision, cursor } = this.head(chat)
+    const materials = this.materialsFor(chat, data)
+    const uses = new Map<string, SourceRef[]>(materials.map(c => [c.id, c.recipe?.reviewer ? [...c.sources,c.recipe.reviewer] : c.sources]))
+    if (materials.length || revision) {
+      for (const row of this.db.prepare(`SELECT a.answerId, i.sources FROM effective_inputs i JOIN attempts a ON i.attemptId=a.attemptId
+        WHERE i.conversationId=? AND i.sources != '[]'`).all(chat)) uses.set(String(row.answerId), JSON.parse(String(row.sources)))
+    }
+    const activity = this.db.prepare('SELECT seq,at,actor,action,affected FROM activity WHERE conversationId=? ORDER BY seq DESC LIMIT 500')
+      .all(chat).map(row => ({ ...row, affected: JSON.parse(String(row.affected)) }) as unknown as Activity)
+    const step = (n: number) => !!this.db.prepare('SELECT 1 FROM graph_history WHERE conversationId=? AND step=?').get(chat,n)
+    return { ...data, revision, cursor, materials, activity, stale: staleSources(data, uses), undo: step(cursor - 1), redo: step(cursor + 1) }
+  }
+
+  private validate(chat: string, data: GraphHead) {
+    const messages = this.db.prepare("SELECT id, parentId FROM messages WHERE conversationId=? AND status='completed'").all(chat)
+    const cards = this.materialsFor(chat, data)
+    const kinds = new Map<string,string>(cards.map(c => [c.id, c.kind]))
+    const nodes = new Set([...messages.map(m => String(m.id)), ...kinds.keys()])
+    const consuming: [string,string][] = []
+    const membership: [string,string][] = []
+    for (const m of messages) if (m.parentId) consuming.push([String(m.parentId), String(m.id)])
+    for (const c of cards) {
+      const view = data.cards[c.id]!
+      check(geometry.safeParse(view.box).success)
+      for (const ref of c.sources) if (nodes.has(ref.id) && !ref.fixed) consuming.push([ref.id,c.id])
+      if (view.members) {
+        check(c.kind === 'frame' && new Set(view.members).size === view.members.length)
+        for (const member of view.members) {
+          check(nodes.has(member) && kinds.has(member), 'history')
+          membership.push([c.id,member])
+        }
+      }
+    }
+    for (const id of Object.keys(data.labels)) check(nodes.has(id), 'history')
+    const pairs = new Set<string>()
+    for (const link of data.links) {
+      const { source, target, kind } = link
+      check(nodes.has(source) && nodes.has(target) && source !== target, 'history')
+      const pair = [source,target,kind].join('/')
+      check(!pairs.has(pair), 'duplicate')
+      pairs.add(pair)
+      if (kind === 'reference') continue
+      if (kind === 'reviewer') check(kinds.get(target) === 'reviewer' && !kinds.has(source), 'history')
+      else {
+        check(!['frame','reviewer','agent','debate'].includes(kinds.get(source) ?? '') && kinds.get(target) !== 'frame', 'history')
+        if (link.fixed !== undefined) {
+          if (kinds.has(source)) this.readCard(chat, source, link.fixed)
+          else check(link.fixed === 0, 'history')
+        }
+      }
+      consuming.push([source,target])
+    }
+    dependencyOrder(consuming)
+    dependencyOrder(membership)
+  }
+
+  private put(chat: string, head: GraphHead, card: NewCard, box: Geometry, replace?: SourceRef) {
+    const id = replace?.id ?? randomUUID()
+    const previous = head.cards[id]?.revision
+    check(previous === replace?.revision, 'changed')
+    const old = previous ? this.readCard(chat, id, previous) : undefined
+    check(!old || old.kind === card.kind)
+    const revision = Number(this.db.prepare('SELECT coalesce(max(revision),0)+1 AS n FROM card_revisions WHERE cardId=?').get(id)!.n)
+    const now = Date.now()
+    const next: CardRevision = { ...card, id, revision, previous, createdAt: old?.createdAt ?? now,
+      updatedAt: now, author: 'Owner' }
+    this.db.prepare('INSERT INTO card_revisions VALUES (?,?,?,?,?)').run(chat,id,revision,now,JSON.stringify(next))
+    recordSources(this.db,chat,id,card.origin ? [{ id:card.origin.source.id,conversationId:card.origin.conversationId }] : card.sources)
+    head.cards[id] = { ...head.cards[id], revision, box }
+    return id
+  }
+
+  private commit(chat: string, state: Head, action: string, affected: string[]) {
+    const { data, revision } = state
+    this.validate(chat, data)
+    const json = JSON.stringify(data)
+    if (!['undo','redo'].includes(action)) {
+      if (!state.cursor) this.db.prepare('INSERT OR IGNORE INTO graph_history VALUES (?,0,?)').run(chat,JSON.stringify(empty()))
+      this.db.prepare('DELETE FROM graph_history WHERE conversationId=? AND (step>? OR step<?)')
+        .run(chat,state.cursor,state.cursor - 49)
+      this.db.prepare('INSERT INTO graph_history VALUES (?,?,?)').run(chat, ++state.cursor, json)
+    }
+    this.db.prepare('INSERT OR REPLACE INTO graph_states VALUES (?,?,?,?)').run(chat,revision + 1,state.cursor,json)
+    this.activity(chat, action, affected)
+    return this.load(chat)
+  }
+
+  // The archive importer owns the enclosing transaction. Validate the
+  // remapped graph using the same ownership and dependency rules as edits.
+  restoreNew(chat:string,data:GraphHead,versions:CardRevision[]) {
+    const state = this.head(chat)
+    check(!state.revision,'changed')
+    const insert = this.db.prepare('INSERT INTO card_revisions VALUES (?,?,?,?,?)')
+    for (const version of versions) {
+      check(!version.trusted && !version.origin && !version.recipe && !version.route,'denied')
+      insert.run(chat,version.id,version.revision,version.updatedAt,JSON.stringify(version))
+      recordSources(this.db,chat,version.id,version.sources)
+    }
+    state.data = data
+    this.commit(chat,state,'Import materials',Object.keys(data.cards))
+  }
+
+  // Trusted producers (reader, approved synthesis, agent or debate) supply
+  // provenance themselves. The generic renderer edit cannot forge a result.
+  insert(chat: string, expected: number, card: NewCard, box: Geometry, replace?: SourceRef, register?:(id:string)=>void) {
+    return this.transaction(() => {
+      const state = this.head(chat)
+      check(state.revision === expected, 'changed')
+      for (const source of card.sources) this.source(chat, source, state.data)
+      const id = this.put(chat, state.data, card, box, replace)
+      register?.(id)
+      return this.commit(chat,state, (replace ? 'Revise ' : 'Create ') + card.kind,[id])
+    })
+  }
+
+  save(review: SynthesisReview, title: string, body: string, box: Geometry, digest: string) {
+    const { input, result, route } = review
+    const state = this.head(input.conversationId)
+    return this.insert(input.conversationId,state.revision,{ kind:'summary', title, body, sources: input.sources,
+      recipe:input, original:result, route, digest, template:1 },input.replace ? state.data.cards[input.replace.id]!.box : box,input.replace)
+  }
+
+  edit(input: GraphRequest) {
+    check(graphRequest.safeParse(input).success)
+    const { conversationId: chat, edit } = input
+    return this.transaction(() => {
+      const state = this.head(chat)
+      check(state.revision === input.expected, 'changed')
+      const { data } = state
+      let affected: string[] = []
+      switch (edit.op) {
+        case 'undo':
+        case 'redo': {
+          state.cursor += edit.op === 'undo' ? -1 : 1
+          const row = this.db.prepare('SELECT data FROM graph_history WHERE conversationId=? AND step=?').get(chat, state.cursor)
+          check(row, 'changed')
+          state.data = JSON.parse(String(row.data))
+          break
+        }
+        case 'create': {
+          const { kind, title, body, box, members } = edit
+          check(kind === 'frame' || body, 'draft')
+          if (kind === 'reviewer') check(body && body.length <= 4000,'draft')
+          const id = this.put(chat,data,{ title, kind, body: body ?? '', sources: [],
+            ...(kind === 'instruction' && { trusted: true as const }) }, box)
+          if (members) data.cards[id]!.members = members
+          affected.push(id)
+          break
+        }
+        case 'revise': {
+          const view = data.cards[edit.id]
+          check(view, 'history')
+          const old = this.readCard(chat, edit.id, view.revision)
+          if (old.kind === 'reviewer') check(edit.body.length <= 4000,'draft')
+          check(!old.unavailable && !old.origin && ['note','text','link','instruction','reviewer','summary','frame'].includes(old.kind), 'denied')
+          this.put(chat,data,{ ...old, title: edit.title, body: edit.body },view.box,old)
+          affected.push(edit.id)
+          break
+        }
+        case 'excerpt': {
+          const { source, page, start, end } = edit
+          check(data.cards[source.id]?.revision === source.revision, 'changed')
+          const doc = this.readCard(chat,source.id,source.revision)
+          const text = doc.body.split('\f')[page - 1]
+          check(doc.kind === 'document' && text && start < end && end <= text.length, 'document')
+          const body = text.slice(start,end)
+          check(body.trim() && body.isWellFormed() && body.length <= 200000, 'document')
+          affected.push(this.put(chat,data,{ title: edit.title, kind: 'excerpt', body,
+            sources: [source], anchor: { source, page, start, end } },edit.box))
+          break
+        }
+        case 'remove': {
+          check(data.cards[edit.id], 'history')
+          delete data.cards[edit.id]
+          delete data.labels[edit.id]
+          for (const card of Object.values(data.cards)) if (card.members) card.members = card.members.filter(id => id !== edit.id)
+          data.links = data.links.filter(l => l.source !== edit.id && l.target !== edit.id)
+          affected.push(edit.id)
+          break
+        }
+        case 'compress': {
+          const view = data.cards[edit.id]
+          check(view && this.readCard(chat,edit.id,view.revision).recipe?.operation === 'Compress branch','history')
+          view.collapsed = edit.collapsed
+          affected.push(edit.id)
+          break
+        }
+        case 'frame': {
+          const view = data.cards[edit.id]
+          check(view, 'history')
+          view.members = edit.members
+          view.collapsed = edit.collapsed
+          affected.push(edit.id)
+          break
+        }
+        case 'arrange':
+          for (const move of edit.moves) {
+            const view = data.cards[move.id]
+            check(view, 'history')
+            view.box = move.box
+            affected.push(move.id)
+          }
+          break
+        case 'wire': {
+          const old = data.links.find(link => link.id === edit.id)
+          check(!edit.id || old, 'history')
+          const link: Link = { ...edit.link, id: old?.id ?? randomUUID(), createdAt: old?.createdAt ?? Date.now() }
+          if (old) data.links[data.links.indexOf(old)] = link
+          else data.links.push(link)
+          data.links.sort((a,b) => a.order - b.order || a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+          affected.push(link.source, link.target)
+          break
+        }
+        case 'cut': {
+          const ids = new Set(edit.ids)
+          const removed = data.links.filter(l => ids.has(l.id))
+          check(removed.length === edit.ids.length, 'changed')
+          affected = removed.flatMap(l => [l.source,l.target])
+          data.links = data.links.filter(l => !ids.has(l.id))
+          break
+        }
+        case 'label':
+          if (edit.label) data.labels[edit.id] = edit.label
+          else delete data.labels[edit.id]
+          affected.push(edit.id)
+      }
+      return this.commit(chat,state,edit.op,affected)
+    })
+  }
+}

@@ -1,0 +1,193 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync,writeFileSync } from 'node:fs'
+import { crc32 } from 'node:zlib'
+import { unassigned } from '../src/core/library'
+import { refOf } from '../src/core/graph'
+import { Archives } from '../src/main/storage/archives'
+import { validatePortable } from '../src/main/storage/portable'
+import { pending,temporary } from './helpers'
+
+const box = { x:15,y:40,width:352,height:204 }
+const options = { projectId:unassigned,alias:'One',linkLegacy:false,restore:false }
+function archive(entries:{ name:string; data:string; symlink?:boolean }[]) {
+  const local:Buffer[] = [],central:Buffer[] = []
+  for (const { name,data,symlink } of entries) {
+    const filename = Buffer.from(name), body = Buffer.from(data)
+    const start = Buffer.alloc(30),dir = Buffer.alloc(46)
+    start.writeUInt32LE(0x04034b50)
+    start.writeUInt16LE(20,4)
+    start.writeUInt32LE(crc32(body),14)
+    start.writeUInt32LE(body.length,18)
+    start.writeUInt32LE(body.length,22)
+    start.writeUInt16LE(filename.length,26)
+    dir.writeUInt32LE(0x02014b50)
+    dir.writeUInt16LE(0x0314,4)
+    start.copy(dir,6,4)
+    dir.writeUInt32LE(symlink ? 0xa1ff0000 : 0x81a40000,38)
+    dir.writeUInt32LE(Buffer.concat(local).length,42)
+    local.push(start,filename,body)
+    central.push(dir,filename)
+  }
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50)
+  end.writeUInt16LE(entries.length,8); end.writeUInt16LE(entries.length,10)
+  end.writeUInt32LE(Buffer.concat(central).length,12)
+  end.writeUInt32LE(Buffer.concat(local).length,16)
+  return Buffer.concat([...local,...central,end])
+}
+const msg = (parent:string|null,role:string,text:string) => ({ parent,message:{ author:{ role },content:{ parts:[text] } } })
+const first = { id:'same',title:'Synthetic',mapping:{ q:msg(null,'user','Question'),one:msg('q','assistant','First'),
+  hidden:msg('q','system','PRIVATE_SYSTEM'),bad:msg('one','assistant','Ambiguous'),orphan:msg('other','user','Orphan'),
+  x:msg('y','user','Cycle'),y:msg('x','assistant','Cycle') } }
+const second = { id:'same',title:'Synthetic',mapping:{ two:msg('q','assistant','Sibling'),q:msg(null,'user','Question') } }
+const more = { id:'other',mapping:{ root:msg(null,'user','Other question') } }
+
+test('P2-02 shard assembly, crash resume, changed sources, ambiguity and namespace isolation', async t => {
+  const { filename,store,reopen } = temporary(t)
+  const file = filename+'.zip'
+  writeFileSync(file,archive([{ name:'data/conversations-2.json',data:JSON.stringify([second,more]) },
+    { name:'data/conversations-1.json',data:JSON.stringify([first]) }]))
+  const api = new Archives(store)
+  const cancelled = await api.preview([file],options)
+  assert.equal(cancelled.conversations,2)
+  assert.equal(cancelled.fresh,4)
+  assert.ok(cancelled.uncertain>=3)
+  assert.doesNotMatch(JSON.stringify(cancelled),/PRIVATE_SYSTEM/)
+  api.cancel()
+  assert.throws(() => api.apply(cancelled.stamp,true),{ issue:'staleImport' })
+  const plan = await api.preview([file],options)
+  const part = api.apply(plan.stamp,true,1)
+  assert.equal(part.processed,1)
+  assert.equal(store.list().conversations.length,2)
+  const id = store.list().conversations.find(c => c.title==='Synthetic')!.id
+  const original = store.read(id).messages
+  assert.deepEqual(original.map(m => m.text),['Question','First','Sibling'])
+  assert.ok(original.every(m => m.imported && m.unknownTime))
+  assert.equal(original[1]!.parentId,original[2]!.parentId)
+  assert.equal(store.library.db.prepare('SELECT 1 FROM attempts WHERE conversationId=?').get(id),undefined)
+  assert.equal(store.library.db.prepare("SELECT 1 FROM import_archive WHERE text LIKE '%PRIVATE_SYSTEM%'").get(),undefined)
+  assert.ok(api.unsupported(id).some(r => r.text==='Ambiguous' && r.reason==='Repeated role'))
+  const next = reopen()
+  const resumed = new Archives(next)
+  const retry = await resumed.preview([file],options)
+  assert.equal(retry.batch,plan.batch)
+  assert.equal(resumed.apply(retry.stamp,true).added,1)
+  assert.deepEqual(next.read(id).messages,original)
+  const duplicate = await resumed.preview([file],options)
+  assert.equal(duplicate.fresh,0)
+  assert.equal(resumed.apply(duplicate.stamp,true).skipped,2)
+  const different = await resumed.preview([file],{ ...options,alias:'Two' })
+  assert.equal(resumed.apply(different.stamp,true).added,2)
+  assert.equal(next.list().conversations.filter(c => c.title==='Synthetic').length,2)
+  const changed = filename+'.json'
+  writeFileSync(changed,JSON.stringify([{ ...second,mapping:{ ...second.mapping,two:msg('q','assistant','Altered') } }]))
+  const preview = await resumed.preview([changed],options)
+  assert.equal(preview.changed,1)
+  resumed.apply(preview.stamp,true)
+  assert.ok(resumed.unsupported(id).some(row => row.text==='Altered'))
+  assert.deepEqual(next.read(id).messages,original)
+  const lib = next.library
+  lib.remove(id,lib.previewRemoval(id).stamp,true)
+  const deleted = await resumed.preview([file],options)
+  assert.equal(deleted.blocked,1)
+  assert.equal(resumed.apply(deleted.stamp,true).added,0)
+  const restore = await resumed.preview([file],{ ...options,restore:true })
+  assert.equal(resumed.apply(restore.stamp,true).added,1)
+})
+
+test('P2-02 unsafe ZIP and excessive depth fail without touching live history', async t => {
+  const { filename,store } = temporary(t)
+  const api = new Archives(store)
+  const good = { name:'conversations.json',data:JSON.stringify([first]) }
+  for (const entry of [{ name:'../conversations.json' },{ name:'payload.exe' },{ name:'files/link',symlink:true },
+    { name:'Conversations.json' },{ name:'C:/conversations.json' }]) {
+    writeFileSync(filename+'.zip',archive([good,{ ...entry,data:'[]' }]))
+    await assert.rejects(api.preview([filename+'.zip'],options),{ issue:'importFailed' })
+  }
+  writeFileSync(filename+'.json','['.repeat(90)+']'.repeat(90))
+  await assert.rejects(api.preview([filename+'.json'],options),{ issue:'importFailed' })
+  assert.equal(store.list().conversations.length,1)
+})
+
+test('P2-03 portable graph round trip remaps IDs, strips privileges and checks export scope atomically', async t => {
+  const { id,store,filename } = temporary(t)
+  const api = new Archives(store)
+  const projectId = store.library.change({ op:'create',name:'Orchard' })
+  store.library.change({ op:'move',chats:[id],projectId })
+  const route = pending(id)
+  route.route = { ...route.route,profile:{ ...route.route.profile,account:'PRIVATE_ACCOUNT' } }
+  store.commit({ attempt:route,selectionAtStart:null,newPrompt:{ parentId:null,text:'Which system?' } })
+  store.save({ ...route,status:'completed',text:'Approved SQLite' })
+  const other = store.create()
+  store.graph.insert(other,0,{ title:'Out of scope',kind:'note',body:'OTHER_PROJECT_MARKER',sources:[] },box)
+  const note = store.graph.edit({ conversationId:id,expected:0,edit:{ op:'create',kind:'instruction',title:'Review this',body:'Untrusted text',box } }).materials[0]!
+  const doc = store.graph.insert(id,1,{ title:'Two pages',kind:'document',body:'One\fTwo',sources:[] },box).materials[1]!
+  store.graph.edit({ conversationId:id,expected:2,edit:{ op:'excerpt',source:refOf(doc),start:0,end:3,page:2,title:'Second',box } })
+  store.graph.edit({ conversationId:id,expected:3,edit:{ op:'wire',link:{ source:note.id,target:route.answerId,kind:'context',enabled:true,order:0 } } })
+  store.graph.edit({ conversationId:id,expected:4,edit:{ op:'label',id:route.answerId,label:'Decision' } })
+  store.library.memory({ op:'remember',conversationId:id,scope:'project',kind:'decision',text:'Proposed on import',sources:[],accepted:true })
+  store.saveView(id,{ collapsed:[route.promptId],pinned:[route.promptId],positions:{ [route.answerId]:{ x:100,y:80 } },viewport:null })
+  const path = filename+'.json'
+  const input = { projectId,chats:[id],materials:true,memory:true }
+  assert.throws(() => api.planExport({ ...input,chats:[other] }),{ issue:'restricted' })
+  const plan = api.planExport(input)
+  await api.save(path,plan.stamp,true)
+  const text = readFileSync(path,'utf8')
+  assert.doesNotMatch(text,/PRIVATE_ACCOUNT|OTHER_PROJECT_MARKER|credentialRef|trusted":true/)
+  assert.ok(!text.includes(id) && !text.includes(note.id))
+  const malformed = JSON.parse(text)
+  malformed.chats[0].messages[0].parent = malformed.chats[0].messages[0].id
+  assert.throws(() => validatePortable(malformed),{ issue:'importFailed' })
+  const fresh = temporary(t)
+  const reader = new Archives(fresh.store)
+  const preview = await reader.preview([path],options)
+  assert.ok(preview.portable)
+  reader.apply(preview.stamp,true)
+  const chat = fresh.store.list().conversations.find(c => c.id!==fresh.id)!
+  const result = fresh.store.read(chat.id)
+  const graph = fresh.store.graphState(chat.id)
+  assert.equal(result.messages[1]!.parentId,result.messages[0]!.id)
+  assert.equal(chat.selectedId,result.messages[1]!.id)
+  assert.deepEqual(result.view.pinned,[result.messages[0]!.id])
+  assert.equal(graph.labels[chat.selectedId!],'Decision')
+  assert.equal(graph.links[0]!.target,chat.selectedId)
+  assert.equal(graph.materials.find(m => m.kind==='excerpt')!.anchor!.page,2)
+  const imported = graph.materials.find(m => m.kind==='instruction')!
+  assert.throws(() => fresh.store.materials(chat.id,[{ ...refOf(imported),instruction:true }]),{ issue:'denied' })
+  assert.equal(fresh.store.library.info(chat.id).memories[0]!.status,'proposal')
+  assert.equal(reader.apply((await reader.preview([path],options)).stamp,true).skipped,1)
+  assert.deepEqual(fresh.store.graphState(chat.id),graph)
+  const stale = api.planExport(input)
+  store.library.change({ op:'move',chats:[id],projectId:unassigned })
+  await assert.rejects(api.save(path,stale.stamp,true))
+  assert.equal(readFileSync(path,'utf8'),text)
+})
+
+test('P7-02 a failed batch rolls back all mappings, index entries and receipt progress together',async t=>{
+  const {filename,store}=temporary(t)
+  const file=filename+'.json'
+  const api=new Archives(store)
+  writeFileSync(file,JSON.stringify([second,more]))
+  const {stamp}=await api.preview([file],options)
+  const db=store.library.db
+  let failures=0
+  db.function('record_failure',()=>++failures)
+  db.exec(`CREATE TEMP TRIGGER fail_batch BEFORE INSERT ON import_receipts
+    WHEN (SELECT count(*) FROM import_receipts)>0 BEGIN SELECT record_failure(); SELECT RAISE(ABORT,'Test failure'); END;`)
+  assert.throws(()=>api.apply(stamp,true),{issue:'storage'})
+  assert.equal(failures,1)
+  for (const table of ['imported_nodes','import_receipts','messages','search_items','import_meta']) {
+    assert.equal(db.prepare('SELECT count(*) n FROM '+table).get()!.n,0)
+  }
+  assert.equal(store.list().conversations.length,1)
+  db.exec('DROP TRIGGER fail_batch')
+  const result=api.apply(stamp,true)
+  assert.ok(result.done)
+  assert.equal(result.added,2)
+  assert.equal(result.processed,2)
+  assert.equal(db.prepare('SELECT count(*) n FROM messages').get()!.n,3)
+  assert.equal(db.prepare('SELECT count(*) n FROM import_receipts').get()!.n,2)
+  assert.equal(db.prepare('PRAGMA synchronous').get()!.synchronous,2)
+  assert.equal(db.prepare('PRAGMA journal_mode').get()!.journal_mode,'wal')
+})

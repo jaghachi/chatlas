@@ -1,6 +1,11 @@
+import { initializeOwner } from './hubSchema'
+import { debateSchema } from './debateSchema'
+import { initializeAgents } from './agents'
+import { toolSchema } from './toolSchema'
 import type { DatabaseSync } from 'node:sqlite'
+import { initializeLibrary } from './librarySchema'
 import { LOCAL } from '../../core/connections'
-import { check } from '../../core/errors'
+import { schemaVersion, versionOf, visualSchema } from './migrations'
 
 const schema = `
 CREATE TABLE conversations (
@@ -83,9 +88,8 @@ BEGIN SELECT RAISE(ABORT, 'Closed attempt'); END;
 `
 
 // Called in the same exclusive startup transaction as crash recovery.
-export function migrate(db: DatabaseSync) {
-  const version = db.prepare('PRAGMA user_version').get()!.user_version
-  check(version === 0 || version === 1 || version === 2 || version === 3 || version === 4, 'storage')
+export function migrate(db: DatabaseSync, target = schemaVersion) {
+  const version = versionOf(db)
   if (version === 0) {
     db.exec(schema)
     db.prepare('INSERT INTO profiles VALUES (?,?,?,?,?,?,?,NULL,0)').run(
@@ -93,6 +97,7 @@ export function migrate(db: DatabaseSync) {
     )
     db.exec('PRAGMA user_version = 1')
   }
+  if (target < 2) return
   if (version === 0 || version === 1) {
     // The stable client mapping survives sign-out. No tokens or raw subject
     // identifiers belong in the conversation archive.
@@ -109,6 +114,7 @@ export function migrate(db: DatabaseSync) {
       PRAGMA user_version = 2;
     `)
   }
+  if (target < 3) return
   if (version < 3) {
     db.exec(`
       ALTER TABLE workspace ADD COLUMN organizer TEXT NOT NULL DEFAULT '{"folders":{},"chats":{}}';
@@ -124,6 +130,7 @@ export function migrate(db: DatabaseSync) {
       PRAGMA user_version = 3;
     `)
   }
+  if (target < 4) return
   if (version < 4) {
     db.exec(`
       CREATE TABLE model_catalogs (
@@ -133,4 +140,10 @@ export function migrate(db: DatabaseSync) {
       PRAGMA user_version = 4;
     `)
   }
+  if (target >= 5 && version < 5) db.exec(visualSchema)
+  if (target >= 6 && version < 6) initializeLibrary(db)
+  if (target >= 7 && version < 7) db.exec(toolSchema)
+  if (target >= 8 && version < 8) initializeAgents(db)
+  if (target >= 9 && version < 9) db.exec(debateSchema)
+  if (target >= 10 && version < 10) initializeOwner(db)
 }

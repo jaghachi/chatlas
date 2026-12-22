@@ -25,6 +25,42 @@ async function fixture(t: TestContext) {
   return { store, id, studio, service, connections, turns, config: { port: service.port, key: fixtureKey } }
 }
 
+test('P1-02 Studio preserves ordered siblings, pinned duplicates and independent edits on the wire', async t => {
+  const { studio, config, service, turns, id, store } = await fixture(t)
+  const model = (await studio.connect(config)).studio!.active!
+  service.context = 32000
+  service.extraStatus = { native_context_length: 128000 }
+  const send = async (target: string | null, text: string, reply: string, expected: string[],
+    action: 'continue' | 'answer' | 'edit' = 'continue', contextIds?: string[]) => {
+    const req = { ...request(id, target, text, action), profileId: 'unsloth', model, contextIds }
+    const p = await turns.preview(req)
+    assert.equal(p.route.context, 32000)
+    assert.equal(p.route.capabilities?.architecture, 128000)
+    const operationId = randomUUID()
+    service.reply = reply + ' 🌱'
+    await turns.start({ ...req, stamp: p.stamp, operationId })
+    await t.waitFor(() => assert.ok(!store.hasOpen(id)))
+    assert.deepEqual(service.requests.at(-1)!.messages, p.messages.map(({ role, content }) => ({ role, content })))
+    assert.deepEqual(p.messages.filter(m => m.role !== 'system').map(m => m.content.replace(' 🌱 from Studio', '')), expected)
+    const saved = store.byOperation(operationId)!
+    assert.deepEqual(saved.inputIds, p.messages.filter(m => m.role !== 'system').map(m => m.id ?? saved.promptId))
+    return saved
+  }
+  const a = await send(null, 'U1', 'A1', ['U1'])
+  const b = await send(a.promptId, '', 'A2', ['U1'], 'answer')
+  const c = await send(a.answerId, 'U2', 'A3', ['U1','A1','U2'])
+  await send(c.promptId, '', 'A4', ['U1','A1','U2'], 'answer')
+  await send(b.answerId, 'U3', 'A5', ['U1','A2','U3'])
+  await send(c.promptId, 'U2 prime', 'A6', ['U1','A1','U2 prime'], 'edit')
+  const { view } = store.read(id)
+  store.saveView(id, { ...view, pinned: [b.answerId] })
+  await send(a.answerId, 'U4', 'A7', ['A2','U4'], 'continue', [b.answerId])
+  store.saveView(id, view)
+  await send(a.answerId, 'U5', 'A8', ['U1','A1','U5'])
+  assert.equal(store.read(id).messages.filter(m => m.text === 'U1').length, 1)
+  assert.equal(service.requests.length, 8)
+})
+
 test('Studio credentials are port-bound and never sent to unverified or redirecting services', async t => {
   const { studio, service, config, store } = await fixture(t)
   assert.throws(() => validate('connectStudio', { port: 22, key: fixtureKey }))
@@ -283,4 +319,17 @@ test('Studio classifies only validation failures for the attempted reasoning con
   service.chatError = { status: 400, body: { error: { param: 'enable_thinking', code: 'unsupported_parameter' } } }
   await assert.rejects(send('false'), { issue: 'reasoningRejected' })
   assert.equal(service.requests.length, 5)
+})
+
+test('P1A suppresses a reflected Studio credential before the first reply update', async t => {
+  const { studio, config, service, turns, id, store } = await fixture(t)
+  const model = (await studio.connect(config)).studio!.active!
+  service.reply = fixtureKey
+  const input = { ...request(id), profileId: 'unsloth', model }
+  const preview = await turns.preview(input)
+  const operationId = randomUUID()
+  await turns.start({ ...input, stamp: preview.stamp, operationId })
+  await t.waitFor(() => assert.ok(!store.hasOpen(id)))
+  assert.equal(store.byOperation(operationId)?.failure, 'studioStream')
+  assert.ok(!JSON.stringify(turns.open(id)).includes(fixtureKey))
 })

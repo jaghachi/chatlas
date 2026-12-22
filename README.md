@@ -4,13 +4,13 @@ Map your conversations.
 
 Chatlas is a local-first visual AI workspace for branching conversations, managing context, and exploring ideas across multiple AI models.
 
-Branch from any completed reply, compare answers side by side and choose what the next model sees. Each draft has its own context controls, connection picker and model settings. Use Ollama, LM Studio or Unsloth Studio, or connect an OpenAI API key or ChatGPT account.
+Branch from any completed reply, compare answers side by side and choose what the next model sees. Each draft has its own context controls, connection picker and model settings. Use Ollama, LM Studio or Unsloth Studio, connect an OpenAI API key or ChatGPT account, or add [Claude, Gemini or Grok developer profiles](docs/chatlas/PROVIDERS.md).
 
 ![A Chatlas draft with a pinned question, one summarized answer, one full answer and the live context meter](docs/images/branch-context.png)
 
 ## Run from source
 
-Use a desktop session and [Node.js 24](https://nodejs.org/) (24.15.0 or newer in the 24.x line) with npm. Both npm 11.12.1 and 12.2.3 were tested on Node.js 24.15.0.
+Use a desktop session and [Node.js 24](https://nodejs.org/) (24.15.0 or newer in the 24.x line) with npm. The current [source checks](docs/chatlas/PROGRESS.md) use npm 12.2.3. For the optional hub, use Node.js 24.24.0.
 
 Check out the [`work` branch](https://github.com/jaghachi/chatvas/tree/work) of the `chatvas` repository. Run these commands from its root.
 
@@ -23,6 +23,8 @@ The development script installs Electron 45’s runtime automatically before sta
 
 Existing development workspaces open in place. See [Data and privacy](#data-and-privacy) for storage details and the [rebranding report](docs/chatlas/phase-0.5-rebranding.md) for compatibility checks.
 
+Standalone is the default. For optional access while Electron is closed, follow the [foreground hub and recovery guide](docs/chatlas/HUB.md). Each workspace has exactly one owner. The [recovery test](docs/chatlas/PERFORMANCE.md#foreground-recovery) records an intermittent subprocess exit under stress on Node 24.15.0.
+
 ## Set your defaults
 
 On first launch, choose a default connection. **ChatGPT OAuth** is preselected. You can choose a local server instead, or sign in later. The gear in the upper-right opens **Settings**.
@@ -32,6 +34,9 @@ On first launch, choose a default connection. **ChatGPT OAuth** is preselected. 
 | **Connections** | Set the default for new conversations and existing chats that follow it. Manage ChatGPT accounts and separate API keys, check Ollama or connect Studio. |
 | **Models** | Pick a connection, refresh its models and choose a preferred model. Check the context window and set instructions, output limit, reasoning effort and sampling options where supported. The composer’s model settings let you override generation defaults for a folder, chat or branch. |
 | **Canvas** | Set node width, automatic height limit, starting zoom, branch spacing and minimap width. Existing manual sizes and saved views take priority. |
+| **Data** | Review projects, import or export selected history, search and manage memory. |
+| **Tools** | Configure [per-project access and MCP clients](docs/chatlas/TOOLS.md), review approvals and inspect activity. |
+| **Hub** | Check the local owner and authorize this desktop before a handoff. |
 
 Changing the **Connection** picker in a draft saves a choice for that conversation, including after restart. Select **Use global default** to follow future default changes again. A missing or signed-out connection leaves sending disabled until you reconnect or choose another connection. Reopening a cloud conversation does not contact the provider. Choose **Load models** to resume after a restart.
 
@@ -84,7 +89,24 @@ Use **New folder** in the sidebar to group chats. Drag a conversation into a fol
 
 Folder instructions and notes are sent with prompts in that folder and its subfolders. **Ignore parent folder context and defaults** starts a new inheritance boundary. Model preferences apply from global to folder, chat and then branch, with more specific settings taking priority.
 
-Choose **Import ChatGPT** and select a local JSON or ZIP export. Chatlas imports visible text and attachment names, reconstructs branches from parent links and skips already imported nodes on repeat imports. Unsupported or disconnected nodes can be omitted. Check **Archived** for archived imports. Importing requires no provider connection.
+Open **Settings → Data**. Select a project when importing local ChatGPT ZIP or JSON files or Chatlas data. Review the preview, conflicts, skipped records and target before applying. Imports preserve supported branches and avoid duplicate nodes on repeat import. Unsupported or ambiguous fragments are separate from normal chat. Pick a main path for imported history before relying on automatic path recall.
+
+Projects control recall and sharing. Unassigned starts private. Use Memory to propose, approve, correct or forget evidence. Review the citations in the preview. Forgetting excludes a record from future recall and keeps its source conversation. A portable export is **plaintext** and can contain sensitive selected content. For recovery, use an [encrypted backup](docs/chatlas/HUB.md#encrypted-backups).
+
+## Connect ideas on the canvas
+
+- **Timeline** or **Ctrl+Shift+T** opens the chronological rail. Filter by time, locate a card, open it and return to the original view. Locating a message keeps your current reply target and draft.
+- **Cards** or **Ctrl+Shift+M** lets you create material, add a document or extract a passage. Use a frame to organize cards. Select material and choose **Synthesize** to compare the original inputs, the local or model-generated draft and your edits before saving a reusable card. An edited source can mark a derived item stale. Inspect the saved request and review the cost before refreshing a selection.
+- To shorten a branch, inspect a completed message and choose **Compress branch**. Review and save the summary. **Fold originals** changes the display. **Replace branch input · Keep pins** changes the draft context. If the selected reply is folded, its minimap marker reveals the original until you return.
+- Use the context overlay to wire an approved revision into a draft. A cut only removes editable links. Inspect the checklist and preview before sending. Moving, folding or marking cards in time never authorizes a generation.
+- In **Settings → Tools**, enable a project, approve specific tools and pair an optional client. Read the [permission and MCP guide](docs/chatlas/TOOLS.md) before trusting an executable or sharing a branch.
+- Under **Agents**, save personalities, agents and group revisions. Compare two sibling answers or use the **Start debate** button on a message to review the group, models, context, limits and planned exchanges before a five-round debate. Open **Debates** to inspect a participant's contribution, see disagreement, or continue with just a reviewed excerpt. A proposal requires separate approval to change any external resource.
+
+### Review and resume a debate
+
+Choose a saved group, question and evidence. **Review debate** shows the destinations before launch. Four participants need 20 accepted contributions, even when several use the same model. Each participant receives the other participants’ completed replies from the previous round. **Inspect private input** shows that participant’s history.
+
+Use **Collapse** to leave a running debate in the background or **Pause** to stop scheduling further work. Reopen it under **Debates**. An interrupted or invalid response needs review. **Retry failed** asks for permission to start a fresh attempt, which may incur another charge. **Retry save** persists an existing result without generating it again. Use **Fork** to change the group or input while retaining the original record.
 
 ## Work with branches
 
@@ -126,7 +148,7 @@ Open **Context** in the draft. Chatlas remembers your choice for this conversati
 2. Check the sources, destination, summary instructions and request count. **Generate summary** sends the original text of those sources to the displayed model. This excludes pins, unchecked messages, your draft and folder instructions. Separate branches and long transcripts can require multiple requests. Remote requests use your ChatGPT plan or API billing.
 3. Choose **Compare with original messages** to check each result. Use **Edit summaries** and **Apply edits** to correct omissions. The final preview shows the exact text and updated size. **Send** uses that text for the reply. **Back to draft** lets you keep writing.
 
-Chatlas keeps the latest set of generated summaries and applied edits in memory for matching sources, model and connection. Reopening the same preview reuses them. Generating another set or closing the app clears the previous set. If generation stops or fails, partial output is discarded. You can retry or switch to **Quick excerpts**.
+Chatlas keeps the latest reviewed summary set per editor for up to ten minutes. Reopening a matching preview can reuse those edits after it verifies the current source, model, connection and permissions. A new set replaces it. Closing the owner clears these in-memory results. If generation stops or fails, partial output is discarded. You can retry or switch to **Quick excerpts**.
 
 ### Arrange and navigate the canvas
 
@@ -145,11 +167,11 @@ With external networking disconnected and loopback available, refresh models, se
 
 ## Data and privacy
 
-- In development, Chatlas keeps the original `<appData>/chat-nodes-canvas` directory under [Electron’s application data path](https://www.electronjs.org/docs/latest/api/app#appgetpathname). The archive is **plaintext SQLite** in `chatvas.sqlite`. Treat it and the adjacent `-wal` and `-shm` files as sensitive. Close the app before copying a backup. Use OS storage protection if you need encryption at rest.
+- In development, Chatlas keeps the original `<appData>/chat-nodes-canvas` directory under [Electron’s application data path](https://www.electronjs.org/docs/latest/api/app#appgetpathname). The archive is **plaintext SQLite** in `chatvas.sqlite`. Treat it and the adjacent `-wal` and `-shm` files as sensitive. Use [SQLite-aware backups and handoff](docs/chatlas/HUB.md) and protect local storage, including plaintext pre-migration recovery copies. Never synchronize the live archive or copy just the main file while it is open.
 - Selection, message order, attempts, historical models and canvas preferences survive restart. A forced shutdown can lose the newest uncheckpointed text. On restart the app marks abandoned replies **Interrupted**. It never resends an uncertain request. Resolve **Retry save** before closing to keep an unsaved result.
 - Credentials are stored separately under `credentials` using Electron’s OS-backed `safeStorage`. With **Session-only credentials**, secrets stay in memory and must be entered again after quitting. This includes Linux systems offering only `basic_text`. Account labels, registration IDs and the host identifier survive sign-out so the app can recognize a returning account.
 - The local partition stores appearance, canvas defaults, provider choices and model preferences. The app leaves legacy webview session data untouched. ChatGPT authorization uses your system browser and grants no access to your ChatGPT website history.
-- The renderer uses bundled assets, blocks remote loads and treats Markdown as untrusted. Links and images are inert. The app has no analytics sender. Only the main process contacts providers. Remote generation uses the Responses API with `store: false`. OpenAI’s data handling policies still apply.
+- The renderer uses bundled assets, blocks remote loads and treats Markdown as untrusted. The app has no analytics sender. The trusted owner contacts providers. OpenAI Responses uses `store: false`. Each selected provider’s own policies apply. External tools and paired clients are opt-in.
 
 ## Troubleshooting
 
@@ -168,16 +190,18 @@ npm run test:dev
 npm run build
 npm run test:desktop
 npm run test:performance
+git diff --check
 ```
 
 - TypeScript runs in strict mode. The unit and integration tests use temporary databases, synthetic requests and local authentication fixtures. They require no provider credentials.
 - `test:dev` runs `npm run dev` with the original package identity and then twice as Chatlas. It redirects Electron’s application data to a disposable home and checks the workspace, preferences and a synthetic credential across restarts.
 - `build` checks types and compiles the source into `out/`. The desktop and performance suites run that code in the development Electron runtime with temporary profiles. Their loopback fixture needs **port 11434 to be free**. Run them separately from any real Ollama server.
+- After the build, `npm run test:journey` exercises a complete synthetic workspace through restart, branch review, disclosure, debate, host handoff and offline restore. The [performance report](docs/chatlas/PERFORMANCE.md) gives reproduction commands for the separate large workloads.
 - For an optional live check with an offline Ollama server, set `CHATLAS_TEST_MODEL` to an installed chat model such as `qwen2.5:0.5b`. Optionally set `CHATLAS_TEST_SECOND_MODEL` to check model switching after restart. Run `npm run test:ollama` separately. The test sends synthetic prompts to that local server.
 
 ## Architecture
 
-Electron main owns the TypeScript turn engine, `node:sqlite` archive, credential vault and provider connections. A sandboxed preload exposes a fixed set of operations and a change subscription through `window.chatlas`. The main process checks the sending window, frame, document and payload. Schema 4 adds a per-connection catalog cache to the earlier archive, registration, organizer and import tables. A temporary discovery failure can reuse validated metadata for up to 24 hours. Local generation still requires a live runtime check.
+In standalone mode Electron main owns the TypeScript turn engine, `node:sqlite` archive, credential vault and provider connections. In hub mode, signed local clients ask the foreground owner to run the same operations. The desktop vault stays on the desktop. A sandboxed preload exposes a fixed set of operations and a change subscription through `window.chatlas`. The main process checks the sending window, frame, document and payload. Schema 10 preserves the per-connection catalog cache and adds material revisions, project access, portable sources, tool approvals, agent versions, peer runs and ownership records. Upgrades create and verify a pre-migration SQLite copy. See [recovery steps](docs/chatlas/PROGRESS.md#migration-recovery). A temporary discovery failure can reuse validated metadata for up to 24 hours. Local generation still requires a live runtime check.
 
 React Flow renders separate prompts, replies and a draft. The [custom layout](src/renderer/src/components/layout.ts) reserves space for subtrees and positions cards from the roots down. Folding changes visibility while keeping hidden descendants available for branch moves and context selection.
 

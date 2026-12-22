@@ -5,17 +5,22 @@ import { Background, BackgroundVariant, Handle, Position, ReactFlow,
 import type { CardSize, Message, Point, View } from '../../../core/contracts'
 import { ancestry } from '../../../core/conversations'
 import type { CanvasDefaults } from '../preferences'
-import ChatNode, { type CardNode, type NodeActions } from './ChatNode'
+import ChatNode, { MessageContent, type CardNode, type NodeActions } from './ChatNode'
 import type { Selection } from './ContextPicker'
-import { arrangeBranch, draftId, positionCards, topology, visibleIds, type Size } from './layout'
+import { arrangeBranch, draftId, placeMaterial, positionCards, topology, visibleIds, type Size } from './layout'
 import { draftFor, Handles, MoveGrip, useCardGestures, type CardControls } from './CardControls'
 import { CanvasMap } from './CanvasMap'
+import { Timeline } from './Timeline'
+import type { Graph, Landmark } from '../../../core/graph'
+import { MaterialContent, MaterialNode, type Material } from './MaterialNode'
+import { CanvasModes } from './CanvasModes'
+import type { Canvas } from './useCanvas'
 import { CanvasTools } from './CanvasTools'
 
 // Keep text, context and the reply target independent of camera navigation.
 export const DraftContent = createContext<ReactNode>(null)
 type DraftNode = Node<CardControls & { fixed: boolean }, 'draft'>
-type CanvasNode = CardNode | DraftNode
+type CanvasNode = CardNode | DraftNode | Material
 
 function Draft({ data }: NodeProps<DraftNode>) {
   return <section className="draft-node nodrag nopan nowheel" aria-label="Chat node" data-fixed={data.fixed}>
@@ -26,10 +31,16 @@ function Draft({ data }: NodeProps<DraftNode>) {
   </section>
 }
 
-const nodeTypes = { message: ChatNode, draft: Draft }
+const nodeTypes = { message: ChatNode, draft: Draft, material:MaterialNode }
 const flowOptions = { hideAttribution: true }
 
 interface Props extends NodeActions {
+  work: Canvas
+  graph?: Graph
+  timeline: boolean
+  hideTimeline: () => void
+  mark: (id: string, label: Landmark | null) => void
+  wires?: ReadonlyMap<string, string>
   conversationId: string
   messages: Message[]
   selectedId: string | null
@@ -50,7 +61,17 @@ function frame(manual: CardSize | undefined, defaults: CanvasDefaults): CSSPrope
   } as CSSProperties
 }
 
-function Tree({ conversationId, messages, selectedId, view, saveView, select, showTree, parentId, selection,
+// React Flow renders unmeasured handles even outside the viewport. Seed the
+// two centered ports from layout, then let the first visible mount measure them.
+function initialHandles(size: Size): Node['handles'] {
+  const x = (size.width - 1) / 2
+  return [
+    { type: 'target', position: Position.Top, x, y: -.5 },
+    { type: 'source', position: Position.Bottom, x, y: size.height - .5 }
+  ]
+}
+
+function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId, messages, selectedId, view, saveView, select, showTree, parentId, selection,
   defaults, busy, edit, answer, focusInput }: Props) {
   const container = useRef<HTMLDivElement>(null)
   const [flow, setFlow] = useState<ReactFlowInstance<CanvasNode, Edge>>()
@@ -76,8 +97,33 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
     actions.current.select(id)
     setFocus(n => n + 1)
   }, [])
+  const [peek,setPeek] = useState<{ id: string; read: boolean; viewport: NonNullable<View['viewport']> }>()
   const count = messages.length
-  const showing = showTree && count > 0
+  const materials = graph?.materials
+  const virtual = count + (materials?.length ?? 0) > 150
+  const showing = showTree && (count > 0 || !!materials?.length)
+  const concealed = useMemo(() => {
+    // A hidden selection needs a visible minimap anchor. Follow the same
+    // validated frame membership as the canvas, including nested frames.
+    const result = new Map<string,string>()
+    for (const [owner, card] of Object.entries(graph?.cards ?? {})) {
+      if (card.collapsed) for (const id of card.members ?? []) result.set(id,owner)
+    }
+    for (const id of result.keys()) for (const child of graph?.cards[id]?.members ?? []) result.set(child,id)
+    for (const card of materials ?? []) {
+      if (card.recipe?.operation !== 'Compress branch' || !graph?.cards[card.id]?.collapsed) continue
+      for (const ref of card.sources) if (!ref.revision) result.set(ref.id,card.id)
+    }
+    return result
+  },[graph?.cards,materials])
+  // A timeline jump normally moves only the camera. Preserve node and edge
+  // references unless a fold or a collapsed material needs to be revealed.
+  const hidden = useMemo(() => {
+    if (!peek || !concealed.has(peek.id)) return concealed
+    const result = new Map(concealed)
+    result.delete(peek.id)
+    return result
+  },[concealed,peek])
   const byId = useMemo(() => new Map(messages.map(m => [m.id, m])), [messages])
   const path = useMemo(() => new Set(ancestry(byId, selectedId).map(m => m.id)), [selectedId, count])
   const selected = selectedId ? byId.get(selectedId) : undefined
@@ -100,8 +146,22 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
   // Parentage and roles are immutable. Streaming changes text without
   // changing topology, and hiding the tree keeps the draft in world coordinates.
   const tree = useMemo(() => topology(messages, parentId, defaults.width), [count, parentId, defaults.width])
-  const visible = useMemo(() => showing ? visibleIds(tree, view.collapsed) : new Set([draftId]),
-    [tree, view.collapsed, showing])
+  const revealId = view.collapsed.length ? peek?.id : undefined
+  const visible = useMemo(() => {
+    if (!showing) return new Set([draftId])
+    const reveal = new Set(revealId && byId.has(revealId) ? ancestry(byId, revealId).map(m => m.id) : [])
+    const ids = visibleIds(tree, revealId ? view.collapsed.filter(id => !reveal.has(id)) : view.collapsed)
+    for (const card of materials ?? []) if (!hidden.has(card.id)) ids.add(card.id)
+    return ids
+  }, [tree, view.collapsed, showing, revealId, materials,hidden])
+  // Compression removes the originals from display and hit testing only.
+  // Their layout coordinates survive so expanding restores the same geometry.
+  const displayed = useMemo(() => {
+    if (!hidden.size) return visible
+    const result = new Set(visible)
+    for (const id of hidden.keys()) result.delete(id)
+    return result
+  },[visible,hidden])
   function visibleId(id: string | null) {
     while (id && !visible.has(id)) id = byId.get(id)?.parentId ?? null
     return id
@@ -116,8 +176,9 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
       result.set(id, { width: manual?.width ?? estimate.width,
         height: manual?.height ?? measured?.height ?? estimate.height })
     }
+    for (const [id,{ box }] of Object.entries(graph?.cards ?? {})) result.set(id,{ width:box.width,height:box.height })
     return result
-  }, [measurements, tree, draft.size, view.sizes])
+  }, [measurements, tree, draft.size, view.sizes,graph?.cards])
 
   // An end card growing during streaming or typing can't shift a child.
   // Reuse the last layout until a width, an ancestor height or topology changes.
@@ -134,7 +195,7 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
   }, [sizes, defaults.spacing, tree, parentId])
   const positions = useMemo(() => {
     const result = new Map(coords)
-    if (showing && visible.size < tree.cards.length) {
+    if (showing && view.collapsed.length) {
       const open = tree.cards.filter(n => visible.has(n.id)).map(n => n.id === draftId ? { ...n, parentId: anchor } : n)
       const folded = positionCards(open, sizes, defaults.spacing)
       for (const [id, point] of folded) result.set(id, point)
@@ -146,8 +207,9 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
       result.set(draftId, { x: at.x + (size.width - sizes.get(draftId)!.width) / 2,
         y: at.y + size.height + defaults.spacing + 8 })
     }
+    for (const [id,{ box }] of Object.entries(graph?.cards ?? {})) result.set(id,{ x:box.x,y:box.y })
     return result
-  }, [coords, tree, visible, view.positions, draft.position, showing, anchor, parentId, sizes, defaults.spacing])
+  }, [coords, tree, visible, view.positions, draft.position, showing, anchor, parentId, sizes, defaults.spacing, graph?.cards,view.collapsed])
 
   const [undo, setUndo] = useState<Pick<View, 'positions' | 'draft' | 'viewport'>>()
   const camera = useRef<{ mode: 'manual' | 'follow' | 'fit' | 'center'; target?: string }>(
@@ -158,10 +220,29 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
     setUndo(undefined)
     update(patch)
   }, [update])
-  const gestures = useCardGestures({ tree, positions, sizes, parentId, view }, () => flow?.getZoom() ?? 1, commit)
+  function group(id:string) {
+    if (!graph?.cards[id]) return
+    const ids = new Set(work.picked.includes(id) ? work.picked.filter(k => graph.cards[k]) : [id])
+    for (const key of ids) for (const child of graph.cards[key]?.members ?? []) ids.add(child)
+    return [...ids]
+  }
+  const gestures = useCardGestures({ tree, positions, sizes, parentId, view,group }, () => flow?.getZoom() ?? 1, patch => {
+    const moves = Object.entries(patch.positions ?? {}).flatMap(([id,point]) => {
+      const card = graph?.cards[id]
+      return card ? [{ id,box:{ ...card.box,...point,...patch.sizes?.[id] } }] : []
+    })
+    if (!moves.length) commit(patch)
+    else {
+      camera.current = { mode:'manual' }
+      void work.editGraph({ op:'arrange',moves }).catch(work.report)
+    }
+  })
   const live = gestures.live
   const reset = useCallback((id: string) => {
-    if (id === draftId) {
+    const box = graph?.cards[id]?.box
+    if (box) {
+      void work.editGraph({ op:'arrange',moves:[{ id,box:{ ...box,width:364,height:244 } }] }).catch(work.report)
+    } else if (id === draftId) {
       const next = { ...draftFor(viewRef.current, parentId) }
       delete next.size
       commit({ draft: next })
@@ -170,14 +251,18 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
       delete next[id]
       commit({ sizes: next })
     }
-  }, [parentId, commit])
+  }, [parentId, commit, graph?.cards, work.editGraph, work.report])
   const toggle = useCallback((id: string) => {
     const collapsed = viewRef.current.collapsed
     camera.current = { mode: 'manual' }
     update({ collapsed: collapsed.includes(id) ? collapsed.filter(other => other !== id) : [...collapsed, id] })
   }, [update])
 
-  const nodes = useMemo(() => tree.cards.filter(n => visible.has(n.id)).map(({ id }): CanvasNode => {
+  const workRef = useRef(work)
+  useLayoutEffect(() => { workRef.current = work },[work])
+  const inspect = useCallback((id:string) => workRef.current.open(id),[])
+  const picked = useMemo(() => new Set(work.picked),[work.picked])
+  const messageNodes = useMemo(() => tree.cards.filter(n => displayed.has(n.id)).map(({ id }): CanvasNode => {
     const isDraft = id === draftId
     const manual = isDraft ? (live?.draft ?? draft).size : (live?.sizes ?? view.sizes)?.[id]
     const position = (isDraft ? live?.draft?.position : live?.positions?.[id]) ?? positions.get(id)!
@@ -185,24 +270,88 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
     const controls = { reset, custom: !!manual }
     if (isDraft) return { ...common, type: 'draft', data: { ...controls, fixed: !!manual?.height }, zIndex: 2 }
     return {
-      ...common, type: 'message', data: {
-        ...controls, message: byId.get(id)!, active: path.has(id), current: selectedId === id, selection,
-        count: tree.counts.get(id) ?? 0, collapsed: view.collapsed.includes(id), toggle, choose,
-        busy, edit, answer: answerHere, focusInput
+      ...common, type: 'message', className:picked.has(id) ? 'picked' : '',
+      handles: virtual && !measurements.has(id) ? initialHandles(sizes.get(id)!) : undefined,
+      data: {
+        inspect, landmark:graph?.labels[id], stale:!!graph?.stale[id],
+        ...controls, count: tree.counts.get(id) ?? 0, collapsed: view.collapsed.includes(id), toggle, choose
       }
     }
-  }), [tree, visible, live, draft, view.sizes, view.collapsed, positions, sizes, defaults, reset, byId, path, selectedId,
-    selection, toggle, choose, busy, edit, answerHere, focusInput])
+  }), [tree, displayed, live, draft, view.sizes, view.collapsed, positions, sizes, defaults, reset, virtual, measurements,
+    toggle, choose, picked, inspect, graph?.stale,graph?.labels])
+  const nodes = useMemo(() => {
+    if (!materials?.length || !graph || !showing) return messageNodes
+    return messageNodes.concat(materials.filter(c => displayed.has(c.id)).map((card):Material => {
+      const id = card.id, view = graph.cards[id]!
+      const size = { ...sizes.get(id)!,...live?.sizes?.[id] }
+      return { id, type:'material', className:picked.has(id) ? 'picked' : '', measured:size, focusable:false,
+        position:live?.positions?.[id] ?? positions.get(id)!,style:frame(size,defaults),
+        handles: virtual && !measurements.has(id) ? initialHandles(size) : undefined,
+        data:{ card, view, label:graph.labels[id], reset, custom:size.width !== 364 || size.height !== 244 } }
+    }))
+  },[messageNodes,materials,graph,showing,displayed,sizes,live,positions,defaults,virtual,measurements,reset,picked])
   const edges = useMemo(() => tree.cards.flatMap(({ id, parentId }): Edge[] => {
     const source = id === draftId ? anchor : parentId
-    return source && visible.has(id) ? [{
-      id: 'edge-' + id, source, target: id, type: 'default', selectable: false,
+    return source && displayed.has(source) && displayed.has(id) ? [{
+      id: 'edge-' + id, source, target: id, type: 'default', selectable: false, reconnectable:false,
       style: { stroke: path.has(id) || id === draftId ? 'var(--accent)' : 'var(--dot)',
         strokeWidth: 2, strokeDasharray: id === draftId ? '6 5' : undefined }
     }] : []
-  }), [tree, visible, anchor, path])
+  }), [tree, displayed, anchor, path])
 
+  const projected = useMemo(() => {
+    if (!wires) return edges
+    const lines = edges.slice()
+    for (const link of graph?.links ?? []) {
+      if (!displayed.has(link.source) || !displayed.has(link.target)) continue
+      lines.push({ id:link.id,source:link.source,target:link.target,type:'default',reconnectable:true,
+        label:link.kind + (link.enabled ? '' : ' · Off'), labelStyle:{ fill:'var(--text)' }, labelBgStyle:{ fill:'var(--surface)' },
+        style:{ stroke:'var(--accent)',strokeWidth:2,opacity:link.enabled ? 1 : .5,
+          strokeDasharray:link.kind === 'reference' ? '2 6' : '9 4' } })
+    }
+    for (const card of materials ?? []) for (const ref of card.sources) {
+      if (!displayed.has(ref.id) || !displayed.has(card.id)) continue
+      lines.push({ id:'used-' + card.id + ref.id, source:ref.id,target:card.id,type:'default',reconnectable:false,
+        selectable:false, style:{ stroke:'var(--secondary)',strokeDasharray:'1 4' } })
+    }
+    for (const [source, label] of wires) if (displayed.has(source)) {
+      lines.push({ id: 'context-' + source, source, target: draftId, type: 'smoothstep',
+        selectable: false, reconnectable:false, label, labelStyle: { fill: 'var(--text)', fontSize: 12 },
+        labelBgStyle: { fill: 'var(--surface)' }, className: 'context-wire',
+        style: { stroke: 'var(--accent)', strokeWidth: 2, strokeDasharray: '4 5' } })
+    }
+    return lines
+  }, [edges, wires, displayed,graph?.links,materials])
+  useLayoutEffect(() => {
+    work.viewpoint.current = size => {
+      const pos = flow?.getViewport()
+      if (!pos) return { x:0, y:0 }
+      const origin = { x:(canvas.width/2-pos.x)/pos.zoom + defaults.width/2 + 32,
+        y:(canvas.height/2-pos.y)/pos.zoom - size.height/2 }
+      return placeMaterial(origin, size, positions, sizes)
+    }
+  },[flow,canvas,defaults.width,positions,sizes,work.viewpoint])
+  const located = useRef(work.jump)
+  useLayoutEffect(() => {
+    if (!work.jump || !flow || located.current === work.jump) return
+    located.current = work.jump
+    locate(work.jump.id,true)
+  },[work.jump,flow])
+
+  function locate(id: string, read = false) {
+    if (!flow) return
+    setPeek({ id, read, viewport: peek?.viewport ?? flow.getViewport() })
+    camera.current = { mode:'center', target:id }
+    setJump(value => value + 1)
+  }
+  function returnFromPeek() {
+    if (!peek) return
+    camera.current = { mode:'manual' }
+    setPeek(undefined)
+    void flow?.setViewport(peek.viewport)
+  }
   function center(id: string) {
+    if (hidden.has(id)) { locate(id); return }
     if (!visible.has(id)) {
       const ancestors = new Set(ancestry(byId, id).slice(0, -1).map(n => n.id))
       update({ collapsed: view.collapsed.filter(key => !ancestors.has(key)) })
@@ -252,6 +401,7 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
     const key = [selectedId, parentId, showing, focus].join('/')
     const navigated = lastNavigation.current !== key
     if (navigated && lastNavigation.current) {
+      if (peek) setPeek(undefined)
       camera.current = { mode: 'follow' }
       if (showing && selectedId && !visible.has(selectedId)) {
         update({ collapsed: view.collapsed.filter(id => !path.has(id)) })
@@ -268,6 +418,7 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
     if (mode === 'center' && target) {
       const point = positions.get(target), size = sizes.get(target)
       if (!point || !size) return
+      if (peek?.read && peek.id === target) zoom = Math.min(1, (canvas.width - 110) / size.width)
       x = canvas.width / 2 - (point.x + size.width / 2) * zoom
       y = canvas.height / 2 - (point.y + size.height / 2) * zoom
     } else {
@@ -305,26 +456,53 @@ function Tree({ conversationId, messages, selectedId, view, saveView, select, sh
     positions, sizes, fit, defaults.zoom, gestures.active, live, mapWidth])
 
   const cards = useMemo(() => nodes.map(n => ({ id: n.id, ...n.position, ...sizes.get(n.id)! })), [nodes, sizes])
-  const selectedAnchor = showing ? visibleId(selectedId) : null
-  return <div className="graph" ref={container} role="region" aria-label="Conversation tree" {...gestures.handlers}>
-    <ReactFlow<CanvasNode, Edge> nodes={nodes} edges={edges} nodeTypes={nodeTypes}
+  let selectedAnchor = showing ? visibleId(selectedId) : null
+  while (selectedAnchor && hidden.has(selectedAnchor)) selectedAnchor = hidden.get(selectedAnchor)!
+  return <div className={'graph' + (work.mode === 'connect' ? ' connecting' : '')} ref={container}
+    onKeyDown={event => {
+      if (event.key !== 'Delete' || !(event.target instanceof Element)) return
+      const edge = event.target.closest<HTMLElement>('.react-flow__edge')?.dataset.id
+      if (edge && work.editable(edge)) { event.preventDefault(); void work.cut([edge]).catch(work.report) }
+    }} role="region" aria-label="Conversation tree" {...gestures.handlers}>
+    <MessageContent value={{ messages:byId, path, selectedId, selection, busy, edit, answer:answerHere, focusInput }}>
+    <MaterialContent value={work}>
+    <ReactFlow<CanvasNode, Edge> nodes={nodes} edges={projected} nodeTypes={nodeTypes}
       minZoom={.01} maxZoom={2} defaultViewport={view.viewport ?? { x: 0, y: 0, zoom: defaults.zoom / 100 }}
       zoomOnScroll={showing} panOnDrag={showing || !!draft.position} zoomOnPinch={showing}
       zoomOnDoubleClick={false} autoPanOnNodeFocus={false} nodesDraggable={false} selectionKeyCode={null}
       onInit={setFlow} onNodesChange={onNodesChange}
+      onNodeClick={(e,node) => { if (node.id !== draftId && (e.ctrlKey || e.metaKey)) work.toggle(node.id) }}
+      onPaneContextMenu={e => { e.preventDefault(); work.create(flow?.screenToFlowPosition({ x:e.clientX,y:e.clientY })) }}
+      onConnect={({ source,target }) => work.connect({ source,target })}
+      onReconnect={(edge, { source,target }) => {
+        const old = graph?.links.find(l => l.id === edge.id)
+        if (old && target !== draftId) work.connect({ old,source,target })
+      }}
+      onEdgeClick={(_e,edge) => work.editEdge(edge.id)}
+      onMove={(_event,v) => {
+        if (container.current) container.current.dataset.detail = v.zoom < .32 ? 'landmark' : v.zoom < .56 ? 'topic' : 'full'
+      }}
       onMoveStart={event => { if (event) camera.current = { mode: 'manual' } }}
       onMoveEnd={(_event, viewport) => {
-        if (!showing) return
+        if (!showing || peek) return
         const saved = viewRef.current.viewport
         if (saved?.x !== viewport.x || saved.y !== viewport.y || saved.zoom !== viewport.zoom) update({ viewport })
       }}
-      nodesConnectable={false} edgesFocusable={false} elementsSelectable={false}
-      deleteKeyCode={null} proOptions={flowOptions} onlyRenderVisibleElements={count > 150}>
+      nodesConnectable={work.mode === 'connect'} edgesFocusable={!!wires} elementsSelectable={false}
+      edgesReconnectable={work.mode === 'connect'}
+      deleteKeyCode={null} proOptions={flowOptions} onlyRenderVisibleElements={virtual}>
       <Background variant={BackgroundVariant.Dots} color="var(--dot)" gap={20} size={1.25}/>
+      {timeline && <Timeline journey={ids => work.synthesize(ids,'Journey summary')} messages={messages} graph={graph} path={path} selectedId={selectedId} choose={choose}
+        canvas={canvas} revealed={peek?.id} positions={positions} sizes={sizes} visible={displayed}
+        label={mark} hide={() => { returnFromPeek(); hideTimeline() }} locate={locate} restore={returnFromPeek}/>}
       {showing && !!canvas.width && <CanvasMap cards={cards} width={mapWidth}
         canvas={canvas} center={center}
         selected={selected && selectedAnchor ? { message: selected, visibleId: selectedAnchor } : undefined}/>}
     </ReactFlow>
+    </MaterialContent>
+    </MessageContent>
+    {peek && !timeline && <button className="time-return" onClick={returnFromPeek}>Return to view</button>}
+    {flow && <CanvasModes key={work.mode || 'normal'} work={work} local={flow.screenToFlowPosition} cards={cards}/>}
     {showing && <CanvasTools selected={!!selectedId} organize={organize} undo={undo ? restore : undefined}
       expand={view.collapsed.length ? () => update({ collapsed: [] }) : undefined}
       center={() => center(selectedId ?? draftId)} fit={fit}

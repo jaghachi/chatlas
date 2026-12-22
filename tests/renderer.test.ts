@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { Change, Message, Snapshot } from '../src/core/contracts'
 import { applyChange } from '../src/renderer/src/workspace'
-import { arrangeBranch, branchIds, draftId, positionCards, selectionMarker, topology, visibleIds } from '../src/renderer/src/components/layout'
+import { arrangeBranch, branchIds, draftId, placeMaterial, positionCards, selectionMarker, topology, visibleIds } from '../src/renderer/src/components/layout'
 import { canvasDefaults } from '../src/renderer/src/preferences'
 import { contextRows, setChecked, type Selection } from '../src/renderer/src/components/ContextPicker'
 import { pending, temporary } from './helpers'
@@ -78,6 +78,27 @@ test('branch organization respects measured sizes, spacing and manually position
     assert.ok(pos.y >= anchor.y + 340)
     assert.ok(pos.x >= fixed.x + 540 || pos.x + sizes.get(id)!.width + 40 <= fixed.x)
   }
+})
+
+test('automatic material placement clears a wide draft and previous cards without moving them', () => {
+  const origin = Object.freeze({ x: 320, y: 50 })
+  const draft = Object.freeze({ x: -100, y: -150 })
+  const positions = new Map<string, { x: number; y: number }>([[draftId, draft]])
+  const sizes = new Map([[draftId, { width: 600, height: 550 }]])
+  const size = { width: 364, height: 244 }
+  for (let i = 0; i < 25; i++) {
+    const pos = placeMaterial(origin, size, positions, sizes)
+    if (!i) assert.deepEqual(pos, { x: 524, y: 50 })
+    for (const [id, point] of positions) {
+      const box = sizes.get(id)!
+      assert.ok(pos.x >= point.x + box.width + 24 || point.x >= pos.x + size.width + 24 ||
+        pos.y >= point.y + box.height + 24 || point.y >= pos.y + size.height + 24)
+    }
+    positions.set(String(i), Object.freeze(pos))
+    sizes.set(String(i), size)
+  }
+  const free = { x: -10000, y: -8000 }
+  assert.deepEqual(placeMaterial(free, size, positions, sizes), free)
 })
 
 test('overlapping minimap markers keep the input anchored and the selection inside the map', () => {

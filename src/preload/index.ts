@@ -6,6 +6,64 @@ function operation<K extends Method>(method: K) {
 }
 
 const bridge: ChatlasBridge = {
+  execution:operation('execution'),
+  authorizeDesktop:operation('authorizeDesktop'),
+  planRefresh: operation('planRefresh'),
+  runRefresh: operation('runRefresh'),
+  cancelRefresh: operation('cancelRefresh'),
+  recoverRefresh: operation('recoverRefresh'),
+  transfer: operation('transfer'),
+  applyImport: operation('applyImport'),
+  discardArchive: operation('discardArchive'),
+  unsupported: operation('unsupported'),
+  planExport: operation('planExport'),
+  writeExport: operation('writeExport'),
+  library: operation('library'),
+  project: operation('project'),
+  memory: operation('memory'),
+  search: operation('search'),
+  rebuild: operation('rebuild'),
+  previewRemoval: operation('previewRemoval'),
+  removeChat: operation('removeChat'),
+  projectChat: operation('projectChat'),
+  estimateRecall: operation('estimateRecall'),
+  openSource: operation('openSource'),
+  toolAdmin: operation('toolAdmin'),
+  toolState: operation('toolState'),
+  toolCall: operation('toolCall'),
+  toolCard: operation('toolCard'),
+  activityGraph: operation('activityGraph'),
+  definitions: operation('definitions'),
+  definition: operation('definition'),
+  revise: operation('revise'),
+  groupReview: operation('groupReview'),
+  agentCard: operation('agentCard'),
+  planComparison: operation('planComparison'),
+  compare: operation('compare'),
+  stopComparison: operation('stopComparison'),
+  promptFile: operation('promptFile'),
+  importStyles: operation('importStyles'),
+  exportStyles: operation('exportStyles'),
+  saveDeveloper: operation('saveDeveloper'),
+  resolveIdentity: operation('resolveIdentity'),
+  reviewDebate: operation('reviewDebate'),
+  launchDebate: operation('launchDebate'),
+  declineDebate: operation('declineDebate'),
+  debates: operation('debates'),
+  debate: operation('debate'),
+  controlDebate: operation('controlDebate'),
+  debateExcerpt: operation('debateExcerpt'),
+  saveDebateExcerpt: operation('saveDebateExcerpt'),
+  proposeDebateAction: operation('proposeDebateAction'),
+  synthesis: operation('synthesis'),
+  generateCard: operation('generateCard'),
+  cardProgress: operation('cardProgress'),
+  saveCard: operation('saveCard'),
+  cancelCard: operation('cancelCard'),
+  readDocument: operation('readDocument'),
+  graph: operation('graph'),
+  revision: operation('revision'),
+  sent: operation('sent'),
   organizer: operation('organizer'),
   organize: operation('organize'),
   importChats: operation('importChats'),
@@ -36,6 +94,21 @@ const bridge: ChatlasBridge = {
   start: operation('start'),
   cancel: operation('cancel'),
   recover: operation('recover'),
+  subscribeHost(listener) {
+    const receive=(_event:IpcRendererEvent,online:boolean)=>listener(online)
+    ipcRenderer.on('chatlas:host',receive)
+    return ()=>{ ipcRenderer.off('chatlas:host',receive) }
+  },
+  subscribeDebates(listener) {
+    const receive=(_event:IpcRendererEvent,chat:string)=>listener(chat)
+    ipcRenderer.on('chatlas:discussion',receive)
+    return ()=>{ ipcRenderer.off('chatlas:discussion',receive) }
+  },
+  subscribeTools(listener) {
+    const receive=()=>listener()
+    ipcRenderer.on('chatlas:tools',receive)
+    return ()=>{ ipcRenderer.off('chatlas:tools',receive) }
+  },
   subscribe(listener) {
     const receive = (_event: IpcRendererEvent, data: Change) => listener(data)
     ipcRenderer.on('chatlas:change', receive)

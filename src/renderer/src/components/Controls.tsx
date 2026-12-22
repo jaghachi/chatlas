@@ -29,10 +29,10 @@ function GenerationSettings({ catalog, org, scope, model }: FieldProps) {
   const provider = catalog.profile.id
   const caps = catalog.capabilities?.[model] ?? {}
   const options = org.get(scope, provider, model)
-  const inherited = scope === 'global' ? {} : org.inherited(scope, model)
+  const inherited = scope === 'global' ? {} : org.inherited(scope, model, provider)
   const reasoning = reasoningState(caps)
   const efforts = reasoning === 'configurable' ? caps.efforts ?? [] : []
-  const effective = modelBudget(caps, isLocal(provider), org.get('global', provider, model).context,
+  const effective = modelBudget(caps, isLocal(catalog.profile), org.get('global', provider, model).context,
     caps.outputLimit ? options.limit ?? inherited.limit : undefined)
   const max = Math.min(caps.maxOutput ?? Number.MAX_SAFE_INTEGER,
     effective.context ? effective.context - minimumInput : Number.MAX_SAFE_INTEGER)
@@ -56,7 +56,7 @@ function GenerationSettings({ catalog, org, scope, model }: FieldProps) {
   // A stale override still masks a parent preference. Display the same
   // provider default as validTuning sends, preserving the saved choice until
   // the user changes it or that level is available again.
-  const saved = options.effort ?? org.inheritedEffort(scope, model)
+  const saved = options.effort ?? org.inheritedEffort(scope, model, provider)
   const stale = !!saved && !efforts.includes(saved)
   const effort = stale ? '' : options.effort ?? (scope === 'global' ? '' : '@inherit')
   const providerDefault = scope === 'global' ? undefined : ''
@@ -69,10 +69,10 @@ function GenerationSettings({ catalog, org, scope, model }: FieldProps) {
         <option value="">Provider default{caps.defaultEffort && ' · ' + caps.defaultEffort}</option>
         {efforts.map(e => <option key={e} value={e}>{caps.booleanEfforts?.includes(e) ? e === 'true' ? 'On' : 'Off' : e}</option>)}
       </select></label>}
-      {caps.outputLimit && numeric('limit', 'Max output tokens', caps.endpoint === 'responses' ? 16 : 1, max)}
+      {caps.outputLimit && numeric('limit', 'Max output tokens', caps.minOutput ?? 1, max)}
       {caps.temperature && numeric('temperature', 'Temperature', 0, 2, .01)}
       {caps.topP && numeric('topP', 'Top P', .01, 1, .01)}
-      {caps.topK && numeric('topK', 'Top K', 1, provider === 'unsloth' ? 100 : 1000)}
+      {caps.topK && numeric('topK', 'Top K', 1, caps.maxTopK ?? 1000)}
     </div>
     {reasoningSource(caps, catalog.cached) === 'rejected'
       ? <small role="status">The provider rejected the reasoning setting. Chatlas will use the provider default. Refresh models to check support again.</small>
@@ -113,11 +113,11 @@ export function ModelFields(props: FieldProps) {
   </>
 }
 
-export function Controls({ org, workspace, close }: { org: Organization; workspace: Workspace; close: () => void }) {
+export function Controls({ org, workspace, close,pinned }: { org: Organization; workspace: Workspace; close: () => void; pinned?:{ profileId:string;model:string } }) {
   const { scopes, data, update } = org
-  const { catalog } = workspace
+  const catalog=pinned?workspace.catalogs[pinned.profileId]:workspace.catalog
   const [scope, setScope] = useState(org.settingsScope)
-  const model = org.modelFor(scope)
+  const model = pinned?.model ?? org.modelFor(scope)
   const selected = org.preferred(scope)
   return <Modal className="organize model-controls" label="Model settings" close={close}>
     <header><h2>Model settings</h2><button onClick={close}>Done</button></header>
@@ -126,11 +126,11 @@ export function Controls({ org, workspace, close }: { org: Organization; workspa
         {scopes.map(id => <option key={id} value={id}>{id === 'global' ? 'All chats' :
           data.folders[id]?.name ?? (id === workspace.snapshot!.conversation.id ? 'This chat' : 'This branch')}</option>)}
       </select></label>
-      <label>Preferred model<select value={selected ?? ''} onChange={e => update(scope, e.target.value || null)}>
+      {!pinned && <label>Preferred model<select value={selected ?? ''} onChange={e => update(scope, e.target.value || null)}>
         <option value="">{scope === 'global' ? 'Initial selection' : 'Inherit'}</option>
         {selected && !catalog?.models.includes(selected) && <option value={selected} disabled>Unavailable · {selected}</option>}
         {catalog?.models.map(id => <option value={id} key={id}>{catalog.names?.[id] ?? id}</option>)}
-      </select></label>
+      </select></label>}
       <small>Settings apply to {catalog?.names?.[model] ?? model}. Blank generation fields inherit defaults.</small>
       {catalog && <ModelFields org={org} scope={scope} model={model} catalog={catalog}/>}
     </div>
