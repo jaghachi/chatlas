@@ -47,12 +47,12 @@ export function useOrganization(workspace: Workspace, path: string[]) {
   const boundary = folders.findLastIndex(id => data.folders[id]!.isolated)
   const shared = folders.slice(Math.max(0, boundary))
   const scopes = ['global', ...shared, chat?.id ?? '', ...path]
-  const modelKey = (scope: string) => profileId + '/' + scope
+  const modelKey = (scope: string, provider = profileId) => provider + '/' + scope
   const preferred = scopes.map(scope => prefs[modelKey(scope)]).findLast(value => typeof value === 'string')
   const model = typeof preferred === 'string' ? preferred : base
-  const key = (scope: string) => modelKey(scope) + '/' + model
-  const get = (scope: string) => (prefs[key(scope)] ?? {}) as Tuning
-  const tuning: Tuning = Object.assign({}, ...scopes.map(get))
+  const key = (scope: string, provider = profileId, name = model) => modelKey(scope, provider) + '/' + name
+  const get = (scope: string, provider = profileId, name = model) => (prefs[key(scope, provider, name)] ?? {}) as Tuning
+  const tuning: Tuning = Object.assign({}, ...scopes.map(scope => get(scope)))
   const sharedText = shared.flatMap(id => {
     const folder = data.folders[id]!
     return [folder.instructions, folder.notes]
@@ -61,11 +61,11 @@ export function useOrganization(workspace: Workspace, path: string[]) {
   const efforts = catalog?.efforts?.[model] ?? []
   if (!efforts.includes(tuning.effort ?? '')) delete tuning.effort
 
-  function update(scope: string, value: Tuning | string | null) {
+  function update(scope: string, value: Tuning | string | null, provider = profileId, name = model) {
     const next = { ...prefs }
-    if (value === null) delete next[modelKey(scope)]
-    else if (typeof value === 'string') next[modelKey(scope)] = value
-    else next[key(scope)] = value
+    if (value === null) delete next[modelKey(scope, provider)]
+    else if (typeof value === 'string') next[modelKey(scope, provider)] = value
+    else next[key(scope, provider, name)] = value
     try {
       localStorage.setItem('chatvas.controls', JSON.stringify(next))
       setPrefs(next)
@@ -73,8 +73,9 @@ export function useOrganization(workspace: Workspace, path: string[]) {
     } catch { setIssue('storage') }
   }
   return { data, save, loaded, saving, model, efforts, tuning, get, update,
-    ready: Boolean(loaded && catalog?.models.includes(model) && workspace.profile?.available),
+    ready: Boolean(loaded && catalog?.models.includes(model) && workspace.profile?.available &&
+      (profileId !== 'unsloth' || (!workspace.switching && !catalog.issue && catalog.studio?.active === model))),
     scopes: ['global', ...shared, chat?.id ?? '', ...path.slice(-1)],
-    preferred: (scope: string) => prefs[modelKey(scope)] as string | undefined }
+    preferred: (scope: string, provider = profileId) => prefs[modelKey(scope, provider)] as string | undefined }
 }
 export type Organization = ReturnType<typeof useOrganization>

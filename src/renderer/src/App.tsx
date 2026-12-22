@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { ArrowLeft, ArrowRight, GitFork, PanelLeft, Plus } from 'lucide-react'
+import { ArrowLeft, ArrowRight, GitFork, PanelLeft, Plus, Settings as SettingsIcon } from 'lucide-react'
 import { isOpen, type Message, type Preview, type TurnRequest, issues } from '../../core/contracts'
 import { ancestry } from '../../core/conversations'
 import { useWorkspace } from './workspace'
@@ -11,6 +11,7 @@ import { useBudget } from './components/ContextMeter'
 import { PreviewDialog } from './components/PreviewDialog'
 import Tree, { DraftContent } from './components/Tree'
 import { DraftBody, type Selection } from './components/ContextPicker'
+import { FirstConnection, Settings } from './components/Settings'
 
 function App() {
   const workspace = useWorkspace()
@@ -21,6 +22,7 @@ function App() {
   })
   const [sidebar, setSidebar] = useState(window.innerWidth >= 1100)
   const [tree, setTree] = useState(true)
+  const [showSettings, setShowSettings] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [selections, setSelections] = useState<Record<string, { ids: string[]; summaries: string[] }>>({})
   const [history, setHistory] = useState<{ id: string; back: string[]; next: string[] }>({ id: '', back: [], next: [] })
@@ -162,20 +164,25 @@ function App() {
           aria-label={tree ? 'Hide tree' : 'Show tree'} aria-expanded={tree}>
           <GitFork/>{tree ? 'Hide tree' : 'Show tree'}<span className="count">{snapshot.messages.length}</span>
         </button>}
+        <button className="icon" title="Settings" aria-label="Settings" disabled={working}
+          onClick={() => setShowSettings(true)}><SettingsIcon/></button>
       </header>
       <DraftContent value={<>
         <DraftBody key={scope} messages={snapshot.messages} selection={selection} parent={parent}
           action={action} instructions={!!tuning.instructions}/>
         <Composer org={org} input={input} workspace={workspace} request={request} budget={budget} live={snapshot.live} retry={!!retry}
+          openSettings={() => setShowSettings(true)}
           setText={text => setDrafts(previous => ({ ...previous, [key]: text }))}
           cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={mode => void send(request, mode)}/>
       </>}>
         <Tree key={id} conversationId={id} messages={snapshot.messages} selectedId={selectedId}
-          view={snapshot.view} saveView={saveView} select={navigate} showTree={tree}
+          view={snapshot.view} saveView={saveView} select={navigate} showTree={tree} defaults={workspace.prefs.canvas}
           parentId={parent?.id ?? null} selection={selection} edit={edit} answer={answer} focusInput={focusInput}
           busy={!!snapshot.live || working || !org.ready}/>
       </DraftContent>
     </main>
+    {!workspace.prefs.provider && <FirstConnection workspace={workspace}/>}
+    {showSettings && <Settings workspace={workspace} org={org} close={() => setShowSettings(false)}/>}
     {preview && <PreviewDialog preview={preview.data} messages={snapshot.messages} close={closePreview}
       disabled={!!snapshot.live || working} send={() => void send(preview.request, 'send', preview.data)}/>}
   </div>

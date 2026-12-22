@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { Change, Message, Snapshot } from '../src/core/contracts'
 import { applyChange } from '../src/renderer/src/workspace'
-import { positionCards, topology } from '../src/renderer/src/components/layout'
+import { arrangeBranch, positionCards, selectionMarker, topology } from '../src/renderer/src/components/layout'
 import { contextRows, setChecked, type Selection } from '../src/renderer/src/components/ContextPicker'
 import { pending, temporary } from './helpers'
 
@@ -52,6 +52,38 @@ test('short branches stay at the top while later roots and siblings grow', () =>
   assert.equal(after.get('0')!.y, after.get('2')!.y)
   assert.equal(after.get('1')!.y, after.get('4')!.y)
   assert.ok(after.get('5')!.y > after.get('4')!.y + 390)
+})
+
+test('branch organization respects measured sizes, spacing and manually positioned neighbors', () => {
+  const tree = topology([null, '0', '1', '1', '0'].map((parentId, i) =>
+    ({ id: String(i), parentId, role: 'user' } as Message)), [])
+  const sizes = new Map(tree.visible.map(({ id }) => [id, { width: id === '2' ? 920 : 500, height: 300 }]))
+  const positions = positionCards(tree, sizes, 40)
+  const anchor = positions.get('1')!
+  const fixed = { x: anchor.x, y: anchor.y + 420 }
+  positions.set('4', fixed)
+  const result = arrangeBranch(tree, '1', positions, sizes, 40)
+  assert.deepEqual([...result.keys()], ['1', '2', '3'])
+  assert.deepEqual(result.get('1'), anchor)
+  assert.equal(result.get('3')!.x - result.get('2')!.x, 960)
+  for (const id of ['2','3']) {
+    const pos = result.get(id)!
+    assert.ok(pos.y >= anchor.y + 340)
+    assert.ok(pos.x >= fixed.x + 540 || pos.x + sizes.get(id)!.width + 40 <= fixed.x)
+  }
+})
+
+test('overlapping minimap markers keep the input anchored and the selection inside the map', () => {
+  const input = Object.freeze({ x: 55, y: 46 })
+  assert.deepEqual(selectionMarker({ x: 55, y: 34 }, input, 112, 72), { x: 55, y: 24 })
+  const separate = { x: 18, y: 42 }
+  assert.deepEqual(selectionMarker(separate, input, 112, 72), separate)
+  for (const x of [16, 56, 96]) for (const y of [15, 36, 57]) {
+    const same = Object.freeze({ x, y })
+    const target = selectionMarker(same, same, 112, 72)
+    assert.ok(Math.abs(target.x - x) >= 22 || Math.abs(target.y - y) >= 22)
+    assert.ok(target.x >= 11 && target.x <= 101 && target.y >= 11 && target.y <= 61)
+  }
 })
 
 test('subtree checkboxes group interleaved children, excluding failed answers and the fixed prompt', () => {

@@ -1,16 +1,14 @@
 import { useState, type RefObject } from 'react'
 import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, Eye, KeyRound, LoaderCircle, Pencil, RefreshCw, Server, Settings2, Square, UserRound, X } from 'lucide-react'
-import { issues, type Change, type ContextBudget, type Profile, type TurnRequest } from '../../../core/contracts'
+import { isLocal, issues, type Change, type ContextBudget, type TurnRequest } from '../../../core/contracts'
 import { ContextMeter } from './ContextMeter'
 import type { Workspace } from '../workspace'
 import { Controls } from './Controls'
 import type { Organization } from '../organization'
 import { ConnectionsDialog, type SettingsPage } from './ConnectionsDialog'
 
-function labelFor(profile: Profile) {
-  if (profile.authorization === 'oauth') return profile.label
-  return profile.authorization === 'none' ? 'Local · Ollama' : 'API key · ' + profile.label
-}
+import { connectionName as labelFor } from '../preferences'
+import { StudioSwitch } from './StudioControls'
 
 interface Props {
   org: Organization
@@ -22,26 +20,29 @@ interface Props {
   setText: (text: string) => void
   cancelEdit: () => void
   retry: boolean
+  openSettings: () => void
   submit: (mode: 'preview' | 'send') => void
 }
 
-export default function Composer({ org, workspace, input, request, budget, live, setText, cancelEdit, retry, submit }: Props) {
+export default function Composer({ org, workspace, input, request, budget, live, setText, cancelEdit, retry, submit, openSettings }: Props) {
   const { issue, catalog, control, refresh, refreshing, setIssue, working,
     profiles, profile, profileId, chooseConnection } = workspace
   const { model } = org
   const [controls, setControls] = useState(false)
   const [settings, setSettings] = useState<SettingsPage>()
-  const local = profileId === 'ollama'
-  const plan = profile?.authorization === 'oauth'
-  const connectionName = profile ? labelFor(profile) : 'Choose connection'
-  const modelName = catalog?.names?.[model] ?? model
+  const local = isLocal(profileId)
+  const studio = profileId === 'unsloth'
+  const plan = profile?.authorization === 'oauth' || profileId === 'chatgpt'
+  const connectionName = profile ? labelFor(profile) : plan ? 'ChatGPT OAuth' : 'Unavailable connection'
+  const modelName = catalog?.names?.[model] ?? (studio && model ? 'Unavailable model' : model)
   const answering = request.action === 'answer'
   const editing = request.action === 'edit'
   const missing = !org.ready
   const blocked = missing || working || !!live || (!answering && !request.text.trim())
   const limited = profile?.planState === 'limited'
-  const notice = issue ?? catalog?.issue ?? (limited ? 'planLimit' : missing && catalog ?
-    local ? 'missing' : plan && !profile.available ? 'signIn' : 'cloudModel' : null)
+  const notice = issue ?? catalog?.issue ?? (limited ? 'planLimit' : plan && !profile?.available ? 'signIn' :
+    !profile && profiles.length ? 'profile' : studio && !profile?.available ? 'studioKey' :
+    catalog && model && !catalog.models.includes(model) ? studio ? 'studioChanged' : local ? 'missing' : 'cloudModel' : null)
   const signIn = plan && (notice === 'signIn' || notice === 'signInExpired' || notice === 'signInInvalid' ||
     notice === 'signInAccount' || notice === 'signInDenied')
   const manage = !local && (!profile?.available || notice === 'keyInvalid')
@@ -53,11 +54,16 @@ export default function Composer({ org, workspace, input, request, budget, live,
     {notice && <div className="notice" role="alert">
       <AlertCircle/><span>{issues[notice]}</span>
       {notice === 'planLimit' ? <button className="primary" onClick={workspace.manageUsage}>Manage usage</button>
-        : signIn ? <button onClick={() => setSettings('settings')}>Sign in again</button>
+        : signIn ? <button onClick={() => setSettings('settings')}>{profile ? 'Sign in again' : 'Sign in'}</button>
+        : studio ? <button onClick={openSettings}>Studio settings</button>
         : issue ? <button className="icon" aria-label="Dismiss error" onClick={() => setIssue(null)}><X/></button>
-        : manage ? <button onClick={() => setSettings('settings')}>Settings</button>
+        : manage ? <button onClick={() => setSettings('settings')}>Manage account</button>
         : <button disabled={refreshing} onClick={refresh}>Reconnect</button>}
     </div>}
+    {!notice && profile && !local && !catalog && !refreshing && <div className="catalog-hint">
+      <span>Refresh models to resume with {connectionName}.</span><button onClick={refresh}>Load models</button>
+    </div>}
+    {studio && catalog?.studio && <StudioSwitch workspace={workspace} catalog={catalog} model={model}/>}
     {org.ready && workspace.snapshot && <ContextMeter snapshot={workspace.snapshot} request={request} budget={budget}/>}
     <div className="composer">
       {editing && <div className="edit-heading">
@@ -84,23 +90,25 @@ export default function Composer({ org, workspace, input, request, budget, live,
             if (value === 'add' || value === 'plan') setSettings(value)
             else void chooseConnection(value)
           }}>
-            {!profile && <option value={profileId} disabled>Choose connection</option>}
+            {!profile && <option value={profileId} disabled>{connectionName}</option>}
+            {workspace.override && <option value="inherit">Use global default</option>}
             {profiles.map(p => <option key={p.id} value={p.id}>{labelFor(p)}</option>)}
             <option value="add">OpenAI API · Add key…</option>
             <option value="plan">ChatGPT plan · Sign in…</option>
           </select>
         </label>
         <button className="icon refresh" title="Manage connections" aria-label="Manage connections"
-          disabled={working} onClick={() => setSettings('settings')}><Settings2/></button>
-        <label className="picker model" title={model || 'Model'}>
+          disabled={working} onClick={openSettings}><Settings2/></button>
+        <label className="picker model" title={modelName || 'Model'}>
           <Cpu/><span>{modelName || (refreshing ? 'Checking…' : 'No models')}</span><ChevronDown/>
-          <select aria-label="Model" value={model} disabled={!catalog?.models.length || refreshing || working}
+          <select aria-label="Model" value={model} disabled={!catalog?.models.length || refreshing || working || workspace.switching}
             onChange={e => {
               const scope = org.scopes.at(-1)!
               org.update(org.preferred(scope) ? scope : request.conversationId, e.target.value)
             }}>
-            {missing && <option value={model} disabled>{model ? model + ' (missing)' : 'Choose a model'}</option>}
-            {catalog?.models.map(name => <option value={name} key={name}>{catalog.names?.[name] ?? name}</option>)}
+            {!catalog?.models.includes(model) && <option value={model} disabled>{model ? modelName + ' (missing)' : 'Choose a model'}</option>}
+            {catalog?.models.map(name => <option value={name} key={name}>{catalog.names?.[name] ?? name}
+              {catalog.studio?.active === name && ' · Active'}</option>)}
           </select>
         </label>
         <button className="icon refresh" title="Refresh models" aria-label="Refresh models" onClick={refresh} disabled={refreshing || working || !profile}>
@@ -119,10 +127,10 @@ export default function Composer({ org, workspace, input, request, budget, live,
     </div>
     <div className="destination">
       <span className={missing ? 'dot' : 'dot online'} />
-      <span>{profile?.destination ?? (local ? 'http://127.0.0.1:11434' : 'Choose a connection to send')}</span>
+      <span>{profile?.destination ?? (plan ? 'ChatGPT plan · Sign in required' : 'Choose a connection to send')}</span>
       {local ? <span className="privacy"><Check size={13}/> Local only</span>
         : profile && <strong className="privacy">{plan && !profile.available ? 'ChatGPT plan' : profile.usage}</strong>}
-      {plan && <button className="usage-link" onClick={workspace.manageUsage}>Manage usage</button>}
+      {plan && profile && <button className="usage-link" onClick={workspace.manageUsage}>Manage usage</button>}
     </div>
     {controls && <Controls org={org} workspace={workspace} close={() => setControls(false)}/>}
     {settings && <ConnectionsDialog workspace={workspace} initial={settings} close={() => setSettings(undefined)}/>}

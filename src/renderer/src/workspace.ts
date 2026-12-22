@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type AttemptRef, type Catalog, type Change, type Conversation, type Issue, type Preview,
-  type Profile, type Result, type Snapshot, type TurnRequest, type View, isOpen } from '../../core/contracts'
+  type Profile, type Result, type Snapshot, type TurnRequest, type View, isLocal, isOpen } from '../../core/contracts'
 import { Fault, publicIssue } from '../../core/errors'
+import { usePreferences } from './preferences'
 
 export function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new Fault(result.issue)
@@ -32,12 +33,31 @@ export function useWorkspace() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [profiles, setProfiles] = useState<Profile[]>([])
-  const [profileId, setProfileId] = useState('ollama')
-  const [catalog, setCatalog] = useState<Catalog>()
-  const [model, setModel] = useState('')
-  const choices = useRef(new Map([['ollama', localStorage.getItem('chatvas.model') ?? '']]))
-  const catalogVersion = useRef(0)
-  const [refreshing, setRefreshing] = useState(false)
+  const { prefs, save } = usePreferences()
+  const chatId = snapshot?.conversation.id ?? ''
+  const override = prefs.overrides[chatId]
+  const profileId = override ?? prefs.provider ?? 'chatgpt'
+  const [catalogs, setCatalogs] = useState<Record<string, Catalog | undefined>>({})
+  const catalog = catalogs[profileId]
+  const legacy = profileId === 'ollama' ? localStorage.getItem('chatvas.model') : null
+  const model = legacy && catalog?.models.includes(legacy) ? legacy : catalog?.models[0] ?? ''
+  const pending = useRef(new Map<string, symbol>())
+  const [refreshingIds, setRefreshingIds] = useState(new Set<string>())
+  const [switching, setSwitching] = useState(false)
+  const [loadProgress, setLoadProgress] = useState<number | null>(null)
+  useEffect(() => {
+    if (!switching) return
+    let active = true
+    let timer: number
+    const sample = async () => {
+      const result = await api.studioProgress(undefined).catch(() => null)
+      if (!active) return
+      setLoadProgress(result?.ok ? result.value : null)
+      timer = window.setTimeout(sample, 1000)
+    }
+    timer = window.setTimeout(sample, 500)
+    return () => { active = false; clearTimeout(timer) }
+  }, [switching])
   const [issue, setIssue] = useState<Issue | null>(null)
   const [working, setWorking] = useState(false)
   const [preview, setPreview] = useState<{ request: TurnRequest; data: Preview } | null>(null)
@@ -54,28 +74,62 @@ export function useWorkspace() {
     return list
   }, [])
 
-  const chooseConnection = useCallback(async (id: string) => {
-    const token = ++catalogVersion.current
-    setProfileId(id)
-    setCatalog(undefined)
-    setPreview(null)
-    setModel(choices.current.get(id) ?? '')
-    setRefreshing(true)
-    setIssue(null)
+  const acceptCatalog = useCallback((id: string, result?: Catalog) => {
+    pending.current.delete(id)
+    setRefreshingIds(new Set(pending.current.keys()))
+    setCatalogs(previous => ({ ...previous, [id]: result }))
+    if (result) setProfiles(previous => previous.map(p => p.id === id ? result.profile : p))
+  }, [])
+
+  const fetchModels = useCallback(async (id: string) => {
+    if (id === 'chatgpt') return
+    const token = Symbol()
+    pending.current.set(id, token)
+    setRefreshingIds(new Set(pending.current.keys()))
     try {
       const list = await loadProfiles()
-      if (!id || token !== catalogVersion.current) return
-      if (!list.some(p => p.id === id)) throw new Fault('profile')
-      const catalog = unwrap(await api.models(id))
-      if (token !== catalogVersion.current) return
-      setCatalog(catalog)
-      setProfiles(previous => previous.map(p => p.id === id ? catalog.profile : p))
-      const name = choices.current.get(id) || catalog.models[0] || ''
-      if (name) choices.current.set(id, name)
-      setModel(name)
-    } catch (error) { if (token === catalogVersion.current) report(error) }
-    finally { if (token === catalogVersion.current) setRefreshing(false) }
-  }, [loadProfiles, report])
+      if (pending.current.get(id) !== token) return
+      if (!list.some(p => p.id === id)) { acceptCatalog(id); return }
+      const result = unwrap(await api.models(id))
+      if (pending.current.get(id) === token) acceptCatalog(id, result)
+    } catch (error) {
+      if (pending.current.get(id) !== token) return
+      acceptCatalog(id)
+      report(error)
+    }
+  }, [loadProfiles, acceptCatalog, report])
+
+  // Reopening a transcript may inspect local services. Remote catalogs are
+  // fetched only after an explicit action and reused in this window.
+  useEffect(() => {
+    if (chatId && prefs.provider && isLocal(profileId) && !pending.current.has(profileId) &&
+        (!catalog || profileId === 'unsloth')) void fetchModels(profileId)
+  }, [chatId, profileId, fetchModels])
+
+  function changeProvider(id: string, global = false) {
+    const overrides = { ...prefs.overrides }
+    if (id === 'inherit') delete overrides[chatId]
+    else overrides[chatId] = id
+    if (!save(global ? { provider: id } : { overrides })) { setIssue('storage'); return }
+    selectionRevision.current++
+    setPreview(null)
+    setIssue(null)
+    const next = id === 'inherit' ? prefs.provider : id
+    if (next && !pending.current.has(next)) void fetchModels(next)
+  }
+
+  async function switchStudio(model: string, active: string | null) {
+    setSwitching(true)
+    setLoadProgress(null)
+    setIssue(null)
+    setPreview(null)
+    try {
+      acceptCatalog('unsloth', unwrap(await api.switchStudio({ model, active })))
+    } catch (error) {
+      await fetchModels('unsloth')
+      report(error)
+    } finally { setSwitching(false) }
+  }
 
   const show = useCallback((result: Snapshot) => {
     const change = latest.current.get(result.conversation.id)
@@ -113,10 +167,9 @@ export function useWorkspace() {
       setConversations(conversations)
       if (!nav.current) void open(currentId ?? conversations[0]?.id)
     }).catch(report)
-    // Reopening a remote transcript must never contact its provider.
-    void chooseConnection('ollama')
+    void loadProfiles().catch(report)
     return cleanup
-  }, [open, chooseConnection, loadProfiles, report])
+  }, [open, loadProfiles, report])
 
   const select = useCallback((messageId: string) => {
     const conversationId = current.current?.id
@@ -155,7 +208,7 @@ export function useWorkspace() {
       const data = reviewed ?? unwrap(await api.preview(request))
       // Browsing during a slow metadata lookup invalidates the pending preview.
       // Once start has been requested the coordinator owns the exact target.
-      const remote = data.route.profile.authorization !== 'none'
+      const remote = !isLocal(data.route.profile.id)
       if (token !== nav.current || revision !== selectionRevision.current) {
         if (remote) void api.decline(data.stamp)
         return false
@@ -185,13 +238,16 @@ export function useWorkspace() {
       }
       return true
     } catch (error) {
-      if (current.current?.id === request.conversationId && current.current.navigation === nav.current) report(error)
+      if (current.current?.id === request.conversationId && current.current.navigation === nav.current) {
+        report(error)
+        if (request.profileId === 'unsloth') void fetchModels('unsloth')
+      }
       return false
     } finally {
       setWorking(false)
       lock.current = false
     }
-  }, [report, show, snapshot?.view.pinned])
+  }, [report, show, snapshot?.view.pinned, fetchModels])
 
   function control(change: Change) {
     const { conversationId, attemptId, answerId } = change
@@ -200,19 +256,11 @@ export function useWorkspace() {
     const call = change.saveFailed ? api.recover : api.cancel
     call(ref).then(unwrap).catch(report)
   }
-  function chooseModel(value: string) {
-    if (profileId === 'ollama') localStorage.setItem('chatvas.model', value)
-    choices.current.set(profileId, value)
-    setModel(value)
-    setPreview(null)
-    setIssue(null)
-  }
   function closePreview() {
-    if (preview && preview.data.route.profile.authorization !== 'none') void api.decline(preview.data.stamp)
+    if (preview && !isLocal(preview.data.route.profile.id)) void api.decline(preview.data.stamp)
     setPreview(null)
   }
   const profile = profiles.find(p => p.id === profileId)
-  const ready = Boolean(catalog?.models.includes(model) && profile?.available)
   function manageUsage() {
     api.manageUsage(undefined).then(unwrap).catch(report)
   }
@@ -221,9 +269,11 @@ export function useWorkspace() {
     setConversations(conversations)
     if (current.current) await open(current.current.id)
   }
-  return { reload, snapshot, conversations, catalog, model, chooseModel, issue, setIssue,
-    ready, manageUsage,
-    profiles, profile, profileId, chooseConnection, loadProfiles, refresh: () => chooseConnection(profileId), refreshing,
+  return { reload, snapshot, conversations, catalog, model, issue, setIssue, manageUsage, prefs, override,
+    saveCanvas: (canvas: typeof prefs.canvas) => { if (!save({ canvas })) setIssue('storage') },
+    profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, acceptCatalog,
+    fetchModels, refreshingIds, refreshing: refreshingIds.has(profileId), switching, switchStudio, loadProgress,
+    refresh: () => { setIssue(null); void fetchModels(profileId) },
     open, select, saveView, preview, closePreview, working, submit, control }
 }
 

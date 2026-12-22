@@ -1,4 +1,6 @@
 import { test } from 'node:test'
+import './settingsDesktop'
+import './canvasDesktop'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -224,6 +226,15 @@ test('a failed plan reply and expired account lead to sign-in for the same accou
     assert.equal(counts(), 1)
     assert.equal(service.requests.length, 0)
   } finally { await close() }
+  const before = service.tags
+  const reopened = await desktop(dir, { firstRun: true })
+  try {
+    await button(reopened.page, 'Sign in again').waitFor()
+    assert.equal(await reopened.page.getByLabel('Connection', { exact: true }).inputValue(), id)
+    assert.ok(await reopened.page.locator('.composer .send').isDisabled())
+    assert.equal(service.tags, before, 'reopening an expired cloud account must not switch to Ollama')
+    assert.equal(reopened.counts(), 1)
+  } finally { await reopened.close() }
 })
 
 test('a fresh Electron session makes no background dictionary or other external requests', async t => {

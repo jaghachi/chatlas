@@ -4,6 +4,9 @@ export type Role = 'user' | 'assistant'
 export type Terminal = 'completed' | 'cancelled' | 'failed' | 'incomplete' | 'interrupted'
 export type Status = 'pending' | 'streaming' | Terminal
 export const isOpen = (status: Status) => status === 'pending' || status === 'streaming'
+// A Studio key authenticates a loopback server. Billing/consent must be
+// determined by the trusted destination, independently of credential type.
+export const isLocal = (id: unknown) => id === 'ollama' || id === 'unsloth'
 
 export type PlanState = 'disconnected' | 'authorized' | 'noPlan' | 'expired' | 'denied' | 'unsupported' | 'limited'
 
@@ -51,6 +54,7 @@ export interface Organizer {
 export interface ImportReport { added: number; updated: number; skipped: number; omitted: number }
 
 export interface Route {
+  modelLabel?: string
   tuning?: Tuning
   efforts?: string[]
   profile: Profile
@@ -95,11 +99,15 @@ export interface Conversation {
   updatedAt: number
 }
 
+export type Point = { x: number; y: number }
+export type CardSize = { width?: number; height?: number }
 export interface View {
   pinned?: string[]
   autoSummary?: boolean
   collapsed: string[]
-  positions: Record<string, { x: number; y: number }>
+  positions: Record<string, Point>
+  sizes?: Record<string, CardSize>
+  draft?: { parentId: string | null; position?: Point; size?: CardSize }
   viewport: { x: number; y: number; zoom: number } | null
 }
 
@@ -171,6 +179,7 @@ export interface Catalog {
   models: string[]
   efforts?: Record<string, string[]>
   names?: Record<string, string>
+  studio?: { active: string | null; loading: boolean; context: number | null }
   issue: Issue | null
 }
 
@@ -191,6 +200,11 @@ export type Requests = {
   saveView: { input: { conversationId: string; view: View }; output: void }
   profiles: { input: undefined; output: Profile[] }
   protection: { input: undefined; output: 'protected' | 'session' }
+  startStudio: { input: number; output: 'started' | 'running' }
+  connectStudio: { input: { port: number; key?: string }; output: Catalog }
+  forgetStudio: { input: undefined; output: void }
+  switchStudio: { input: { model: string; active: string | null }; output: Catalog }
+  studioProgress: { input: undefined; output: number | null }
   saveKey: { input: KeyInput; output: Profile }
   removeKey: { input: string; output: void }
   signIn: { input: { profileId: string | null; enablePlan: boolean }; output: { profile: Profile; welcome: boolean } }
@@ -227,6 +241,18 @@ export const issues = {
   storage: 'Could not save the change. Check disk space and permissions, then try again.',
   recovery: 'The reply has not been saved. Retry saving before starting another reply.',
   profile: 'This connection is unavailable. Check your connection settings.',
+  studioKey: 'Enter a Studio API key from Unsloth Studio settings for this port.',
+  studioDenied: 'Studio denied access. Check the Studio API key and its permissions in Settings.',
+  studioOffline: 'Can’t reach Unsloth Studio. Check the port or start Studio in Settings.',
+  studioService: 'This port did not respond as Unsloth Studio. Check the port in Settings.',
+  studioStart: 'Could not start Studio. Start it from the Unsloth app, then test the connection.',
+  studioRunning: 'Studio may already be running on a different port. Check the port and test the connection.',
+  studioEmpty: 'No downloaded models found. Add a model in Studio, then refresh.',
+  studioBusy: 'Studio is busy. Wait for the current reply or model change to finish, then refresh.',
+  studioChanged: 'The active Studio model changed. Refresh models and check your selection before sending.',
+  studioLoad: 'Studio could not switch models. Check Studio, refresh and try again.',
+  studioStream: 'Studio returned an invalid reply. Check the active model and retry.',
+  studioError: 'Studio rejected the request. Check the model and Studio settings.',
   consent: 'The send request has expired. Check the destination and send again.',
   keyRequired: 'Add a key for this profile in Manage connections.',
   keyInvalid: 'OpenAI rejected the API key. Replace it in Manage connections.',

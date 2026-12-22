@@ -23,7 +23,7 @@ const messagesQuery = `
     json_extract(a.route, '$.profile.label') AS label,
     json_extract(a.route, '$.profile.account') AS account,
     json_extract(a.route, '$.profile.usage') AS usage,
-    json_extract(a.route, '$.model') AS model
+    coalesce(json_extract(a.route, '$.modelLabel'), json_extract(a.route, '$.model')) AS model
   FROM messages m LEFT JOIN attempts a ON m.id = a.answerId
   LEFT JOIN imported_nodes i ON i.messageId=m.id
   WHERE m.conversationId = ? ORDER BY m.ordinal`
@@ -133,7 +133,8 @@ export class SQLiteStore implements Repository {
   saveView(conversationId: string, view: View) {
     const ids = new Map(this.db.prepare('SELECT id, status FROM messages WHERE conversationId=?')
       .all(conversationId).map(row => [row.id, row.status]))
-    check([...view.collapsed, ...Object.keys(view.positions)].every(id => ids.has(id)), 'history')
+    check([...view.collapsed, ...Object.keys(view.positions), ...Object.keys(view.sizes ?? {})].every(id => ids.has(id)), 'history')
+    check(!view.draft?.parentId || ids.has(view.draft.parentId), 'history')
     check(view.pinned?.every(id => ids.get(id) === 'completed') ?? true, 'history')
     this.db.prepare(`INSERT INTO views VALUES (?,?) ON CONFLICT(conversationId)
       DO UPDATE SET data=excluded.data`).run(conversationId, JSON.stringify(view))
@@ -152,7 +153,7 @@ export class SQLiteStore implements Repository {
     check(profile.id !== 'ollama', 'profile')
     this.db.prepare(`INSERT INTO profiles (id,label,provider,destination,authorization,usage,account,credentialRef,available)
       VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label,account=excluded.account,
-      credentialRef=excluded.credentialRef,available=excluded.available`)
+      destination=excluded.destination,credentialRef=excluded.credentialRef,available=excluded.available`)
       .run(profile.id, profile.label, profile.provider, profile.destination, profile.authorization, profile.usage,
         profile.account, ref, +profile.available)
   }

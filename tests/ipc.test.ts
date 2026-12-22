@@ -29,7 +29,12 @@ test('IPC rejects forged IDs, origins, malformed views, extra fields, raw SQL an
   assert.throws(() => validate('budget', { ...budget, text: 'draft' }), Fault)
   const view = { collapsed: [], positions: {}, viewport: null, pinned: [id], autoSummary: false }
   validate('saveView', { conversationId: id, view })
-  for (const patch of [{ pinned: [id, id] }, { pinned: ['fake'] }, { autoSummary: 1 }]) {
+  validate('saveView', { conversationId: id, view: { ...view, sizes: { [id]: { width: 512 } },
+    draft: { parentId: id, size: { width: 460, height: 290 }, position: { x: -300, y: 17.2 } } } })
+  for (const patch of [{ pinned: [id, id] }, { pinned: ['fake'] }, { autoSummary: 1 },
+    { sizes: { bogus: { height: 400 } } }, { sizes: { [id]: { width: -1 } } }, { sizes: { [id]: { width: Infinity } } },
+    { draft: { parentId: null, size: { height: 180 } } }, { draft: { parentId: 'wrong' } },
+    { draft: { parentId: null, position: { x: NaN, y: 0 } } }, { draft: { parentId: null, text: 'wrong' } }]) {
     assert.throws(() => validate('saveView', { conversationId: id, view: { ...view, ...patch } }), Fault)
   }
   for (const patch of [

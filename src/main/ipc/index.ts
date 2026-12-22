@@ -5,11 +5,12 @@ import type { SQLiteStore } from '../storage'
 import type { Connections } from '../../core/connections'
 import type { Turns } from '../../core/turns'
 import type { OpenAIConnections } from '../providers/openai'
+import type { Studio } from '../providers/studio'
 import { check, publicIssue } from '../../core/errors'
 import { trustedFrame, validate } from './validate'
 
 export function installBridge(window: BrowserWindow, trustedURL: string, store: SQLiteStore,
-                              connections: Connections, cloud: OpenAIConnections, turns: Turns) {
+                              connections: Connections, cloud: OpenAIConnections, turns: Turns, studio: Studio) {
   const sender = window.webContents
   function handle<K extends Method>(method: K,
     handler: (input: Requests[K]['input']) => Requests[K]['output'] | Promise<Requests[K]['output']>) {
@@ -48,6 +49,11 @@ export function installBridge(window: BrowserWindow, trustedURL: string, store: 
   handle('saveView', ({ conversationId, view }) => store.saveView(conversationId, view))
   handle('profiles', () => connections.profiles())
   handle('protection', () => cloud.vault.mode)
+  handle('startStudio', port => studio.start(port))
+  handle('connectStudio', input => studio.connect(input))
+  handle('forgetStudio', () => studio.forget())
+  handle('switchStudio', ({ model, active }) => studio.switchModel(model, active))
+  handle('studioProgress', () => studio.progress())
   handle('saveKey', input => {
     const profile = cloud.saveKey(input)
     turns.cancelProfile(profile.id)

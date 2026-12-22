@@ -24,13 +24,20 @@ export interface RemoteConnections {
   stream: Provider['stream']
 }
 
+export interface StudioConnection {
+  profile(): Profile
+  catalog(): Promise<Catalog>
+  resolve(model: string): Promise<Route>
+  stream: Provider['stream']
+}
+
 // Only a trusted adapter can resolve a non-local profile. No caller-provided origins.
 export class Connections {
   constructor(private readonly store: Repository, private readonly local: Provider,
-    private readonly remote?: RemoteConnections) {}
+    private readonly remote?: RemoteConnections, private readonly studio?: StudioConnection) {}
 
   profiles() {
-    return [this.profile(LOCAL.id), ...(this.remote?.profiles() ?? [])]
+    return [this.profile(LOCAL.id), ...(this.studio ? [this.studio.profile()] : []), ...(this.remote?.profiles() ?? [])]
   }
 
   private profile(id: string): Profile {
@@ -42,6 +49,10 @@ export class Connections {
   }
 
   async catalog(id: string): Promise<Catalog> {
+    if (id === 'unsloth') {
+      check(this.studio, 'profile')
+      return this.studio.catalog()
+    }
     if (id !== LOCAL.id) {
       check(this.remote, 'profile')
       return this.remote.catalog(id)
@@ -61,6 +72,10 @@ export class Connections {
   }
 
   async resolve(profileId: string, model: string): Promise<Route> {
+    if (profileId === 'unsloth') {
+      check(this.studio, 'profile')
+      return this.studio.resolve(model)
+    }
     if (profileId !== LOCAL.id) {
       check(this.remote, 'profile')
       return this.remote.resolve(profileId, model)
@@ -74,6 +89,10 @@ export class Connections {
 
   stream(route: Route, input: readonly Input[], signal: AbortSignal) {
     if (route.profile.id === LOCAL.id) return this.local.stream(route, input, signal)
+    if (route.profile.id === 'unsloth') {
+      check(this.studio, 'profile')
+      return this.studio.stream(route, input, signal)
+    }
     check(this.remote, 'profile')
     return this.remote.stream(route, input, signal)
   }

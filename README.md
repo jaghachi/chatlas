@@ -4,7 +4,19 @@ Chatvas is an open-source desktop workspace for branching conversations. Read me
 
 ![A Chatvas draft with a pinned question, one summarized answer, one full answer and the live context meter](docs/images/branch-context.png)
 
-**Phase 1** targets Ubuntu and Windows x64. The installer retains the **Chat Nodes Canvas** name and application ID. Local chat works without a cloud account, key or separate service beyond Ollama. Both cloud connections are optional. See the [verification report](docs/phase-1-verification.md) for tested platforms and the limits of the cloud fixtures.
+Chatvas targets Ubuntu and Windows x64. The installer retains the **Chat Nodes Canvas** name and application ID. Local chat works with Ollama or Unsloth Studio. Both cloud connections are optional. See the earlier [Phase 1 verification report](docs/phase-1-verification.md) for the original test environment.
+
+## Set your defaults
+
+On first launch, choose a default connection. **ChatGPT OAuth** is preselected. You can choose a local server instead, or sign in later. The gear in the upper-right opens **Settings**.
+
+| Section | What you can change |
+| --- | --- |
+| **Connections** | Set the default for new conversations and existing chats that follow it. Manage ChatGPT accounts and separate API keys, check Ollama or connect Studio. |
+| **Models** | Pick a connection, refresh its models and choose a preferred model. Set instructions, output limit, reasoning effort and sampling options where supported. The composer’s model settings let you override these for a folder, chat or branch. |
+| **Canvas** | Set node width, automatic height limit, starting zoom, branch spacing and minimap width. Existing manual sizes and saved views take priority. |
+
+Changing the **Connection** picker in a draft saves a choice for that conversation, including after restart. Select **Use global default** to follow future default changes again. A missing or signed-out connection leaves sending disabled until you reconnect or choose another connection. Reopening a cloud conversation does not contact the provider. Choose **Load models** to resume after a restart.
 
 ## Get started locally
 
@@ -15,13 +27,22 @@ Chatvas is an open-source desktop workspace for branching conversations. Read me
 
 If Ollama is stopped, you can still browse conversations and edit drafts. Start the service and select **Reconnect**. If a model disappears, choose an installed model explicitly. The app refuses cloud aliases, models without verified text and context support, and models with built-in example conversations. It requires Ollama's explicit `:local` source selector. An older installation that rejects this selector may need an update.
 
+## Connect to Unsloth Studio
+
+1. Install [Unsloth Studio](https://unsloth.ai/docs/basics/api) and download a chat model in Studio. In Chatvas, open **Settings → Connections → Local · Unsloth Studio**.
+2. Use the port shown by Studio, normally `8888`. **Start Studio** reuses a responding server or starts the standard user installation on `127.0.0.1`. If Studio is installed elsewhere, launch it yourself and use its actual port. An instance started by Chatvas runs independently with Hugging Face offline mode enabled.
+3. Create a key in Studio’s API settings, paste it into **Studio API key**, and select **Test and save**. Re-enter the key when changing ports. The form accepts Studio keys only. **Remove key** disconnects Chatvas and leaves Studio and your conversations intact.
+4. Choose **Local · Unsloth Studio** for a conversation or as your default. Refresh the model list to browse downloaded models. If the preferred model differs from the active one, review the current model and select **Switch to …**. This changes the shared Studio backend and may interrupt other clients. Chatvas blocks switching during its own Studio replies.
+
+Studio handles model discovery, loading and generation. Chatvas uses its loopback API and never scans model directories. Opening a chat never requests a model switch. Before sending, Chatvas verifies the active local model and the context size Studio reports. If Studio does not report a usable context limit, choose another model. After an offline, permission or load error, check Studio, refresh models and retry the draft. Chatvas does not retry a prompt on another model.
+
 ## Connect to OpenAI
 
-Open **Manage connections** beside the Connection picker. You can also choose **Add key** or **Sign in** directly from the picker. Ollama can stay offline while you use these connections.
+Open **Settings → Connections → Manage accounts**. You can also choose **Add key** or **Sign in** directly from the picker. Local servers can stay offline while you use these connections.
 
 | Connection | Setup and usage |
 | --- | --- |
-| **OpenAI API · separately billed** | Select **Add API key**, name the profile, enter your API key and choose **Save and use**. Each profile has its own key. Replace or remove it from settings. The selected API project pays for inference. |
+| **OpenAI API · separately billed** | Select **Add API key**, name the profile and enter your key. Choose **Save key** in Settings, or **Save and use** from the draft picker. Each profile has its own key. Replace or remove it from Settings. The selected API project pays for inference. |
 | **ChatGPT plan** | Select **Continue with ChatGPT** and approve the connection in your system browser. Plan usage requires an eligible account, workspace and explicit permission. A signed-in account can have plan access disabled. Select that account and continue again to request permission. **Manage usage** opens ChatGPT settings for plan limits and credits. |
 
 Choose the connection and model for your **next** reply. Selecting a remote profile looks up available models. That lookup sends no messages and generates no reply. The app shows a conservative subset of compatible models with a known context budget. Leave secrets out of profile names and chat messages. Chatvas takes keys only in the settings form and does not read a key from the environment.
@@ -30,7 +51,7 @@ Choose the connection and model for your **next** reply. Selecting a remote prof
 
 For example, ask a question locally, select the API profile and click **Regenerate** on the local answer. Select the original local answer in the tree, choose the ChatGPT account and type a follow-up. Its preview should contain the original question, local answer and follow-up. Returning to the API reply starts a different path.
 
-Chatvas starts in **Local** mode on every launch. Switching accounts or billing methods requires your choice. If a grant expires, select the same registered account in settings and sign in again. **Sign out** stops that account’s active replies and attempts to revoke its renewable session. If revocation cannot be confirmed, disconnect Chatvas in ChatGPT settings. Removing a key or signing out preserves previous messages and their model labels.
+If a grant expires, select the same registered account in settings and sign in again. **Sign out** stops that account’s active replies and attempts to revoke its renewable session. If revocation cannot be confirmed, disconnect Chatvas in ChatGPT settings. Removing a key or signing out preserves previous messages and their model labels.
 
 ## Work with branches
 
@@ -63,7 +84,12 @@ The meter above the text box updates as you type or change the model, reply limi
 
 Summaries use locally selected excerpts, including goals, decisions and open questions. They can miss details. Pin anything essential and use [**Preview context**](docs/images/context-preview.png) to inspect the exact excerpts before sending. Summarizing makes no extra model requests and leaves the original messages intact.
 
-Drag the background to pan and card headers to reposition them. Use the canvas controls to locate the draft, fit or zoom. Folding branches changes only the view. The sidebar includes title search and five themes.
+### Arrange and navigate the canvas
+
+- Drag a grip or card header to move one node, including the first message and the draft. **Shift + drag** moves a branch with all descendants, even folded ones. On a focused grip, use arrow keys to move and Alt for finer steps.
+- Drag an edge or corner to resize. A width-only change keeps automatic height. A fixed height scrolls as text arrives. Focus the lower-right handle and use arrow keys to resize by keyboard. **Reset size** restores automatic sizing.
+- **Auto-organize** lays out the tree from top to bottom. Use the adjacent arrow and **Selected branch** to arrange only the selected subtree. **Undo layout** restores the previous positions. These actions preserve conversation content, context, folds and sizes.
+- Drag the background to pan. **Center node** centers the selected message at the current zoom. **Fit to view** shows the visible tree. On the minimap, the teal outline marks the selection and the orange **Input** dot follows the current draft. Click orange to center the input and resume typing, or teal to return to the selected message. Both markers support Enter and Space and preserve the draft, reply target and context.
 
 Each conversation can have one active reply. You can inspect another branch, switch conversations or change the next model while it streams. Unsent drafts stay attached to their original conversation and target during the session. Closing the app discards unsent drafts.
 
@@ -92,7 +118,7 @@ Look for `Ollama cloud disabled: true` in the server output. Disconnect external
 - The archive is **plaintext SQLite** at `chatvas.sqlite` under [Electron's per-user data directory](https://www.electronjs.org/docs/latest/api/app#appgetpathname). Treat it and the adjacent `-wal` and `-shm` files as sensitive. Close the app before copying a backup. Use OS storage protection if you need encryption at rest.
 - Selection, message order, attempts, historical models and canvas preferences survive restart. A forced shutdown can lose the newest uncheckpointed text. On restart the app marks abandoned replies **Interrupted**. It never resends an uncertain request. Resolve **Retry save** before closing to keep an unsaved result.
 - Credentials are stored separately using Electron’s OS-backed `safeStorage`. With **Session-only credentials**, secrets stay in memory and must be entered again after quitting. This includes Linux systems offering only `basic_text`. Account labels, registration IDs and the host identifier survive sign-out so the app can recognize a returning account.
-- The local partition stores appearance and local model preferences. The app leaves legacy webview session data untouched. ChatGPT authorization uses your system browser and grants no access to your ChatGPT website history.
+- The local partition stores appearance, canvas defaults, provider choices and model preferences. The app leaves legacy webview session data untouched. ChatGPT authorization uses your system browser and grants no access to your ChatGPT website history.
 - The renderer uses bundled assets, blocks remote loads and treats Markdown as untrusted. Links and images are inert. The app has no analytics sender. Only the main process contacts providers. Remote generation uses the Responses API with `store: false`. OpenAI’s data handling policies still apply.
 
 ## Run from source
@@ -140,7 +166,7 @@ On Windows use PowerShell environment variables such as `$env:CHATVAS_TEST_MODEL
 
 ## Architecture
 
-Electron main hosts the shared TypeScript conversation engine, bundled `node:sqlite` repository, credential vault, and Ollama and OpenAI adapters. A sandboxed preload exposes validated operations and scoped updates. React Flow displays measured cards in a tree laid out from the roots down. The [verification report](docs/phase-1-verification.md) describes the schema 2 migration, context budgeting and transport safeguards.
+Electron main hosts the shared TypeScript conversation engine, bundled `node:sqlite` repository, credential vault and Ollama, Unsloth Studio and OpenAI adapters. A sandboxed preload exposes validated operations and scoped updates. React Flow displays measured cards in a tree laid out from the roots down. The [verification report](docs/phase-1-verification.md) describes the schema 2 migration, context budgeting and transport safeguards.
 
 ## License
 

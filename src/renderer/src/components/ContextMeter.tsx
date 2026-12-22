@@ -9,7 +9,7 @@ import { planContext } from '../../../core/contextPlan'
 export function useBudget(catalog: Catalog | undefined, model: string) {
   const [result, setResult] = useState<{ catalog: Catalog; model: string; budget: ContextBudget | null }>()
   useEffect(() => {
-    if (!catalog?.models.includes(model)) return
+    if (!catalog?.models.includes(model) || (catalog.studio && catalog.studio.active !== model)) return
     let active = true
     const update = (budget: ContextBudget | null) => { if (active) setResult({ catalog, model, budget }) }
     window.chatvas.budget({ profileId: catalog.profile.id, model })

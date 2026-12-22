@@ -1,0 +1,61 @@
+.first-provider { width: min(92vw, 460px); max-height: 92vh; padding: 27px; gap: 12px; overflow: auto; }
+.first-provider h2 { font-size: 21px; }
+.first-provider p, .preferences p, .preferences small {
+  color: var(--muted); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;
+}
+.provider-choices { display: grid; gap: 9px; margin: 6px 0; }
+.provider-choices label {
+  display: flex; align-items: center; gap: 14px; padding: 13px 15px; border: var(--line); border-radius: 12px; cursor: pointer;
+}
+.provider-choices label:hover { background: var(--faint); }
+.provider-choices label:has(input:checked) { background: var(--tint); border-color: var(--accent); color: var(--accent); }
+.provider-choices span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.provider-choices small { display: block; color: var(--secondary); font-size: 12px; }
+.provider-choices input { accent-color: var(--accent); width: 16px; height: 16px; }
+.provider-choices svg { width: 21px; }
+.first-provider .primary { min-height: 40px; }
+.preferences { max-height: min(90vh, 788px); width: min(92vw, 632px); }
+.preferences > nav {
+  display: flex; gap: 5px; background: var(--sidebar); padding: 10px 20px; border-bottom: var(--line);
+}
+.preferences > nav button { flex: 1; min-height: 34px; border: 1px solid transparent; }
+.preferences > nav button[aria-pressed=true] { background: var(--raised); border: var(--line); color: var(--accent); box-shadow: var(--shadow); }
+.settings-content { overflow: auto; padding: 0 24px; min-height: 0; }
+.settings-content > section { display: grid; gap: 9px; padding: 19px 0; }
+.settings-content > section + section { border-top: var(--line); }
+.settings-content h3 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; }
+.settings-content h3 svg { color: var(--accent); width: 17px; height: 17px; }
+.settings-content h3 + p { margin-top: 3px; }
+.settings-content .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.settings-row button { flex: none; }
+.settings-content label { display: grid; gap: 6px; font-size: 13px; font-weight: 540; min-width: 0; }
+.settings-content input, .settings-content select, .settings-content textarea {
+  min-width: 0; width: 100%; font-weight: 420; font-size: 13px; padding: 9px 11px;
+  background: var(--raised); border: var(--line); border-radius: 8px; resize: vertical; color: var(--text);
+}
+.settings-content input:focus, .settings-content select:focus, .settings-content textarea:focus { outline: 2px solid var(--accent); }
+.settings-content input:focus:invalid { outline-color: var(--danger); }
+.settings-content .settings-error, .first-provider [role=alert] { color: var(--danger); }
+.settings-content .settings-status { color: var(--accent); user-select: text; }
+.studio-settings form { display: grid; gap: 13px; }
+.studio-credentials { display: grid; grid-template-columns: 110px minmax(0,1fr); gap: 14px; }
+.settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 15px; }
+.settings-actions .primary { margin-left: auto; }
+.settings-content .model-defaults, .settings-content .canvas-defaults { gap: 16px; }
+.model-defaults .settings-row { align-items: end; }
+.model-defaults .settings-row label { flex: 1; }
+.tuning-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.tuning-grid label:has(textarea) { grid-column: 1 / -1; }
+.canvas-defaults > div { display: grid; gap: 12px; }
+.canvas-defaults label { grid-template-columns: 1fr 115px 24px; align-items: center; }
+.canvas-defaults label span { color: var(--muted); }
+.settings-content section > button { justify-self: start; }
+.studio-switch, .catalog-hint {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; border-radius: 9px; padding: 8px 12px;
+  font-size: 12.5px; background: var(--tint); color: var(--secondary); overflow-wrap: anywhere;
+}
+.studio-switch span, .catalog-hint span { flex: 1 1 170px; }
+.studio-switch button, .catalog-hint button { color: var(--accent); max-width: 100%; white-space: normal; padding: 5px 9px; }
+.studio-switch button { background: var(--raised); }
+.studio-switch svg { width: 16px; height: 16px; }
+.studio-switch progress { accent-color: var(--accent); flex: 1; min-width: 46px; }

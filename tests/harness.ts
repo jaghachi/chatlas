@@ -12,7 +12,7 @@ export function temporaryProfile(t: TestContext) {
   return dir
 }
 
-export async function desktop(dir: string, options: { startupNetLog?: string } = {}) {
+export async function desktop(dir: string, options: { startupNetLog?: string; firstRun?: boolean } = {}) {
   const exe = process.env.CHATVAS_EXE
   const args = exe ? [] : [resolve('.')]
   if (options.startupNetLog) args.push('--log-net-log=' + options.startupNetLog)
@@ -35,6 +35,11 @@ export async function desktop(dir: string, options: { startupNetLog?: string } =
       }
     })
     await page.locator('main').waitFor()
+    if (!options.firstRun && await page.locator('.first-provider').count()) {
+      await page.getByRole('radio', { name: 'Local · Ollama' }).check()
+      await button(page, 'Set default').click()
+      await page.locator('.first-provider').waitFor({ state: 'detached' })
+    }
     const protections = await app.evaluate(({ app }) => [app.commandLine.hasSwitch('no-sandbox'), app.isPackaged])
     assert.deepEqual(protections, [false, Boolean(exe)])
     assert.ok(await page.evaluate(() => typeof window.chatvas === 'object'

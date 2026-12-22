@@ -1,0 +1,115 @@
+import { request, type IncomingMessage } from 'node:http'
+import { createParser } from 'eventsource-parser'
+import type { StreamEvent } from '../../core/connections'
+import { check, Fault } from '../../core/errors'
+import { object } from './loopback'
+
+type Endpoint = '/api/health' | '/api/models/local' | '/api/models/cached-gguf' | '/api/models/cached-models'
+  | `/api/models/gguf-variants?repo_id=${string}`
+  | '/api/inference/status' | '/api/inference/load' | '/v1/models' | '/v1/chat/completions'
+  | '/api/inference/load-progress'
+
+// No renderer-provided URLs, proxy resolution, redirects, cookies or automatic retries.
+function call(port: number, path: Endpoint, key?: string, body?: object, signal?: AbortSignal) {
+  check(Number.isInteger(port) && port >= 1024 && port <= 65535, 'studioService')
+  const data = body && JSON.stringify(body)
+  return new Promise<IncomingMessage>((resolve, reject) => {
+    const req = request({
+      host: '127.0.0.1', port, path, method: data ? 'POST' : 'GET', agent: false, signal,
+      headers: {
+        ...(key ? { Authorization: 'Bearer ' + key } : {}),
+        ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {})
+      }
+    }, response => {
+      const code = response.statusCode
+      if (code === 200) return resolve(response)
+      response.destroy()
+      reject(new Fault(path === '/api/health' ? 'studioService' :
+        code === 401 || code === 403 ? 'studioDenied' : code === 409 || code === 429 ? 'studioBusy' :
+        path === '/api/inference/load' ? 'studioLoad' : 'studioError'))
+    })
+    req.setTimeout(path === '/api/inference/load' ? 600_000 : 300_000, () => req.destroy())
+    // Only a refused connection means it is safe to consider starting a server.
+    req.on('error', (e: NodeJS.ErrnoException) => reject(new Fault(
+      path === '/api/health' && e.code !== 'ECONNREFUSED' ? 'studioService' : 'studioOffline')))
+    req.end(data)
+  })
+}
+
+function parse(text: string, stream = false) {
+  try {
+    const result: unknown = JSON.parse(text)
+    if (object(result) && !('error' in result && result.error)) return result
+  } catch { /* never include server data in diagnostics */ }
+  throw new Fault(stream ? 'studioStream' : 'studioService')
+}
+
+export async function studioJSON(port: number, path: Endpoint, key?: string, body?: object) {
+  const timeout = path === '/api/inference/load' ? 600_000 : path === '/api/health' ? 4000 : 20_000
+  const response = await call(port, path, key, body, AbortSignal.timeout(timeout))
+  const chunks: Buffer[] = []
+  let size = 0
+  try {
+    for await (const chunk of response) {
+      size += chunk.length
+      check(size <= 16 * 1024 * 1024, 'studioService')
+      chunks.push(chunk)
+    }
+  } catch { throw new Fault(path === '/api/health' ? 'studioService' : 'studioOffline') }
+  return parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+export async function studioHealth(port: number) {
+  const result = await studioJSON(port, '/api/health')
+  check(result.status === 'healthy' && result.service === 'Unsloth UI Backend', 'studioService')
+}
+
+export async function* studioChat(port: number, key: string, model: string, body: object,
+                                 signal: AbortSignal): AsyncGenerator<StreamEvent> {
+  const response = await call(port, '/v1/chat/completions', key, body, signal)
+  if (!response.headers['content-type']?.toLowerCase().startsWith('text/event-stream')) {
+    response.destroy()
+    throw new Fault('studioStream')
+  }
+  const queue: (string | null)[] = []
+  const parser = createParser({
+    maxBufferSize: 4 * 1024 * 1024,
+    onEvent: event => queue.push(event.data),
+    onError: () => queue.push(null)
+  })
+  let size = 0
+  let reason: string | undefined
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  for await (const chunk of response) {
+    try { parser.feed(decoder.decode(chunk, { stream: true })) }
+    catch { throw new Fault('studioStream') }
+    for (const data of queue) {
+      check(data, 'studioStream')
+      if (data === '[DONE]') {
+        check(reason, 'disconnected')
+        if (reason === 'stop') yield { kind: 'end', status: 'completed' }
+        else yield { kind: 'end', status: 'incomplete', failure: reason === 'length' ? 'length' : 'reason' }
+        return
+      }
+      const event = parse(data, true)
+      check(!event.model || event.model === model, 'studioChanged')
+      check(Array.isArray(event.choices), 'studioStream')
+      if (!event.choices.length && event.usage) continue
+      const choice = event.choices[0]
+      check(!reason && event.choices.length === 1 && object(choice) && object(choice.delta), 'studioStream')
+      const delta = choice.delta
+      check(!delta.tool_calls && choice.finish_reason !== 'tool_calls', 'tool')
+      check(!delta.refusal, 'refused')
+      if (delta.content != null) {
+        const text = delta.content
+        check(typeof text === 'string' && text.isWellFormed() && !text.includes('\0'), 'studioStream')
+        size += Buffer.byteLength(text)
+        check(size <= 4 * 1024 * 1024, 'studioStream')
+        if (text) yield { kind: 'text', text }
+      }
+      if (typeof choice.finish_reason === 'string') reason = choice.finish_reason
+    }
+    queue.length = 0
+  }
+  throw new Fault('disconnected')
+}

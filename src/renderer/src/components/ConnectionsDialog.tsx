@@ -11,8 +11,8 @@ const status: Record<PlanState, string> = {
   expired: 'Session expired', denied: 'Permission denied', unsupported: 'Plan unavailable', limited: 'Usage limit reached'
 }
 
-export function ConnectionsDialog({ initial, workspace, close }: {
-  initial: SettingsPage; workspace: Workspace; close: () => void
+export function ConnectionsDialog({ initial, workspace, close, onUse }: {
+  initial: SettingsPage; workspace: Workspace; close: () => void; onUse?: (id: string) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [protection, setProtection] = useState<'session' | 'protected'>()
@@ -25,7 +25,7 @@ export function ConnectionsDialog({ initial, workspace, close }: {
     workspace.profile?.authorization === 'oauth' ? workspace.profileId : '')
   const [issue, setIssue] = useState<Issue | null>(null)
   const api = window.chatvas
-  const keys = workspace.profiles.filter(profile => profile.authorization === 'apiKey')
+  const keys = workspace.profiles.filter(profile => profile.provider === 'openai' && profile.authorization === 'apiKey')
   const plans = workspace.profiles.filter(profile => profile.authorization === 'oauth')
   const selected = plans.find(p => p.id === account)
   const report = (error: unknown) => setIssue(publicIssue(error))
@@ -39,13 +39,23 @@ export function ConnectionsDialog({ initial, workspace, close }: {
   }, [workspace.loadProfiles])
 
   function useProfile(id: string) {
-    void workspace.chooseConnection(id)
+    if (onUse) onUse(id)
+    else if (workspace.profileId === id) workspace.refresh()
+    else workspace.chooseConnection(id, workspace.profileId === 'chatgpt' && !workspace.override && !edit)
     close()
+  }
+
+  function signedIn(id: string) {
+    if (!onUse || workspace.prefs.provider === 'chatgpt') { useProfile(id); return }
+    // Managing an account in Settings must not replace a different default.
+    setWelcome(undefined)
+    workspace.acceptCatalog(id)
+    if (workspace.profileId === id) workspace.refresh()
   }
 
   function dismiss() {
     if (signingIn) void api.cancelSignIn(undefined)
-    else if (welcome) useProfile(welcome.id)
+    else if (welcome) signedIn(welcome.id)
     else if (!busy) close()
   }
 
@@ -60,10 +70,10 @@ export function ConnectionsDialog({ initial, workspace, close }: {
       setAccount(result.profile.id)
       await workspace.loadProfiles()
       if (!result.profile.available) {
-        if (workspace.profileId === account) await workspace.chooseConnection('')
+        workspace.acceptCatalog(result.profile.id)
         setIssue('noPlan')
       } else if (result.welcome) setWelcome(result.profile)
-      else useProfile(result.profile.id)
+      else signedIn(result.profile.id)
     } catch (error) {
       report(error)
       void workspace.loadProfiles().catch(report)
@@ -75,8 +85,8 @@ export function ConnectionsDialog({ initial, workspace, close }: {
     setIssue(null)
     try {
       const { revoked } = unwrap(await api.signOut(account))
-      if (workspace.profileId === account) await workspace.chooseConnection('')
-      else await workspace.loadProfiles()
+      workspace.acceptCatalog(account)
+      await workspace.loadProfiles()
       if (!revoked) setIssue('revocation')
     } catch (error) { report(error) }
     finally { setBusy(false) }
@@ -94,7 +104,12 @@ export function ConnectionsDialog({ initial, workspace, close }: {
       const pending = api.saveKey({ label, profileId: edit === 'new' ? null : edit.id, key: key.value.trim() })
       key.value = ''
       const profile = unwrap(await pending)
-      useProfile(profile.id)
+      if (onUse) {
+        await workspace.loadProfiles()
+        workspace.acceptCatalog(profile.id)
+        void workspace.fetchModels(profile.id)
+        setEdit(null)
+      } else useProfile(profile.id)
     } catch (error) { report(error) }
     finally { setBusy(false) }
   }
@@ -104,8 +119,8 @@ export function ConnectionsDialog({ initial, workspace, close }: {
     setIssue(null)
     try {
       unwrap(await api.removeKey(id))
-      if (workspace.profileId === id) await workspace.chooseConnection('')
-      else await workspace.loadProfiles()
+      workspace.acceptCatalog(id)
+      await workspace.loadProfiles()
       setRemoving('')
     } catch (error) { report(error) }
     finally { setBusy(false) }
@@ -143,8 +158,8 @@ export function ConnectionsDialog({ initial, workspace, close }: {
           {selected.planState === 'limited' && <button className="primary" disabled={busy}
             onClick={workspace.manageUsage}>Manage usage</button>}
           {(selected.available || selected.planState === 'limited') &&
-            <button className="secondary" disabled={busy} onClick={() => useProfile(account)}>
-              {selected.available ? 'Use account' : 'Refresh models'}
+            <button className="secondary" disabled={busy} onClick={() => selected.available ? useProfile(account) : workspace.fetchModels(account)}>
+              {selected.available ? onUse ? 'Set as default' : 'Use account' : 'Refresh models'}
             </button>}
         </div>}
         {selected?.planState === 'noPlan' && <p>Continue to request permission to use your ChatGPT plan.</p>}
@@ -165,7 +180,7 @@ export function ConnectionsDialog({ initial, workspace, close }: {
           <p>Saving checks available models at api.openai.com. Sending a prompt shares it and your selected context with OpenAI.</p>
           <div className="actions">
             <button type="button" className="secondary" disabled={busy} onClick={() => { setEdit(null); setIssue(null) }}>Cancel</button>
-            <button className="primary" disabled={busy || !protection} type="submit">Save and use</button>
+            <button className="primary" disabled={busy || !protection} type="submit">{onUse ? 'Save key' : 'Save and use'}</button>
           </div>
         </form> : <>
           {keys.map(profile => <div className="profile-row" key={profile.id}>
@@ -179,7 +194,9 @@ export function ConnectionsDialog({ initial, workspace, close }: {
             </> : <>
               <button disabled={busy} onClick={() => setRemoving(profile.id)}>Remove</button>
               <button disabled={busy} onClick={() => { setEdit(profile); setIssue(null) }}>Replace key</button>
-              {profile.available && <button className="secondary" disabled={busy} onClick={() => useProfile(profile.id)}>Use</button>}
+              {profile.available && <button className="secondary" disabled={busy} onClick={() => useProfile(profile.id)}>
+                {onUse ? 'Set as default' : 'Use'}
+              </button>}
             </>}
           </div>)}
           <button className="secondary" disabled={busy} onClick={() => { setEdit('new'); setIssue(null) }}><Plus/>Add API key</button>

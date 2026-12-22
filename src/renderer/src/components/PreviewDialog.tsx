@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { ArrowUp, ShieldCheck, X } from 'lucide-react'
-import type { Message, Preview } from '../../../core/contracts'
+import { isLocal, type Message, type Preview } from '../../../core/contracts'
 
 export function PreviewDialog({ preview, messages: archive, send, close, disabled }: {
   preview: Preview; messages: Message[]; send: () => void; close: () => void; disabled: boolean
@@ -13,14 +13,14 @@ export function PreviewDialog({ preview, messages: archive, send, close, disable
   }, [])
   const { route, messages, estimate } = preview
   const ordinals = new Map(archive.map(m => [m.id, m.ordinal]))
-  const remote = route.profile.authorization !== 'none'
+  const remote = !isLocal(route.profile.id)
   return <dialog ref={dialog} aria-labelledby="preview-title" onCancel={close}>
     <header><h2 id="preview-title">Preview context</h2>
       <button className="icon" onClick={close} aria-label="Close preview"><X /></button>
     </header>
     <div className="preview-meta">
       <strong><ShieldCheck size={17}/> {route.profile.usage} · {route.profile.account ?? route.profile.label}</strong>
-      <span>{route.model} · {route.profile.destination}</span>
+      <span>{route.modelLabel ?? route.model} · {route.profile.destination}</span>
       {route.tuning && <span>{Object.entries(route.tuning).map(([k,v]) => k + ' ' + v).join(' / ')}</span>}
       {route.profile.authorization === 'oauth' && <span>Saved in Chatvas only. Uses your ChatGPT plan.</span>}
       {remote && <span>Only the messages below will be sent to OpenAI.</span>}

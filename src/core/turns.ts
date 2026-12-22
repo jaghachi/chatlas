@@ -3,7 +3,7 @@ import { buildContext } from './conversations'
 import { planContext } from './contextPlan'
 import { type Connections, type StreamEvent } from './connections'
 import { check, publicIssue } from './errors'
-import { isOpen, type AttemptRef, type Change, type Input, type Preview,
+import { isLocal, isOpen, type AttemptRef, type Change, type Input, type Preview,
   type Snapshot, type StartRequest, type TurnRequest } from './contracts'
 import type { Attempt, Progress, Repository } from './repository'
 
@@ -56,7 +56,8 @@ export class Turns {
     const route = await this.connections.resolve(request.profileId, request.model)
     if (request.tuning) {
       const { instructions: _instructions, ...settings } = request.tuning
-      const local = route.profile.authorization === 'none'
+      const local = isLocal(route.profile.id)
+      check(route.profile.id !== 'unsloth' || (settings.topK ?? 0) <= 100, 'tuning')
       check(!settings.effort || route.efforts?.includes(settings.effort), 'tuning')
       check(local || settings.topK === undefined, 'tuning')
       check(local || route.model.startsWith('gpt-4') ||
@@ -77,7 +78,7 @@ export class Turns {
   async preview(request: TurnRequest) {
     const { preview } = await this.prepare(request)
     this.review = undefined
-    if (preview.route.profile.authorization === 'none') return preview
+    if (isLocal(preview.route.profile.id)) return preview
     const stamp = hash(randomUUID())
     this.review = { stamp, digest: preview.stamp, expires: Date.now() + 10 * 60_000 }
     return { ...preview, stamp }
@@ -110,7 +111,7 @@ export class Turns {
     const raced = this.existing(request)
     if (raced) return raced
     this.available(request.conversationId)
-    if (preview.route.profile.authorization === 'none') {
+    if (isLocal(preview.route.profile.id)) {
       check(preview.stamp === request.stamp, 'changed')
     } else {
       check(request.confirmed && this.review?.stamp === request.stamp, 'consent')

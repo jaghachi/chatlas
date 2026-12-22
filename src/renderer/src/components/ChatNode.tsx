@@ -4,7 +4,7 @@ import { ChevronDown, ChevronRight, GitBranchPlus, Pencil, RefreshCw, RotateCcw,
 import { isOpen, type Message } from '../../../core/contracts'
 import { MessageText, statusLabels } from './MessageText'
 import { PinButton, selectable, setChecked, type Selection } from './ContextPicker'
-import { cardWidth } from './layout'
+import { Handles, MoveGrip, type CardControls } from './CardControls'
 import './ChatNode.css'
 
 export type NodeActions = {
@@ -14,7 +14,7 @@ export type NodeActions = {
   focusInput: () => void
 }
 
-export type CardNode = Node<NodeActions & {
+export type CardNode = Node<NodeActions & CardControls & {
   message: Message
   active: boolean
   current: boolean
@@ -32,10 +32,11 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
   const included = prompt || selection.ids.has(id)
   const g = m.generation
   const open = isOpen(m.status)
-  return <article className={`tree-card message ${m.role} ${active ? 'ancestor' : ''} ${current ? 'current' : ''}`}
-    style={{ width: cardWidth }} data-status={m.status} data-message-id={id}>
+  return <article className={`tree-card message nopan ${m.role} ${active ? 'ancestor' : ''} ${current ? 'current' : ''}`}
+    data-status={m.status} data-message-id={id}>
     <Handle type="target" position={Position.Top}/>
     <div className="byline">
+      <MoveGrip label={'message ' + m.ordinal}/>
       <div className="card-target" role="button" tabIndex={0} aria-pressed={current}
         aria-label={`Select message ${m.ordinal}`} onClick={() => choose(id)}
         onKeyDown={e => {
@@ -76,5 +77,6 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
       </button>}
     </div>
     <Handle type="source" position={Position.Bottom}/>
+    <Handles id={id} custom={data.custom} reset={data.reset}/>
   </article>
 })

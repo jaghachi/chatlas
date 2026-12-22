@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import test, { type TestContext } from 'node:test'
+import { Connections } from '../src/core/connections'
+import { Turns } from '../src/core/turns'
+import { Vault } from '../src/main/credentials/vault'
+import { validate } from '../src/main/ipc/validate'
+import { Ollama } from '../src/main/providers/ollama'
+import { Studio } from '../src/main/providers/studio'
+import { request, temporary } from './helpers'
+import { fixtureKey, studioStub } from './studioStub'
+
+async function fixture(t: TestContext) {
+  const { store, id } = temporary(t)
+  const vault = new Vault('', {
+    isEncryptionAvailable: () => false, getSelectedStorageBackend: () => 'basic_text',
+    encryptString: () => { throw new Error() }, decryptString: () => { throw new Error() }
+  })
+  const studio = new Studio(store, vault)
+  const service = await studioStub(t)
+  const connections = new Connections(store, new Ollama(), undefined, studio)
+  const turns = new Turns(store, connections, () => {})
+  t.after(() => turns.shutdown())
+  return { store, id, studio, service, connections, turns, config: { port: service.port, key: fixtureKey } }
+}
+
+test('Studio credentials are port-bound and never sent to unverified or redirecting services', async t => {
+  const { studio, service, config, store } = await fixture(t)
+  assert.throws(() => validate('connectStudio', { port: 22, key: fixtureKey }))
+  assert.throws(() => validate('connectStudio', { ...config, key: 'sk-proj-wrong-provider' }))
+  assert.throws(() => validate('saveKey', { profileId: null, label: 'Wrong key', key: fixtureKey }))
+  assert.throws(() => validate('startStudio', '8888'))
+  assert.throws(() => validate('switchStudio', { model: 'arbitrary-path', active: null }))
+  assert.throws(() => validate('switchStudio', { model: 'studio-' + '0'.repeat(64), active: null, path: 'test' }))
+  service.health = false
+  await assert.rejects(studio.connect(config), { issue: 'studioService' })
+  await assert.rejects(studio.start(config.port), { issue: 'studioService' })
+  service.health = true
+  service.redirect = true
+  await assert.rejects(studio.connect(config), { issue: 'studioService' })
+  assert.deepEqual(service.auth, [])
+  service.redirect = false
+  assert.equal(await studio.start(config.port), 'running')
+  await assert.rejects(studio.connect({ ...config, key: 'sk-unsloth-bad' }), { issue: 'studioDenied' })
+  assert.equal(studio.profile().available, false)
+  service.cached = true
+  const catalog = await studio.connect(config)
+  assert.equal(catalog.models.length, 3)
+  assert.equal(catalog.names![catalog.models[2]!], 'demo/Cached · Q4')
+  assert.equal(JSON.stringify([catalog, store.profiles()]).includes(fixtureKey), false)
+  assert.equal(JSON.stringify(catalog).includes('private'), false)
+  await assert.rejects(studio.connect({ port: config.port + 1 }), { issue: 'studioKey' })
+  service.denied = true
+  assert.equal((await studio.catalog()).issue, 'studioDenied')
+  service.closeServer()
+  assert.equal((await studio.catalog()).issue, 'studioOffline')
+  studio.forget()
+  assert.equal((await studio.catalog()).issue, 'studioKey')
+})
+
+test('Studio keeps the same downloaded file selected when it reports the inferred GGUF variant', async t => {
+  const { studio, service, config } = await fixture(t)
+  service.cached = service.localFolder = true
+  const initial = await studio.connect(config)
+  const choices = Object.entries(initial.names!)
+  assert.equal(choices.length, 4)
+  const find = (label: string) => choices.find(([, name]) => label === name)![0]
+  const cached = find('demo/Cached · Q4'), local = find('Local · Q4')
+  const loaded = await studio.switchModel(cached, initial.studio!.active)
+  assert.equal(loaded.studio?.active, cached)
+  assert.deepEqual(loaded.models.length, initial.models.length)
+  assert.equal(service.variant, 'Q4')
+  assert.equal((await studio.resolve(cached)).modelLabel, 'demo/Cached · Q4')
+  const switched = await studio.switchModel(local, cached)
+  assert.equal(switched.studio?.active, local)
+  assert.deepEqual(service.loads, ['C:\\private\\models\\snapshots\\only-Q4.gguf', 'C:\\private\\studio\\snapshots\\only-Q4.gguf'])
+  assert.equal(JSON.stringify([loaded, switched]).includes('private'), false)
+  await assert.rejects(studio.resolve(cached), { issue: 'studioChanged' })
+  service.model = 'demo/Cached'
+  const repo = (await studio.catalog()).studio!.active!
+  service.variant = 'Q8'
+  await assert.rejects(studio.resolve(repo), { issue: 'studioChanged' })
+})
+
+test('Studio switches only on an explicit, current downloaded selection and never sends on a mismatch', async t => {
+  const { studio, service, turns, id, config } = await fixture(t)
+  const catalog = await studio.connect(config)
+  const [alpha, bravo] = catalog.models as [string, string]
+  const prompt = { ...request(id), profileId: 'unsloth', model: bravo }
+  await assert.rejects(turns.preview(prompt), { issue: 'studioChanged' })
+  await assert.rejects(studio.switchModel(bravo, null), { issue: 'studioChanged' })
+  await assert.rejects(studio.switchModel('studio-' + '0'.repeat(64), alpha), { issue: 'studioChanged' })
+  service.loading = true
+  await assert.rejects(studio.switchModel(bravo, alpha), { issue: 'studioBusy' })
+  assert.deepEqual(service.loads, [])
+  service.loading = false
+  service.progress = .5
+  await assert.rejects(studio.switchModel(bravo, alpha), { issue: 'studioBusy' })
+  service.progress = null
+  service.fail = true
+  await assert.rejects(studio.switchModel(bravo, alpha), { issue: 'studioLoad' })
+  await assert.rejects(turns.preview(prompt), { issue: 'studioChanged' })
+  service.fail = false
+  const gate = Promise.withResolvers<void>()
+  service.holdLoad = gate.promise
+  const switching = studio.switchModel(bravo, alpha)
+  try {
+    await t.waitFor(() => assert.equal(service.loads.length, 2))
+    service.progress = .51
+    assert.equal(await studio.progress(), 51)
+    await assert.rejects(studio.switchModel(alpha, bravo), { issue: 'studioBusy' })
+  } finally { gate.resolve() }
+  assert.equal((await switching).studio!.active, bravo)
+  assert.equal(await studio.progress(), null)
+  assert.deepEqual(service.loads, ['studio-b', 'studio-b'])
+  service.context = null
+  await assert.rejects(turns.preview(prompt), { issue: 'unknownBudget' })
+  service.context = 4096
+  service.loaded = 'different'
+  await assert.rejects(turns.preview(prompt), { issue: 'studioChanged' })
+  service.loaded = undefined
+  const { stamp } = await turns.preview(prompt)
+  const start = { ...prompt, stamp, operationId: randomUUID() }
+  validate('start', start)
+  assert.throws(() => validate('start', { ...start, confirmed: true }))
+  service.model = 'studio-a'
+  await assert.rejects(turns.start(start), { issue: 'studioChanged' })
+  assert.deepEqual(service.requests, [])
+  assert.deepEqual(turns.open(id).messages, [])
+})
+
+test('Studio streams UTF-8 as local, keeps the chosen context and cannot be switched mid-reply', async t => {
+  const { studio, config, turns, id, service, store } = await fixture(t)
+  const { models } = await studio.connect(config)
+  const [first, second] = models as [string, string]
+  const prompt = { ...request(id), profileId: 'unsloth', model: first, tuning: { limit: 500, topK: 13, effort: 'low' } }
+  const { stamp } = await turns.preview(prompt)
+  const start = { ...prompt, stamp, operationId: randomUUID() }
+  const ref = await turns.start(start)
+  for (let i = 0; i < 150 && store.hasOpen(id); i++) await new Promise(resolve => setTimeout(resolve, 10))
+  const reply = store.read(id).messages.at(-1)!
+  assert.equal(reply.id, ref.answerId)
+  assert.equal(reply.text, 'Hello 🌱 from Studio')
+  assert.equal(reply.generation?.model, 'Alpha')
+  assert.equal(reply.status, 'completed')
+  assert.deepEqual(service.requests[0], { model: 'studio-a', messages: [{ role: 'user', content: 'First' }], stream: true,
+    top_k: 13, reasoning_effort: 'low', max_tokens: 500, enable_tools: false, enabled_tools: [], max_tool_calls_per_message: 0 })
+  const follow = { ...prompt, targetId: ref.answerId, text: '[slow]' }
+  const next = await turns.start({ ...follow, operationId: randomUUID(), stamp: (await turns.preview(follow)).stamp })
+  for (let i = 0; i < 150 && !turns.open(id).live?.text; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  await assert.rejects(studio.switchModel(second, first), { issue: 'studioBusy' })
+  assert.deepEqual(service.loads, [])
+  turns.cancel(next)
+  assert.equal(store.read(id).messages.at(-1)?.status, 'cancelled')
+  assert.equal(service.requests[1]?.messages.length, 3)
+})

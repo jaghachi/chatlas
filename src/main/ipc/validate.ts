@@ -1,4 +1,4 @@
-import type { Method, Requests } from '../../core/contracts'
+import { isLocal, type Method, type Requests } from '../../core/contracts'
 import { check } from '../../core/errors'
 
 function record(value: unknown, keys: string[], optional: string[] = []): asserts value is Record<string, unknown> {
@@ -11,8 +11,25 @@ const uuid = (value: unknown) => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
 const coordinate = (value: unknown) => typeof value === 'number' && Math.abs(value) < 10_000_000
 const receipt = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+const port = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= 1024 && value <= 65535
+const studioModel = (value: unknown) => typeof value === 'string' && /^studio-[a-f0-9]{64}$/.test(value)
+
+function validateSize(size: unknown, draft = false) {
+  record(size, [], ['width', 'height'])
+  check(Object.keys(size).length > 0)
+  for (const [key, value] of Object.entries(size)) {
+    const min = key === 'width' ? 400 : draft ? 240 : 164
+    check(typeof value === 'number' && Number.isInteger(value) && value >= min && value <= 2400)
+  }
+}
+
+function validatePoint(point: unknown) {
+  record(point, ['x','y'])
+  check(coordinate(point.x) && coordinate(point.y))
+}
 
 function validateModel(value: Record<string, unknown>) {
+  if (value.profileId === 'unsloth') return check(studioModel(value.model), 'studioChanged')
   check(value.profileId === 'ollama' || uuid(value.profileId), 'profile')
   check(typeof value.model === 'string' && value.model.length <= 240
     && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*(\/[a-zA-Z0-9][a-zA-Z0-9_.-]*)*(:[a-zA-Z0-9][a-zA-Z0-9_.+-]*)?$/.test(value.model), 'missing')
@@ -61,6 +78,8 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'create':
     case 'profiles':
     case 'protection':
+    case 'forgetStudio':
+    case 'studioProgress':
     case 'cancelSignIn':
     case 'manageUsage':
       check(value === undefined)
@@ -77,12 +96,24 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       record(value, ['profileId', 'enablePlan'])
       check((uuid(value.profileId) || (value.profileId === null && !value.enablePlan)) && typeof value.enablePlan === 'boolean')
       break
+    case 'startStudio':
+      check(port(value))
+      break
+    case 'connectStudio':
+      record(value, ['port'], ['key'])
+      check(port(value.port))
+      if ('key' in value) check(typeof value.key === 'string' && /^sk-unsloth-[\x21-\x7e]{1,1000}$/.test(value.key), 'studioKey')
+      break
+    case 'switchStudio':
+      record(value, ['model', 'active'])
+      check(studioModel(value.model) && (value.active === null || studioModel(value.active)))
+      break
     case 'saveKey':
       record(value, ['profileId', 'label', 'key'])
       check(value.profileId === null || uuid(value.profileId))
       check(typeof value.label === 'string' && value.label.trim() === value.label &&
         /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._()-]{0,39}$/u.test(value.label) &&
-        !/sk-/i.test(value.label) && typeof value.key === 'string' &&
+        !/sk-/i.test(value.label) && typeof value.key === 'string' && !/^sk-unsloth-/i.test(value.key) &&
         /^[\x21-\x7e]{10,1024}$/.test(value.key) && !value.label.includes(value.key), 'keyFormat')
       break
     case 'budget':
@@ -90,7 +121,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       validateModel(value)
       break
     case 'models':
-      check(value === 'ollama' || uuid(value), 'profile')
+      check(isLocal(value) || uuid(value), 'profile')
       break
     case 'select':
       record(value, ['conversationId', 'messageId'])
@@ -99,9 +130,24 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'saveView': {
       record(value, ['conversationId', 'view'])
       check(uuid(value.conversationId))
-      record(value.view, ['collapsed', 'positions', 'viewport'], ['pinned', 'autoSummary'])
+      record(value.view, ['collapsed', 'positions', 'viewport'], ['pinned', 'autoSummary', 'sizes', 'draft'])
       if ('pinned' in value.view) validateIds(value.view.pinned)
       if ('autoSummary' in value.view) check(typeof value.view.autoSummary === 'boolean')
+      if ('draft' in value.view) {
+        const draft = value.view.draft
+        record(draft, ['parentId'], ['size', 'position'])
+        check(draft.parentId === null || uuid(draft.parentId))
+        if ('size' in draft) validateSize(draft.size, true)
+        if ('position' in draft) validatePoint(draft.position)
+      }
+      if ('sizes' in value.view) {
+        const sizes = value.view.sizes
+        check(sizes && typeof sizes === 'object' && !Array.isArray(sizes) && Object.keys(sizes).length <= 50000)
+        for (const [id, size] of Object.entries(sizes)) {
+          check(uuid(id))
+          validateSize(size)
+        }
+      }
       const { collapsed, positions, viewport } = value.view
       check(Array.isArray(collapsed) && collapsed.length <= 50000 && collapsed.every(uuid))
       check(positions && typeof positions === 'object' && !Array.isArray(positions))
@@ -109,8 +155,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       check(entries.length <= 50000)
       for (const [id, point] of entries) {
         check(uuid(id))
-        record(point, ['x','y'])
-        check(coordinate(point.x) && coordinate(point.y))
+        validatePoint(point)
       }
       if (viewport !== null) {
         record(viewport, ['x','y','zoom'])
@@ -121,7 +166,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     }
     case 'preview':
     case 'start': {
-      const remote = typeof value === 'object' && value && 'profileId' in value && value.profileId !== 'ollama'
+      const remote = typeof value === 'object' && value && 'profileId' in value && !isLocal(value.profileId)
       record(value, ['conversationId','targetId','action','text','model','profileId',
         ...(method === 'start' ? ['operationId','stamp', ...(remote ? ['confirmed'] : [])] : [])],
         ['contextIds','summaryIds','tuning'])

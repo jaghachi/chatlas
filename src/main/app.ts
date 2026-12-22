@@ -7,6 +7,7 @@ import { installBridge } from './ipc'
 import { SQLiteStore } from './storage'
 import { Vault } from './credentials/vault'
 import { OpenAIConnections } from './providers/openai'
+import { Studio } from './providers/studio'
 import { Responses } from './providers/responses'
 import { Accounts } from './credentials/accounts'
 import { OAuth } from './credentials/oauth'
@@ -69,7 +70,8 @@ export function runDesktop(provider: Provider) {
     const vault = new Vault(join(app.getPath('userData'), 'credentials'), safeStorage)
     const accounts = new Accounts(store, vault, new OAuth(url => shell.openExternal(url)))
     cloud = new OpenAIConnections(store, vault, new Responses(), accounts)
-    const connections = new Connections(store, provider, cloud)
+    const studio = new Studio(store, vault)
+    const connections = new Connections(store, provider, cloud, studio)
     turns = new Turns(store, connections, change => {
       if (!window || window.isDestroyed()) return
       const contents = window.webContents
@@ -87,7 +89,7 @@ export function runDesktop(provider: Provider) {
     })
     window.on('closed', () => { window = null })
     protectWindow(window, dev)
-    installBridge(window, url, store, connections, cloud, turns)
+    installBridge(window, url, store, connections, cloud, turns, studio)
     await window.loadURL(url)
   }).catch(() => {
     dialog.showErrorBox('Chatvas could not open', 'Check the app installation and access to your local data directory. Your archive has not been reset.')

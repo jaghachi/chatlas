@@ -42,6 +42,31 @@ test('1,000 messages: branch selection, typing, streaming, panning and layout co
     const initial = await metrics()
     t.diagnostic('Initial visible cards: ' + visible + '. Tree layout timings in ms: ' + initial.join(', '))
     assert.ok(visible > 1 && visible < 1000)
+    const marker = button(page, 'Center message input')
+    const selected = button(page, 'Selected node #12')
+    assert.ok((await marker.boundingBox())!.width >= 20)
+    const centerOf = async (selector: string) => {
+      const graph = await page.locator('.graph').boundingBox()
+      const card = await page.locator(selector).boundingBox()
+      assert.ok(graph && card)
+      assert.ok(Math.abs(card.x + card.width / 2 - graph.x - graph.width / 2) < 2)
+      assert.ok(Math.abs(card.y + card.height / 2 - graph.y - graph.height / 2) < 2)
+    }
+    // Pan well away from the composer so the virtualized draft must remount.
+    await page.fill('textarea', 'Keep this draft')
+    const map = await page.locator('.canvas-map svg').boundingBox()
+    assert.ok(map)
+    await page.mouse.click(map.x + map.width - 7, map.y + map.height - 7)
+    await page.locator('.draft-node').waitFor({ state: 'detached' })
+    await marker.click()
+    await t.waitFor(() => centerOf('.draft-node'))
+    await page.locator('textarea:focus').waitFor()
+    assert.equal(await page.inputValue('textarea'), 'Keep this draft')
+    await selected.press('Enter')
+    await t.waitFor(() => centerOf('.tree-card.current'))
+    assert.equal(await page.locator('.tree-card.current').getAttribute('data-message-id'), turns[5]!.answerId)
+    await page.locator('textarea').waitFor()
+    await page.waitForTimeout(250)
     const switches = []
     for (const index of [6,5,6,5,6,5]) {
       const id = turns[index]!.answerId
