@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { type AttemptRef, type Catalog, type Change, type Conversation, type Issue, type Preview,
   type Profile, type Result, type Snapshot, type TurnRequest, type View, isLocal, isOpen } from '../../core/contracts'
 import { Fault, publicIssue } from '../../core/errors'
+import { catalogLifetime, excludeModel } from '../../core/capabilities'
 import { usePreferences } from './preferences'
 
 export function unwrap<T>(result: Result<T>): T {
@@ -39,8 +40,19 @@ export function useWorkspace() {
   const profileId = override ?? prefs.provider ?? 'chatgpt'
   const [catalogs, setCatalogs] = useState<Record<string, Catalog | undefined>>({})
   const catalog = catalogs[profileId]
-  const legacy = profileId === 'ollama' ? localStorage.getItem('chatvas.model') : null
-  const model = legacy && catalog?.models.includes(legacy) ? legacy : catalog?.models[0] ?? ''
+  // Expire remote choices without initiating a background account lookup.
+  useEffect(() => {
+    const timers: number[] = []
+    for (const [id, list] of Object.entries(catalogs)) {
+      if (isLocal(id) || !list?.refreshedAt || !list.models.length) continue
+      const remaining = list.refreshedAt + catalogLifetime - Date.now()
+      timers.push(window.setTimeout(() => {
+        setCatalogs(previous => previous[id] !== list ? previous : { ...previous,
+          [id]: { ...list, models: [], issue: 'expiredCatalog' } })
+      }, remaining > catalogLifetime ? 0 : Math.max(0, remaining)))
+    }
+    return () => timers.forEach(timer => window.clearTimeout(timer))
+  }, [catalogs])
   const pending = useRef(new Map<string, symbol>())
   const [refreshingIds, setRefreshingIds] = useState(new Set<string>())
   const [switching, setSwitching] = useState(false)
@@ -78,7 +90,11 @@ export function useWorkspace() {
     pending.current.delete(id)
     setRefreshingIds(new Set(pending.current.keys()))
     setCatalogs(previous => ({ ...previous, [id]: result }))
-    if (result) setProfiles(previous => previous.map(p => p.id === id ? result.profile : p))
+    // Studio's profile describes its saved credential. An offline cache
+    // disables inference without hiding the credential management controls.
+    if (result && !(result.cached && id === 'unsloth')) {
+      setProfiles(previous => previous.map(p => p.id === id ? result.profile : p))
+    }
   }, [])
 
   const fetchModels = useCallback(async (id: string) => {
@@ -159,6 +175,22 @@ export function useWorkspace() {
     const cleanup = api.subscribe(change => {
       latest.current.set(change.conversationId, change)
       setSnapshot(previous => previous ? applyChange(previous, change) : null)
+      if (change.invalidated && change.failure) {
+        const id = change.invalidated
+        const issue = change.failure
+        setCatalogs(previous => {
+          const last = previous[id]
+          if (!last) return previous
+          return { ...previous, [id]: { profile: { ...last.profile, available: false }, models: [], issue,
+            refreshedAt: last.refreshedAt } }
+        })
+      } else if (change.unavailable) {
+        const { profileId, model } = change.unavailable
+        setCatalogs(previous => {
+          const current = previous[profileId]
+          return current ? { ...previous, [profileId]: excludeModel(current, model) } : previous
+        })
+      }
       // A provider failure can pause a plan or expire its grant. Re-read
       // only local profile metadata, never refetch or switch the catalog.
       if (change.failure && !isOpen(change.status)) void loadProfiles().catch(report)
@@ -275,7 +307,7 @@ export function useWorkspace() {
     setConversations(conversations)
     if (current.current) await open(current.current.id)
   }
-  return { reload, snapshot, conversations, catalog, model, issue, setIssue, manageUsage, prefs, override,
+  return { reload, snapshot, conversations, catalog, issue, setIssue, manageUsage, prefs, override,
     saveCanvas: (canvas: typeof prefs.canvas) => { if (!save({ canvas })) setIssue('storage') },
     profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, acceptCatalog,
     fetchModels, refreshingIds, refreshing: refreshingIds.has(profileId), switching, switchStudio, loadProgress,

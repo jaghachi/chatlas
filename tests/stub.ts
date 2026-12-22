@@ -4,6 +4,8 @@ import type { Input } from '../src/core/contracts'
 
 interface StubRequest {
   model: string
+  options: { num_ctx: number; num_predict?: number }
+  think?: string | boolean
   messages: Input[]
   stream: boolean
   shift: boolean
@@ -14,7 +16,9 @@ interface StubRequest {
 export function stub(t: TestContext) {
   const state = {
     requests: [] as StubRequest[], aborts: 0, redirect: false, redirected: 0, missing: false, tags: 0,
-    offline: false, shows: 0, pause: undefined as Promise<void> | undefined, digest: '0'
+    offline: false, shows: 0, pause: undefined as Promise<void> | undefined, digest: '0',
+    context: 8192 as number | null, names: ['test:1','test:2','test:cloud'],
+    efforts: new Map<string, string[]>()
   }
   const server = createServer(async (req, res) => {
     const parts = []
@@ -27,13 +31,17 @@ export function stub(t: TestContext) {
         res.writeHead(307, { Location: 'http://127.0.0.1:11434/forbidden' }).end()
         return
       }
-      res.end(JSON.stringify({ models: state.missing ? [] : ['test:1','test:2','test:cloud'].map((name, i) => ({
+      res.end(JSON.stringify({ models: state.missing ? [] : state.names.map((name, i) => ({
         name, model: name, digest: (i === 0 ? state.digest : String(i)).repeat(64), size: 56789012, capabilities: ['completion']
       })) }))
+    } else if (req.url === '/api/ps' && req.method === 'GET') {
+      res.end(JSON.stringify({ models: [] }))
     } else if (req.url === '/api/show' && req.method === 'POST') {
       state.shows++
       if (state.pause) await state.pause
-      res.end(JSON.stringify({ capabilities: ['completion'], model_info: { 'general.architecture': 'test', 'test.context_length': 8192 } }))
+      const values = state.efforts.get(body.model)
+      res.end(JSON.stringify({ capabilities: ['completion'], model_info: { 'general.architecture': 'test', 'test.context_length': state.context },
+        ...(values && { thinking: { values, default: values[0] } }) }))
     } else if (req.url === '/api/chat' && req.method === 'POST') {
       const request: StubRequest = body
       state.requests.push(request)

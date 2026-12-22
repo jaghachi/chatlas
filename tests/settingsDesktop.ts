@@ -6,6 +6,125 @@ import type { Requests } from '../src/core/contracts'
 import { button, desktop, send, settled, temporaryProfile } from './harness'
 import { fixtureKey, studioStub } from './studioStub'
 import { stub } from './stub'
+import { SQLiteStore } from '../src/main/storage'
+import { pending } from './helpers'
+
+test('a prior implicit model survives a reordered catalog and a failed runtime check disables generation', async t => {
+  const dir = temporaryProfile(t)
+  const service = await stub(t)
+  const store = new SQLiteStore(join(dir, 'chatvas.sqlite'))
+  try {
+    const attempt = pending(store.create())
+    attempt.route = { ...attempt.route, model: 'test:2', modelLabel: 'Old display name' }
+    store.commit({ attempt, selectionAtStart: null, newPrompt: { text: 'Existing prompt', parentId: null } })
+    store.save({ ...attempt, status: 'completed', text: 'Existing reply' })
+  } finally { store.close() }
+  const { page, close } = await desktop(dir)
+  try {
+    await page.getByRole('meter').waitFor()
+    const picker = page.getByLabel('Model', { exact: true })
+    assert.equal(await picker.inputValue(), 'test:2')
+    await page.fill('.composer textarea', 'Preserve this draft')
+    service.context = null
+    await picker.selectOption('test:1')
+    await button(page, 'Configure model').waitFor()
+    assert.ok(await button(page, 'Send').isDisabled())
+    assert.equal(service.requests.length, 0)
+    assert.equal(await page.inputValue('.composer textarea'), 'Preserve this draft')
+  } finally { await close() }
+})
+
+test('sending on a branch-specific model never changes an implicit sibling selection', async t => {
+  const service = await stub(t)
+  const { page, close } = await desktop(temporaryProfile(t))
+  try {
+    const picker = page.getByLabel('Model', { exact: true })
+    await send(page, 'Original')
+    await settled(page, 2)
+    await button(page, 'Answer again').click()
+    await settled(page, 3)
+    await button(page, 'Model settings').click()
+    await page.getByLabel('Apply to').selectOption({ label: 'This branch' })
+    await page.getByLabel('Preferred model').selectOption('test:2')
+    await button(page, 'Done').click()
+    await send(page, 'Branch only')
+    await settled(page, 5)
+    assert.equal(service.requests.at(-1)?.model, 'test:2:local')
+    await button(page, 'Fit to view').click()
+    await page.locator('.tree-card').nth(1).getByText('Branch here').click()
+    assert.equal(await picker.inputValue(), 'test:1')
+  } finally { await close() }
+})
+
+test('unknown context can be configured, persisted and reset without changing the model or reply limit', async t => {
+  const dir = temporaryProfile(t)
+  const service = await stub(t)
+  service.context = null
+  service.efforts.set('test:1:local', ['low', 'deep_v2'])
+  const first = await desktop(dir)
+  try {
+    const { page } = first
+    await page.getByText('Context window unknown.', { exact: false }).waitFor()
+    await page.fill('.composer textarea', 'Keep my draft')
+    assert.equal(await button(page, 'Send').isDisabled(), true)
+    await button(page, 'Configure model').click()
+    const dialog = page.getByRole('dialog', { name: 'Model settings' })
+    const context = dialog.getByLabel('Manual context window')
+    await context.fill('-1')
+    assert.ok(await context.evaluate(input => !(input as HTMLInputElement).validity.valid))
+    await context.fill('300000')
+    await dialog.getByLabel('Max output tokens').fill('1234')
+    await dialog.getByLabel('Reasoning effort').selectOption('deep_v2')
+    await dialog.getByText('Capabilities and discovery details').click()
+    const details = await dialog.locator('.discovery').innerText()
+    assert.match(details, /3 returned · 2 compatible/)
+    assert.match(details, /test:cloud/)
+    assert.match(details, /Manual/)
+    await button(page, 'Done').click()
+    await page.getByRole('meter').waitFor()
+    assert.equal(await page.getByRole('meter').getAttribute('aria-valuemax'), '298766')
+    await button(page, 'Send').click()
+    await settled(page, 2)
+    assert.equal(service.requests[0]?.options.num_ctx, 300000)
+    assert.equal(service.requests[0]?.options.num_predict, 1234)
+    assert.equal(service.requests[0]?.think, 'deep_v2')
+  } finally { await first.close() }
+
+  service.names.unshift('test:0')
+  const restored = await desktop(dir)
+  try {
+    const { page } = restored
+    const model = page.getByLabel('Model', { exact: true })
+    await page.getByRole('meter').waitFor()
+    assert.equal(await model.inputValue(), 'test:1')
+    await page.fill('.composer textarea', 'Do not discard')
+    await button(page, 'Model settings').click()
+    assert.equal(await page.getByLabel('Manual context window').inputValue(), '300000')
+    assert.equal(await page.getByLabel('Max output tokens').inputValue(), '1234')
+    assert.equal(await page.getByLabel('Reasoning effort').inputValue(), 'deep_v2')
+    await button(page, 'Reset to automatic').click()
+    assert.equal(await page.getByLabel('Max output tokens').inputValue(), '1234')
+    await button(page, 'Done').click()
+    await button(page, 'Configure model').waitFor()
+    assert.equal(await button(page, 'Send').isDisabled(), true)
+    service.names = ['test:2']
+    service.context = 64000
+    await button(page, 'Refresh models').click()
+    await model.locator('option[disabled][value="test:1"]').waitFor({ state: 'attached' })
+    assert.equal(await model.inputValue(), 'test:1')
+    assert.equal(await button(page, 'Send').isDisabled(), true)
+    await model.selectOption('test:2')
+    await page.getByRole('meter').waitFor()
+    assert.equal(await page.getByRole('meter').getAttribute('aria-valuemax'), '61952')
+    assert.equal(await page.inputValue('.composer textarea'), 'Do not discard')
+    assert.equal(await button(page, 'Send').isEnabled(), true)
+    await button(page, 'Model settings').click()
+    assert.equal(await page.getByLabel('Reasoning effort').count(), 0)
+    assert.equal(await page.getByLabel('Max output tokens').inputValue(), '')
+    await button(page, 'Done').click()
+    assert.equal(service.requests.length, 1)
+  } finally { await restored.close() }
+})
 
 test('Chatlas keeps an explicit profile and delivers updates only to active bridge subscribers', async t => {
   const dir = temporaryProfile(t)
@@ -259,10 +378,12 @@ test('chat model overrides win over default changes and a Studio model change ca
   try {
     const model = page.getByLabel('Model', { exact: true })
     await model.selectOption('test:2')
+    assert.equal(await model.inputValue(), 'test:2')
     await button(page, 'Settings').click()
     await button(page, 'Models').click()
     const settings = page.locator('dialog.preferences')
     await settings.getByLabel('Preferred model').selectOption('test:1')
+    assert.equal(await model.inputValue(), 'test:2')
     await button(page, 'Connections').click()
     await settings.getByLabel('Local port').fill(String(service.port))
     await settings.getByLabel('Studio API key').fill(fixtureKey)

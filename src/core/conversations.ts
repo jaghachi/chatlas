@@ -1,5 +1,6 @@
 import type { ContextBudget, ContextInput, Input, Message, TurnRequest, View } from './contracts'
 import { check } from './errors'
+import { framing } from './capabilities'
 
 // Rows must be in creation order. A strictly earlier parent also proves acyclicity.
 export function indexMessages(messages: readonly Message[], conversationId: string) {
@@ -89,14 +90,27 @@ export function buildContext(messages: readonly Message[], request: TurnRequest,
 
 const encoder = new TextEncoder()
 export function inputCost(input: Input) {
-  return encoder.encode(input.content).length + 64
+  return encoder.encode(input.content).length + framing.message
+}
+
+// Only reuse a count for exactly the immutable history prefix which the
+// provider measured. No draft, synthetic system guidance or summary can
+// qualify just because its text happens to look similar.
+export function measuredPrefix(inputs: readonly Input[], budget: ContextBudget) {
+  const prefix = budget.measured
+  if (!prefix || prefix.ids.length > inputs.length || !prefix.ids.every((id, i) => {
+    const message = inputs[i] as ContextInput
+    return message.id === id && !message.summaryOf && message.role !== 'system'
+  })) return
+  return prefix
 }
 
 export function measureContext(inputs: readonly Input[], route: ContextBudget) {
   const { context, reserve, overhead } = route
   check([context, reserve, overhead].every(Number.isSafeInteger)
     && context > reserve && reserve > 0 && overhead >= 0, 'unknownBudget')
-  // Conservative byte-level bound for text, plus role framing, model defaults
-  // and a fixed safety margin. The adapter also disables server-side clipping.
-  return inputs.reduce((total, m) => total + inputCost(m), overhead + 256)
+  // The measured prefix already includes role formatting and the template.
+  const prefix = measuredPrefix(inputs, route)
+  return inputs.slice(prefix?.ids.length ?? 0).reduce((total, m) =>
+    total + inputCost(m), (prefix?.tokens ?? overhead) + framing.safety)
 }

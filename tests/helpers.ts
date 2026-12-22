@@ -9,7 +9,7 @@ import { SQLiteStore } from '../src/main/storage'
 import type { Attempt } from '../src/core/repository'
 
 export const route: Route = {
-  profile: { ...LOCAL, available: true }, model: 'fixture:local', digest: 'abc',
+  profile: { ...LOCAL, available: true }, model: 'test:1', digest: 'abc',
   context: 8192, reserve: 1024, overhead: 100
 }
 

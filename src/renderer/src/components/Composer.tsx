@@ -1,6 +1,6 @@
 import { useState, type RefObject } from 'react'
 import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, Eye, KeyRound, LoaderCircle, Pencil, RefreshCw, Server, Settings2, Square, UserRound, X } from 'lucide-react'
-import { isLocal, issues, type ContextBudget, type TurnRequest } from '../../../core/contracts'
+import { isLocal, issues, type ContextBudget, type Issue, type TurnRequest } from '../../../core/contracts'
 import { ContextMeter } from './ContextMeter'
 import type { Workspace } from '../workspace'
 import { Controls } from './Controls'
@@ -16,6 +16,7 @@ interface Props {
   input: RefObject<HTMLTextAreaElement | null>
   request: TurnRequest
   budget: ContextBudget | null | undefined
+  budgetIssue?: Issue
   setText: (text: string) => void
   cancelEdit: () => void
   retry: boolean
@@ -23,7 +24,7 @@ interface Props {
   submit: (mode: 'preview' | 'send') => void
 }
 
-export default function Composer({ org, workspace, input, request, budget, setText, cancelEdit, retry, submit, openSettings }: Props) {
+export default function Composer({ org, workspace, input, request, budget, budgetIssue, setText, cancelEdit, retry, submit, openSettings }: Props) {
   const { issue, catalog, control, refresh, refreshing, setIssue, working,
     profiles, profile, profileId, chooseConnection } = workspace
   const { model } = org
@@ -37,23 +38,27 @@ export default function Composer({ org, workspace, input, request, budget, setTe
   const modelName = catalog?.names?.[model] ?? (studio && model ? 'Unavailable model' : model)
   const answering = request.action === 'answer'
   const editing = request.action === 'edit'
-  const missing = !org.ready
+  const missing = !org.ready || !!budgetIssue
   const blocked = missing || working || !!live || (!answering && !request.text.trim())
   const limited = profile?.planState === 'limited'
-  const notice = issue ?? catalog?.issue ?? (limited ? 'planLimit' : plan && !profile?.available ? 'signIn' :
-    !profile && profiles.length ? 'profile' : studio && !profile?.available ? 'studioKey' :
-    catalog && model && !catalog.models.includes(model) ? studio ? 'studioChanged' : local ? 'missing' : 'cloudModel' : null)
+  const unavailable = catalog && model && !catalog.models.includes(model)
+  const notice = issue ?? (catalog?.issue === 'unknownBudget' ? null : catalog?.issue) ??
+    (limited ? 'planLimit' : plan && !profile?.available ? 'signIn' :
+      !profile && profiles.length ? 'profile' : studio && !profile?.available ? 'studioKey' :
+      unavailable ? 'cloudModel' : catalog && (!studio || model === catalog.studio?.active) ? org.budgetIssue ?? budgetIssue : null)
   const signIn = plan && (notice === 'signIn' || notice === 'signInExpired' || notice === 'signInInvalid' ||
     notice === 'signInAccount' || notice === 'signInDenied')
-  const manage = !local && (!profile?.available || notice === 'keyInvalid')
+  const manage = !local && (!profile?.available || notice === 'keyInvalid' || notice === 'apiDenied')
   const label = answering ? (retry ? 'Retry' : 'Answer again') : (editing ? 'Edit and send' : 'Send')
   return <div className="composer-area">
     {live?.saveFailed && <div className="notice" role="alert">
       <AlertCircle/>{issues.recovery}<button onClick={() => control(live)}>Retry save</button>
     </div>}
     {notice && <div className="notice" role="alert">
-      <AlertCircle/><span>{issues[notice]}</span>
+      <AlertCircle/><span>{catalog?.cached && 'Cached catalog. '}{issues[notice]}</span>
       {notice === 'planLimit' ? <button className="primary" onClick={workspace.manageUsage}>Manage usage</button>
+        : (notice === 'unknownBudget' || notice === 'tuning') && catalog ?
+          <button onClick={() => setControls(true)}>Configure model</button>
         : signIn ? <button onClick={() => setSettings('settings')}>{profile ? 'Sign in again' : 'Sign in'}</button>
         : studio ? <button onClick={openSettings}>Studio settings</button>
         : issue ? <button className="icon" aria-label="Dismiss error" onClick={() => setIssue(null)}><X/></button>
@@ -64,7 +69,7 @@ export default function Composer({ org, workspace, input, request, budget, setTe
       <span>Refresh models to resume with {connectionName}.</span><button onClick={refresh}>Load models</button>
     </div>}
     {studio && catalog?.studio && <StudioSwitch workspace={workspace} catalog={catalog} model={model}/>}
-    {org.ready && workspace.snapshot && <ContextMeter snapshot={workspace.snapshot} request={request} budget={budget}
+    {!missing && workspace.snapshot && <ContextMeter snapshot={workspace.snapshot} request={request} budget={budget}
       disabled={working} review={() => submit('preview')}/>}
     <div className="composer">
       {editing && <div className="edit-heading">
@@ -103,10 +108,7 @@ export default function Composer({ org, workspace, input, request, budget, setTe
         <label className="picker model" title={modelName || 'Model'}>
           <Cpu/><span>{modelName || (refreshing ? 'Checking…' : 'No models')}</span><ChevronDown/>
           <select aria-label="Model" value={model} disabled={!catalog?.models.length || refreshing || working || workspace.switching}
-            onChange={e => {
-              const scope = org.scopes.at(-1)!
-              org.update(org.preferred(scope) ? scope : request.conversationId, e.target.value)
-            }}>
+            onChange={e => org.update(org.pickerScope, e.target.value)}>
             {!catalog?.models.includes(model) && <option value={model} disabled>{model ? modelName + ' (missing)' : 'Choose a model'}</option>}
             {catalog?.models.map(name => <option value={name} key={name}>{catalog.names?.[name] ?? name}
               {catalog.studio?.active === name && ' · Active'}</option>)}
@@ -129,7 +131,7 @@ export default function Composer({ org, workspace, input, request, budget, setTe
     <div className="destination">
       <span className={missing ? 'dot' : 'dot online'} />
       <span>{profile?.destination ?? (plan ? 'ChatGPT plan · Sign in required' : 'Choose a connection to send')}</span>
-      {local ? <span className="privacy"><Check size={13}/> Local only</span>
+      {local ? <span className="privacy"><Check size={13}/> {profileId === 'lmstudio' ? 'LM Studio server' : 'Local only'}</span>
         : profile && <strong className="privacy">{plan && !profile.available ? 'ChatGPT plan' : profile.usage}</strong>}
       {plan && profile && <button className="usage-link" onClick={workspace.manageUsage}>Manage usage</button>}
     </div>

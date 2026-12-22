@@ -85,7 +85,7 @@ BEGIN SELECT RAISE(ABORT, 'Closed attempt'); END;
 // Called in the same exclusive startup transaction as crash recovery.
 export function migrate(db: DatabaseSync) {
   const version = db.prepare('PRAGMA user_version').get()!.user_version
-  check(version === 0 || version === 1 || version === 2 || version === 3, 'storage')
+  check(version === 0 || version === 1 || version === 2 || version === 3 || version === 4, 'storage')
   if (version === 0) {
     db.exec(schema)
     db.prepare('INSERT INTO profiles VALUES (?,?,?,?,?,?,?,NULL,0)').run(
@@ -109,7 +109,7 @@ export function migrate(db: DatabaseSync) {
       PRAGMA user_version = 2;
     `)
   }
-  if (version !== 3) {
+  if (version < 3) {
     db.exec(`
       ALTER TABLE workspace ADD COLUMN organizer TEXT NOT NULL DEFAULT '{"folders":{},"chats":{}}';
       ALTER TABLE conversations ADD COLUMN importedProject TEXT;
@@ -122,6 +122,15 @@ export function migrate(db: DatabaseSync) {
         FOREIGN KEY(conversationId,messageId) REFERENCES messages(conversationId,id)
       ) STRICT;
       PRAGMA user_version = 3;
+    `)
+  }
+  if (version < 4) {
+    db.exec(`
+      CREATE TABLE model_catalogs (
+        profileId TEXT PRIMARY KEY, scope TEXT NOT NULL, refreshedAt INTEGER NOT NULL,
+        data TEXT NOT NULL, checksum TEXT NOT NULL
+      ) STRICT;
+      PRAGMA user_version = 4;
     `)
   }
 }

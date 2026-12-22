@@ -2,9 +2,10 @@ import { createParser, type EventSourceMessage } from 'eventsource-parser'
 import type { StreamEvent } from '../../core/connections'
 import type { Input, Issue, Tuning } from '../../core/contracts'
 import { check, Fault } from '../../core/errors'
+import { positive } from '../../core/capabilities'
 import { object } from '../guards'
 import { API, discardBody, json, request, type Transport } from './http'
-import { apiModels, planModels } from './models'
+import { apiModels, planModels, type Exclusion } from './models'
 
 function failure(value: unknown, plan: boolean, status?: number): Issue {
   const error = object(value) && object(value.error) ? value.error : value
@@ -194,7 +195,9 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean): AsyncGe
         const issue = refused || reason === 'content_filter' ? 'refused'
           : !completed ? (reason === 'max_output_tokens' ? 'length' : 'reason')
           : !text.trim() ? 'empty' : undefined
-        yield { kind: 'end', status: issue ? 'incomplete' : 'completed', failure: issue, reportedModel }
+        const inputTokens = object(response.usage) && positive(response.usage.input_tokens)
+        yield { kind: 'end', status: issue ? 'incomplete' : 'completed', failure: issue, reportedModel,
+          ...(inputTokens && { inputTokens }) }
         return
       }
       // Lifecycle events and hidden reasoning never become visible text.
@@ -207,12 +210,36 @@ export class Responses {
   constructor(private readonly transport: Transport = fetch) {}
 
   async models(token: string, signal: AbortSignal, plan = false) {
-    const response = await request(this.transport, API + '/models', {
-      method: 'GET', headers: { Authorization: 'Bearer ' + token }, signal
-    }, 20_000)
-    await accepted(response, plan)
-    const body = await json(response, 'catalog')
-    return plan ? planModels(body) : apiModels(body)
+    return (await this.discover(token, signal, plan)).choices
+  }
+
+  async discover(token: string, signal: AbortSignal, plan: boolean) {
+    const rows: unknown[] = []
+    const cursors = new Set<string>()
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
+    let query = ''
+    for (;;) {
+      const response = await request(this.transport, API + '/models' + query, {
+        method: 'GET', headers: { Authorization: 'Bearer ' + token }, signal: deadline
+      }, 20_000)
+      await accepted(response, plan)
+      const body = await json(response, 'malformedCatalog')
+      const page = plan ? body.models : body.data
+      check(Array.isArray(page) && !body.error, 'malformedCatalog')
+      for (const row of page) rows.push(row)
+      if (plan || body.has_more === undefined || body.has_more === false) break
+      const cursor = body.last_id
+      check(body.has_more === true && page.length && typeof cursor === 'string' && cursor.length &&
+        cursor.length <= 512 && cursor.isWellFormed() && !cursors.has(cursor), 'malformedCatalog')
+      cursors.add(cursor)
+      query = '?after=' + encodeURIComponent(cursor)
+    }
+    const excluded: Exclusion[] = []
+    const choices = plan ? planModels({ models: rows }, excluded) : apiModels({ data: rows }, excluded)
+    // A malformed catalog might reflect the submitted credential in a
+    // normally public field. Never persist or forward reflected secrets.
+    if (token.length >= 10) check(!JSON.stringify([choices, excluded]).includes(token), 'malformedCatalog')
+    return { choices, excluded, returned: rows.length }
   }
 
   async *stream(token: string, model: string, input: readonly Input[], signal: AbortSignal, plan = false, tuning?: Tuning) {
@@ -220,9 +247,10 @@ export class Responses {
     const response = await request(this.transport, API + '/responses', {
       method: 'POST', signal,
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ model, input: input.map(({ role, content }) => ({ role, content })), stream: true, store: false,
+      body: JSON.stringify({ model, input: input.map(({ role, content }) =>
+        ({ role: plan && role === 'system' ? 'developer' : role, content })), stream: true, store: false,
         reasoning: tuning?.effort ? { effort: tuning.effort } : undefined,
-        max_output_tokens: tuning?.limit, temperature: tuning?.temperature, top_p: tuning?.topP })
+        ...(!plan && { max_output_tokens: tuning?.limit, temperature: tuning?.temperature, top_p: tuning?.topP }) })
     }, 10 * 60_000)
     await accepted(response, plan)
     // The ChatGPT plan route can omit Content-Type on a valid SSE response.

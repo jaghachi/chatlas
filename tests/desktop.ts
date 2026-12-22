@@ -264,10 +264,12 @@ test('one Send or Enter starts a remote request, preview remains optional and ca
         id, label: i ? 'Test plan' : 'Test key', provider: 'openai', destination: 'fixture.invalid',
         authorization: i ? 'oauth' : 'apiKey', available: true, usage: 'Test', account: i ? 'Account 1' : null
       }))
-      for (const name of ['profiles','models','preview','start']) ipcMain.removeHandler('chatlas:' + name)
+      for (const name of ['profiles','models','budget','preview','start']) ipcMain.removeHandler('chatlas:' + name)
+      ipcMain.handle('chatlas:budget', () => ({ ok: true, value: { context: 8000, reserve: 100, overhead: 0 } }))
       ipcMain.handle('chatlas:profiles', () => ({ ok: true, value: profiles }))
       ipcMain.handle('chatlas:models', (_, id) => ({ ok: true, value: {
-        profile: profiles.find(p => p.id === id), models: ['test-model'], issue: null
+        profile: profiles.find(p => p.id === id), models: ['test-model'], issue: null,
+        capabilities: { 'test-model': { endpoint: 'responses', providerContext: 8000 } }
       } }))
       ipcMain.handle('chatlas:preview', (_, req: TurnRequest) => ({ ok: true, value: {
         route: { profile: profiles.find(p => p.id === req.profileId), model: req.model, reserve: 100, context: 8000 },

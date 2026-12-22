@@ -314,7 +314,7 @@ test('plan limits and unavailable grants never silently retry or change billing'
     calls++
     if (url === API + '/models') {
       if (limited) return Response.json({ detail: 'private' }, { status: 403 })
-      return Response.json({ models: [{ slug: 'gpt-6.1-sol', visibility: 'list', display_name: 'Sol' }] })
+      return Response.json({ models: [{ slug: 'gpt-6.1-sol', visibility: 'list', display_name: 'Sol', context_window: 500000 }] })
     }
     limited = true
     const error = { code: 'subscription_sharing_usage_limit_exceeded' }

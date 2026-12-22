@@ -33,7 +33,8 @@ function App() {
   const path = useMemo(() => ancestry(new Map(messages?.map(m => [m.id, m])), selectedId), [messages, selectedId])
   const org = useOrganization(workspace, path.map(m => m.id))
   const { model, tuning } = org
-  const budget = useBudget(workspace.catalog, model)
+  const inspection = useBudget(workspace.catalog, model, snapshot?.live ? -1 : snapshot?.sequence, tuning)
+  const budgetIssue = inspection && !inspection.ok ? inspection.issue : undefined
   const settings = Object.keys(tuning).length ? { tuning } : {}
   const selected = path.at(-1)
   const editing = selected?.role === 'user' && Object.hasOwn(drafts, selected.id)
@@ -172,7 +173,8 @@ function App() {
       <DraftContent value={<>
         <DraftBody key={scope} messages={snapshot.messages} selection={selection} parent={parent}
           action={action} instructions={!!tuning.instructions}/>
-        <Composer org={org} input={input} workspace={workspace} request={request} budget={budget} retry={!!retry}
+        <Composer org={org} input={input} workspace={workspace} request={request} retry={!!retry}
+          budget={inspection?.ok ? inspection.value : undefined} budgetIssue={budgetIssue}
           openSettings={() => setShowSettings(true)}
           setText={text => setDrafts(previous => ({ ...previous, [key]: text }))}
           cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={mode => void send(request, mode)}/>
@@ -180,7 +182,7 @@ function App() {
         <Tree key={id} conversationId={id} messages={snapshot.messages} selectedId={selectedId}
           view={snapshot.view} saveView={saveView} select={navigate} showTree={tree} defaults={workspace.prefs.canvas}
           parentId={parent?.id ?? null} selection={selection} edit={edit} answer={answer} focusInput={focusInput}
-          busy={!!snapshot.live || working || !org.ready}/>
+          busy={!!snapshot.live || working || !org.ready || !!budgetIssue}/>
       </DraftContent>
     </main>
     {!workspace.prefs.provider && <FirstConnection workspace={workspace}/>}

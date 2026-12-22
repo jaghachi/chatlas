@@ -10,7 +10,8 @@ export async function studioStub(t: TestContext) {
     loaded: undefined as string | undefined, loading: false, fail: false, cached: false, redirect: false,
     requests: [] as { model: string; messages: Input[]; stream: boolean; max_tokens: number; enable_tools: boolean }[],
     loads: [] as string[], auth: [] as string[], aborts: 0, progress: null as number | null,
-    holdLoad: undefined as Promise<void> | undefined, localFolder: false, variant: null as string | null
+    holdLoad: undefined as Promise<void> | undefined, localFolder: false, variant: null as string | null,
+    extraStatus: {} as Record<string, unknown>, holdStatus: undefined as Promise<void> | undefined
   }
   const server = createServer(async (req, res) => {
     const parts: Buffer[] = []
@@ -38,9 +39,10 @@ export async function studioStub(t: TestContext) {
     ] })
     if (req.url === '/v1/models') return send({ data: state.model ?
       [{ id: state.loaded ?? state.model, owned_by: 'local', object: 'model' }] : [] })
+    if (req.url === '/api/inference/status' && state.holdStatus) await state.holdStatus
     if (req.url === '/api/inference/status') return send({
       active_model: state.model, gguf_variant: state.variant, loading: state.loading ? ['pending'] : [], context_length: state.context,
-      supports_reasoning: true, reasoning_style: 'reasoning_effort'
+      supports_reasoning: true, reasoning_style: 'reasoning_effort', ...state.extraStatus
     })
     if (req.url === '/api/inference/load-progress') return send({
       phase: state.progress === null ? null : 'mmap', fraction: state.progress

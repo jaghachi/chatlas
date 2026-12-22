@@ -1,5 +1,6 @@
 import { request, type IncomingMessage } from 'node:http'
 import { createParser } from 'eventsource-parser'
+import { positive } from '../../core/capabilities'
 import type { StreamEvent } from '../../core/connections'
 import { check, Fault } from '../../core/errors'
 import { object, studioPort } from '../guards'
@@ -7,7 +8,7 @@ import { object, studioPort } from '../guards'
 type Endpoint = '/api/health' | '/api/models/local' | '/api/models/cached-gguf' | '/api/models/cached-models'
   | `/api/models/gguf-variants?repo_id=${string}`
   | '/api/inference/status' | '/api/inference/load' | '/v1/models' | '/v1/chat/completions'
-  | '/api/inference/load-progress'
+  | '/api/inference/load-progress' | '/api/v1/models'
 
 // No renderer-provided URLs, proxy resolution, redirects, cookies or automatic retries.
 function call(port: number, path: Endpoint, key?: string, body?: object, signal?: AbortSignal) {
@@ -64,7 +65,7 @@ export async function studioHealth(port: number) {
   check(result.status === 'healthy' && result.service === 'Unsloth UI Backend', 'studioService')
 }
 
-export async function* studioChat(port: number, key: string, model: string, body: object,
+export async function* studioChat(port: number, key: string | undefined, model: string, body: object,
                                  signal: AbortSignal): AsyncGenerator<StreamEvent> {
   const response = await call(port, '/v1/chat/completions', key, body, signal)
   if (!response.headers['content-type']?.toLowerCase().startsWith('text/event-stream')) {
@@ -79,6 +80,7 @@ export async function* studioChat(port: number, key: string, model: string, body
   })
   let size = 0
   let reason: string | undefined
+  let inputTokens: number | undefined
   const decoder = new TextDecoder('utf-8', { fatal: true })
   for await (const chunk of response) {
     try { parser.feed(decoder.decode(chunk, { stream: true })) }
@@ -87,12 +89,13 @@ export async function* studioChat(port: number, key: string, model: string, body
       check(data, 'studioStream')
       if (data === '[DONE]') {
         check(reason, 'disconnected')
-        if (reason === 'stop') yield { kind: 'end', status: 'completed' }
-        else yield { kind: 'end', status: 'incomplete', failure: reason === 'length' ? 'length' : 'reason' }
+        if (reason === 'stop') yield { kind: 'end', status: 'completed', inputTokens }
+        else yield { kind: 'end', status: 'incomplete', inputTokens, failure: reason === 'length' ? 'length' : 'reason' }
         return
       }
       const event = parse(data, true)
       check(!event.model || event.model === model, 'studioChanged')
+      if (object(event.usage)) inputTokens = positive(event.usage.prompt_tokens) ?? inputTokens
       check(Array.isArray(event.choices), 'studioStream')
       if (!event.choices.length && event.usage) continue
       const choice = event.choices[0]

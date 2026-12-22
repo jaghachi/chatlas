@@ -4,7 +4,7 @@ Map your conversations.
 
 Chatlas is a local-first visual AI workspace for branching conversations, managing context, and exploring ideas across multiple AI models.
 
-Branch from any completed reply, compare answers side by side and choose what the next model sees. Each draft has its own context controls, connection picker and model settings. Use a local model with Ollama or Unsloth Studio, or connect an OpenAI API key or ChatGPT account.
+Branch from any completed reply, compare answers side by side and choose what the next model sees. Each draft has its own context controls, connection picker and model settings. Use Ollama, LM Studio or Unsloth Studio, or connect an OpenAI API key or ChatGPT account.
 
 ![A Chatlas draft with a pinned question, one summarized answer, one full answer and the live context meter](docs/images/branch-context.png)
 
@@ -30,10 +30,12 @@ On first launch, choose a default connection. **ChatGPT OAuth** is preselected. 
 | Section | What you can change |
 | --- | --- |
 | **Connections** | Set the default for new conversations and existing chats that follow it. Manage ChatGPT accounts and separate API keys, check Ollama or connect Studio. |
-| **Models** | Pick a connection, refresh its models and choose a preferred model. Set instructions, output limit, reasoning effort and sampling options where supported. The composer’s model settings let you override these for a folder, chat or branch. |
+| **Models** | Pick a connection, refresh its models and choose a preferred model. Check the context window and set instructions, output limit, reasoning effort and sampling options where supported. The composer’s model settings let you override generation defaults for a folder, chat or branch. |
 | **Canvas** | Set node width, automatic height limit, starting zoom, branch spacing and minimap width. Existing manual sizes and saved views take priority. |
 
 Changing the **Connection** picker in a draft saves a choice for that conversation, including after restart. Select **Use global default** to follow future default changes again. A missing or signed-out connection leaves sending disabled until you reconnect or choose another connection. Reopening a cloud conversation does not contact the provider. Choose **Load models** to resume after a restart.
+
+In **Settings → Models**, expand **Capabilities and discovery details** for the source of each limit, last successful refresh and reasons for missing models. If you see **Context window unknown**, enter the verified window for this model and connection in **Manual context window**. **Reset to automatic** removes the override and leaves generation preferences intact. A manual value changes the planning budget. Only Ollama receives a context size with the request. See the [discovery and budgeting report](docs/chatlas/model-discovery.md) for provider differences.
 
 ## Get started locally
 
@@ -42,7 +44,11 @@ Changing the **Connection** picker in a draft saves a choice for that conversati
 3. Open the app, or [run it from source](#run-from-source). Check **Local · Ollama** and select a model. Use **Refresh models** after installing or removing one.
 4. Type a question. **Preview context** shows the ordered messages, model, destination, estimated input and reply allowance. **Send** starts a streamed reply. Press Enter to send or Shift+Enter for a new line.
 
-If Ollama is stopped, you can still browse conversations and edit drafts. Start the service and select **Reconnect**. If a model disappears, choose an installed model explicitly. The app refuses cloud aliases, models without verified text and context support, and models with built-in example conversations. It requires Ollama's explicit `:local` source selector. An older installation that rejects this selector may need an update.
+If Ollama is stopped, you can still browse conversations and edit drafts. Start the service and select **Reconnect**. If a model disappears, choose an installed model explicitly. The app refuses cloud aliases, models without verified text support and models with built-in example conversations. It requires Ollama's explicit `:local` source selector. An older installation that rejects this selector may need an update.
+
+## Connect to LM Studio
+
+Start the LM Studio server on `127.0.0.1:1234` and load a text model in LM Studio. Chatlas supports the unauthenticated loopback endpoint. Choose **Settings → Connections → Check LM Studio**, then choose the loaded instance in **Models** or the draft picker. If your server requires authentication, Chatlas will show a connection error. To keep processing on this computer, check the model location and disable [LM Link](https://lmstudio.ai/docs/developer/core/lmlink). Refresh after loading or reconfiguring an instance.
 
 ## Connect to Unsloth Studio
 
@@ -51,7 +57,7 @@ If Ollama is stopped, you can still browse conversations and edit drafts. Start 
 3. Create a key in Studio’s API settings, paste it into **Studio API key**, and select **Test and save**. Re-enter the key when changing ports. The form accepts Studio keys only. **Remove key** disconnects Chatlas and leaves Studio and your conversations intact.
 4. Choose **Local · Unsloth Studio** for a conversation or as your default. Refresh the model list to browse downloaded models. If the preferred model differs from the active one, review the current model and select **Switch to …**. This changes the shared Studio backend and may interrupt other clients. Chatlas blocks switching during its own Studio replies.
 
-Studio handles model discovery, loading and generation. Chatlas uses its loopback API and never scans model directories. Opening a chat never requests a model switch. Before sending, Chatlas verifies the active local model and the context size Studio reports. If Studio does not report a usable context limit, choose another model. After an offline, permission or load error, check Studio, refresh models and retry the draft. Chatlas does not retry a prompt on another model.
+Studio handles model discovery, loading and generation. Chatlas uses its loopback API and never scans model directories. Opening a chat never requests a model switch. Before sending, Chatlas verifies the active local model and the context size Studio reports. If Studio omits the window, enter the size you verified in Studio. After an offline, permission or load error, check Studio, refresh models and retry the draft. Chatlas does not retry a prompt on another model.
 
 ## Connect to OpenAI
 
@@ -62,7 +68,7 @@ Open **Settings → Connections → Manage accounts**. You can also choose **Add
 | **OpenAI API · separately billed** | Select **Add API key**, name the profile and enter your key. Choose **Save key** in Settings, or **Save and use** from the draft picker. Each profile has its own key. Replace or remove it from Settings. The selected API project pays for inference. |
 | **ChatGPT plan** | Select **Continue with ChatGPT** and approve the connection in your system browser. Plan usage requires an eligible account, workspace and explicit permission. A signed-in account can have plan access disabled. Select that account and continue again to request permission. **Manage usage** opens ChatGPT settings for plan limits and credits. |
 
-Choose the connection and model for your **next** reply. Selecting a remote profile looks up available models. That lookup sends no messages and generates no reply. The app shows a conservative subset of compatible models with a known context budget. Leave secrets out of profile names and chat messages. Chatlas accepts API keys through the connection form and does not read them from the environment.
+Choose the connection and model for your **next** reply. Selecting a remote profile looks up available models. That lookup sends no messages and generates no reply. The picker requires evidence of streaming text support on the Responses API. ChatGPT plan and API key connections have separate catalogs and limits. Leave secrets out of profile names and chat messages. Chatlas accepts API keys through the connection form and does not read them from the environment.
 
 **Send**, Enter, **Answer again**, **Regenerate** and **Retry** send immediately to the selected connection unless the request uses an AI summary. For a remote connection, OpenAI receives the prompt, selected history and any applicable instructions, including inherited folder instructions and notes. Checked local replies can be shared this way. Use the **Preview context** eye button to inspect the exact request, destination and estimated size. Requests with AI summaries always pause for review.
 
@@ -101,7 +107,7 @@ The highlighted path determines where a reply goes. The checkboxes determine whi
 
 ### Manage context as a conversation grows
 
-The meter above the text box updates as you type or change the model, reply limit or selected history. It shows a conservative input estimate and how much room remains after reserving space for the reply. Hover for the window size and reply allowance. The estimate uses UTF-8 bytes plus formatting and safety margins, so it can be higher than the provider's token count.
+The meter above the text box updates as you type or change the model, window, reply limit or selected history. Hover for instructions, history, selected context, draft, formatting, provider input limits and reply allowance. Chatlas reuses the provider’s token count for matching history when available. The rest uses UTF-8 bytes plus formatting and safety margins, so it can exceed the provider's count. With **Provider default**, Chatlas reserves reply space for planning and leaves the output parameter unset.
 
 - **Pin** a completed message on a card or in **Context** to include it in full on every branch of this conversation, even after **Clear** or a restart. Unpin it to make it optional again. Pins also go to a newly selected connection.
 - **Auto-summarize older messages** is on by default. Above 85% of the input budget, Chatlas starts shortening older history, keeping the latest exchange in full when possible. The setting is saved per conversation. If the result still exceeds the budget, sending stops and your draft stays intact.
@@ -169,7 +175,7 @@ npm run test:performance
 
 ## Architecture
 
-Electron main owns the TypeScript turn engine, `node:sqlite` archive, credential vault and provider connections. A sandboxed preload exposes a fixed set of operations and a change subscription through `window.chatlas`. The main process checks the sending window, frame, document and payload. Schema 3 adds the organizer and ChatGPT import mappings to the earlier archive and registration tables.
+Electron main owns the TypeScript turn engine, `node:sqlite` archive, credential vault and provider connections. A sandboxed preload exposes a fixed set of operations and a change subscription through `window.chatlas`. The main process checks the sending window, frame, document and payload. Schema 4 adds a per-connection catalog cache to the earlier archive, registration, organizer and import tables. A temporary discovery failure can reuse validated metadata for up to 24 hours. Local generation still requires a live runtime check.
 
 React Flow renders separate prompts, replies and a draft. The [custom layout](src/renderer/src/components/layout.ts) reserves space for subtrees and positions cards from the roots down. Folding changes visibility while keeping hidden descendants available for branch moves and context selection.
 

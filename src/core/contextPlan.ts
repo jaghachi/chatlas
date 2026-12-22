@@ -1,6 +1,7 @@
 import type { ContextBudget, ContextInput, Message } from './contracts'
 import { type buildContext, inputCost, measureContext } from './conversations'
 import { summarize } from './summaries'
+import { inputBudget } from './capabilities'
 
 type Context = ReturnType<typeof buildContext>
 type Segment = { kind: 'branch' | 'older' | 'full'; nodes: Message[] }
@@ -101,7 +102,7 @@ function assemble(context: Context, budget: ContextBudget, cutoff: number, limit
 // The meter can report an overflow. Preview and send must reject it. The
 // original archive, system instructions and final prompt are never shortened.
 export function planContext(context: Context, budget: ContextBudget) {
-  const available = budget.context - budget.reserve
+  const available = inputBudget(budget)
   const limit = Math.max(120, Math.min(840, Math.floor(available * 0.14)))
   let plan = assemble(context, budget, 0, limit)
   if (!context.auto || plan.estimate <= available * 0.85) return plan

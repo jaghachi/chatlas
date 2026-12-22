@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { ArrowUp, LoaderCircle, PencilLine, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { isLocal, issues, type Message, type Preview } from '../../../core/contracts'
 import { publicIssue } from '../../../core/errors'
+import { inputBudget } from '../../../core/capabilities'
 import { summaryInstruction } from '../../../core/modelSummaries'
 import { unwrap } from '../workspace'
 import { Modal } from './Controls'
@@ -19,7 +20,7 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
   const slots = useMemo(() => messages.filter(m => m.modelSummary), [messages])
   const slotIndex = useMemo(() => new Map(slots.map((m, i) => [m, i])), [slots])
   const sources = slots.reduce((n, m) => n + m.summaryOf!.length, 0)
-  const over = estimate + route.reserve - route.context
+  const over = estimate - inputBudget(route)
   const empty = !messages.at(-1)?.content.trim()
   const original = (ids: string[]) => ids.map(id => {
     const m = byId.get(id)!
@@ -60,7 +61,7 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
         {route.profile.authorization === 'oauth' && <span>Saved in Chatlas only. Uses your ChatGPT plan.</span>}
         {remote && <span>{slots.length ? 'OpenAI receives the summaries in place of the originals in this request.' :
           'Only the messages below will be sent to OpenAI.'}</span>}
-        {!edits && <span>Estimated input ≤ {estimate.toLocaleString()} tokens · {route.reserve.toLocaleString()} reserved for reply · {route.context.toLocaleString()} context</span>}
+        {!edits && <span>Estimated input ≤ {estimate.toLocaleString()} tokens · {inputBudget(route).toLocaleString()} input budget · {route.reserve.toLocaleString()} reserved for reply · {route.context.toLocaleString()} context</span>}
       </>}
     </div>
     {!summaryRequests && slots.length > 0 && <div className="summary-review">

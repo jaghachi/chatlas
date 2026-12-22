@@ -1,11 +1,13 @@
 import { LOCAL, type Provider, type StreamEvent } from '../../core/connections'
-import type { Input, Route } from '../../core/contracts'
-import { Fault, check } from '../../core/errors'
+import type { Capabilities, Catalog, Input, Issue, Route } from '../../core/contracts'
+import { modelBudget, positive } from '../../core/capabilities'
+import { Fault, check, publicIssue } from '../../core/errors'
 import { modelName, object } from '../guards'
 import { loopback, metadata, parseObject, type Transport } from './loopback'
+import { chatControls, localLevels, publicLabel, supportsChat } from './localMetadata'
 
 function localName(name: unknown): name is string {
-  return modelName(name) && !/(^|[:/._-])cloud([:/._-]|$)/i.test(name)
+  return modelName(name) && publicLabel(name) && !/(^|[:/._-])cloud([:/._-]|$)/i.test(name)
 }
 
 function remote(model: Record<string, unknown>) {
@@ -13,12 +15,14 @@ function remote(model: Record<string, unknown>) {
     || (object(model.details) && (model.details.remote_host || model.details.remote_model)))
 }
 
-function installed(entry: unknown): entry is { name: string; digest: string } {
+interface Tag { name: string; digest: string; capabilities?: string[] | null }
+
+function installed(entry: unknown): entry is Tag {
   return object(entry) && !remote(entry) && localName(entry.name)
     && (!entry.model || entry.model === entry.name)
     && typeof entry.digest === 'string' && /^[0-9a-f]{64}$/i.test(entry.digest)
-    && typeof entry.size === 'number' && entry.size > 0
-    && (entry.capabilities === undefined || (Array.isArray(entry.capabilities) && entry.capabilities.includes('completion')))
+    && positive(entry.size) !== undefined && supportsChat(entry)
+    && (entry.capabilities == null || (Array.isArray(entry.capabilities) && entry.capabilities.includes('completion')))
 }
 
 // Ollama accepts an explicit source suffix, e.g. qwen2.5:0.5b:local.
@@ -28,22 +32,37 @@ function localRef(name: string) {
   return name + ':local'
 }
 
-function budget(info: Record<string, unknown>) {
+function describe(info: Record<string, unknown>, entry: Tag, runtimeContext?: number) {
+  check(!remote(info), 'remote')
+  const features = info.capabilities ?? entry.capabilities
+  check(Array.isArray(features), 'malformedCatalog')
+  check(features.includes('completion') && supportsChat(info), 'unsupported')
+  // Model-supplied example conversations would silently add unpreviewed history.
+  check(info.messages === undefined || (Array.isArray(info.messages) && !info.messages.length), 'unsupported')
   const metadata = info.model_info
   const architecture = object(metadata) && metadata['general.architecture']
   const trained = object(metadata) && typeof architecture === 'string' ? metadata[architecture + '.context_length'] : undefined
-  const served = info.serving_context_length
   const details = object(info.details) ? info.details.context_length : undefined
+  const capacity = positive(trained) ?? positive(details)
   const configured = typeof info.parameters === 'string'
     ? Number(info.parameters.match(/^num_ctx\s+(\d+)\s*$/m)?.[1]) : undefined
-  const limits = [served, trained, details, configured].filter((x): x is number =>
-    typeof x === 'number' && Number.isSafeInteger(x) && x > 0)
-  check(limits.length, 'unknownBudget')
-  const context = Math.min(...limits, 16384)
-  const reserve = Math.min(2048, Math.floor(context / 4))
-  const overhead = [info.template, info.system].reduce<number>((n, value) =>
-    n + (typeof value === 'string' ? Buffer.byteLength(value) : 0), 0)
-  return { context, reserve, overhead }
+  const thinking = object(info.thinking) ? info.thinking : {}
+  const effort = (v: unknown) => typeof v === 'boolean' ? String(v) : v
+  const efforts = localLevels(Array.isArray(thinking.values) ? thinking.values.map(effort) : undefined)
+  const defaultEffort = effort(thinking.default)
+  const capabilities: Capabilities = {
+    ...chatControls(features.includes('vision'), features.includes('tools'), info), endpoint: 'ollama', structured: true,
+    architecture: capacity, maxContext: capacity, runtimeContext,
+    // Ollama's localServingContextLength resolves the current server/model
+    // defaults. Request options.num_ctx can override them up to the model's
+    // own window. /api/ps reports the allocation for a running instance.
+    defaultContext: positive(info.serving_context_length) ?? positive(configured), efforts,
+    defaultEffort: typeof defaultEffort === 'string' && efforts?.includes(defaultEffort) ? defaultEffort : undefined
+  }
+  // The Go template program is never sent to the tokenizer. The shared
+  // per-message framing estimate covers role separators and delimiters.
+  const overhead = typeof info.system === 'string' ? Buffer.byteLength(info.system) : 0
+  return { digest: entry.digest, overhead, capabilities, efforts, ...modelBudget(capabilities, true) }
 }
 
 function decode(decoder: TextDecoder, bytes?: Uint8Array) {
@@ -95,9 +114,11 @@ export async function* parseOllama(chunks: AsyncIterable<Uint8Array>): AsyncGene
       }
     } else check(record.done, 'stream')
     if (record.done) {
-      if (record.done_reason === 'stop') yield { kind: 'end', status: 'completed', reportedModel }
+      const inputTokens = positive(record.prompt_eval_count)
+      const usage = inputTokens ? { inputTokens } : {}
+      if (record.done_reason === 'stop') yield { kind: 'end', status: 'completed', reportedModel, ...usage }
       else yield {
-        kind: 'end', status: 'incomplete', reportedModel,
+        kind: 'end', status: 'incomplete', reportedModel, ...usage,
         failure: record.done_reason === 'length' ? 'length' : 'reason'
       }
       return
@@ -113,31 +134,90 @@ export class Ollama implements Provider {
   private async tags() {
     const response = await metadata(this.transport, '/api/tags', null)
     check(Array.isArray(response.models), 'provider')
-    return response.models.filter(installed)
+    return response.models
   }
 
   async models() {
-    const tags = await this.tags()
-    return Array.from(new Set(tags.map(tag => tag.name))).sort()
+    return (await this.catalog()).models
+  }
+
+  private async running() {
+    // Older servers can omit this endpoint. Do not mistake an unrelated or
+    // replaced model's loaded context for the requested tag's allocation.
+    const ps = await metadata(this.transport, '/api/ps', null).catch(() => null)
+    const windows = new Map<string, number>()
+    for (const row of ps && Array.isArray(ps.models) ? ps.models : []) {
+      if (!object(row) || remote(row) || typeof row.digest !== 'string') continue
+      const size = positive(row.context_length)
+      const name = row.name ?? row.model
+      if (size && localName(name)) windows.set(name + '/' + row.digest, size)
+    }
+    return windows
+  }
+
+  private async describe(entry: Tag, windows: Map<string, number>) {
+    const info = await metadata(this.transport, '/api/show', { model: localRef(entry.name) })
+    return describe(info, entry, windows.get(entry.name + '/' + entry.digest))
+  }
+
+  async catalog(): Promise<Catalog> {
+    const excluded: NonNullable<Catalog['excluded']> = []
+    const unavailable = (issue: Issue, returned?: number): Catalog =>
+      ({ profile: { ...LOCAL }, models: [], issue, excluded, returned })
+    try {
+      const tags = await this.tags()
+      const candidates = new Map<string, Tag>()
+      let failure: Issue | undefined
+      for (const tag of tags) {
+        if (installed(tag)) candidates.set(tag.name, tag)
+        else {
+          const id = object(tag) && modelName(tag.name) && publicLabel(tag.name) ? tag.name : '(invalid tag)'
+          const cloud = object(tag) && (remote(tag) || id !== '(invalid tag)' && !localName(id))
+          const incompatible = object(tag) &&
+            (Array.isArray(tag.capabilities) && !tag.capabilities.includes('completion') || !supportsChat(tag))
+          if (!cloud && !incompatible) failure = 'malformedCatalog'
+          excluded.push({ id, reason: cloud ? 'Cloud-backed model on a local connection.' :
+            incompatible ? 'Requires streaming text completion.' : 'Incomplete or invalid local tag.' })
+        }
+      }
+      const windows = candidates.size ? await this.running() : new Map<string, number>()
+      const queue = candidates.values()
+      const capabilities: Record<string, Capabilities> = Object.create(null)
+      const worker = async () => {
+        for (const entry of queue) {
+          try { capabilities[entry.name] = (await this.describe(entry, windows)).capabilities }
+          catch (error) {
+            const issue = publicIssue(error, 'offline')
+            if (issue !== 'remote' && issue !== 'unsupported') failure = issue
+            excluded.push({ id: entry.name, reason: issue === 'remote' ? 'Cloud-backed model on a local connection.' :
+              issue === 'unsupported' ? 'Requires text completion without preset messages.' : 'Unable to inspect this tag. Refresh to retry.' })
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(4, candidates.size) }, worker))
+      const models = Object.keys(capabilities).sort()
+      if (!models.length) return unavailable(failure ?? 'missing', tags.length)
+      return { profile: { ...LOCAL, available: true }, models, capabilities, returned: tags.length, excluded,
+        efforts: Object.fromEntries(models.map(id => [id, capabilities[id]!.efforts ?? []])),
+        issue: failure ? 'malformedCatalog' : null }
+    } catch (error) { return unavailable(publicIssue(error, 'offline')) }
   }
 
   async inspect(model: string) {
-    const ref = localRef(model)
-    const entry = (await this.tags()).find(tag => tag.name === model)
+    check(localName(model), 'remote')
+    const entry = (await this.tags()).filter(installed).find(tag => tag.name === model)
     check(entry, 'missing')
-    const info = await metadata(this.transport, '/api/show', { model: ref })
-    check(!remote(info), 'remote')
-    check(Array.isArray(info.capabilities) && info.capabilities.includes('completion'), 'unsupported')
-    // Model-supplied example conversations would silently add unpreviewed history.
-    check(info.messages === undefined || (Array.isArray(info.messages) && !info.messages.length), 'unsupported')
-    return { digest: entry.digest, ...budget(info) }
+    return this.describe(entry, await this.running())
   }
 
   async *stream(route: Route, messages: readonly Input[], signal: AbortSignal) {
     check(route.profile.destination === LOCAL.destination && route.profile.id === LOCAL.id, 'profile')
+    const level = route.tuning?.effort
     const body = {
-      model: localRef(route.model), messages, stream: true, think: false,
-      truncate: false, shift: false, options: { num_ctx: route.context, num_predict: route.reserve,
+      model: localRef(route.model), messages, stream: true,
+      ...(level && route.efforts?.includes(level) && { think: level === 'true' ? true : level === 'false' ? false : level }),
+      truncate: false, shift: false, options: { num_ctx: route.context,
+        ...(route.tuning?.limit && { num_predict: route.tuning.limit }),
         ...(route.tuning && { temperature: route.tuning.temperature, top_p: route.tuning.topP, top_k: route.tuning.topK }) }
     }
     const response = await this.transport('/api/chat', body, signal)

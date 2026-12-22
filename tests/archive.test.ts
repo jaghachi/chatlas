@@ -29,7 +29,7 @@ test('versioned archive restores selection, sibling order, model snapshots, view
   assert.deepEqual(snapshot.messages.map(m => m.text), ['👋 π', 'Hello', 'Hi'])
   const db = new DatabaseSync(filename)
   db.exec("UPDATE profiles SET label='New profile'")
-  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 3)
+  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 4)
   assert.equal(db.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok')
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
   db.close()
@@ -113,7 +113,7 @@ test('restart interrupts streaming and pending attempts once with no automatic r
   assert.equal(reopen().read(id).messages.length, 2)
 })
 
-for (const version of [1, 2]) test(`schema ${version} upgrades preserve the archive across two opens`, t => {
+for (const version of [1, 2, 3]) test(`schema ${version} upgrades preserve the archive across two opens`, t => {
   const { store, id, filename, reopen } = temporary(t)
   const a = pending(id)
   store.commit({ attempt: a, newPrompt: { parentId: null, text: 'Original question' }, selectionAtStart: null })
@@ -122,8 +122,8 @@ for (const version of [1, 2]) test(`schema ${version} upgrades preserve the arch
   const snapshot = store.read(id)
   const profileId = randomUUID()
   const ref = randomUUID()
-  const host = version === 2 ? store.hostId() : null
-  if (version === 2) {
+  const host = version >= 2 ? store.hostId() : null
+  if (version >= 2) {
     store.saveRegistration({ ...a.route.profile, id: profileId, provider: 'openai', authorization: 'oauth' },
       { profileId, clientId: 'fixture', subjectHash: 'fixture', state: 'disconnected', welcomed: 1 }, ref)
   }
@@ -132,7 +132,8 @@ for (const version of [1, 2]) test(`schema ${version} upgrades preserve the arch
   // share the same base tables, triggers and view JSON.
   {
     using db = new DatabaseSync(filename)
-    db.exec(`
+    db.exec(`DROP TABLE model_catalogs; PRAGMA user_version = ${version}`)
+    if (version < 3) db.exec(`
       DROP TABLE imported_nodes;
       DROP INDEX imported_chat;
       ALTER TABLE conversations DROP COLUMN source;
@@ -154,9 +155,9 @@ for (const version of [1, 2]) test(`schema ${version} upgrades preserve the arch
   assert.deepEqual(restored.byOperation(a.operationId)?.route, a.route)
   assert.equal(restored.hostId(), hostId)
   assert.deepEqual(restored.registrations(), registrations)
-  if (version === 2) assert.equal(restored.credentialRef(profileId), ref)
+  if (version >= 2) assert.equal(restored.credentialRef(profileId), ref)
   using db = new DatabaseSync(filename, { readOnly: true })
-  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 3)
+  assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 4)
   assert.equal(db.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok')
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
 })

@@ -73,6 +73,28 @@ test('budget uses UTF-8 bytes and reserves a reply, rejects unknown/oversize con
   assert.equal(calls.length, 0)
 })
 
+test('reported input usage applies only to the immutable prefix for the same model and version', async t => {
+  const { id, turns, store, events, provider, prepare } = fixture(t)
+  const first = request(id, null, 'Some words. '.repeat(80))
+  const next = await prepare(first)
+  events(text('OK'), { kind: 'end', status: 'completed', inputTokens: 250 })
+  const ref = await turns.start(next)
+  await eventually(() => !store.hasOpen(id))
+  const follow = request(id, ref.answerId, 'more')
+  const preview = await turns.preview(follow)
+  assert.equal(preview.estimate, 250 + 256 + 64 + 2 + 64 + 4)
+  assert.equal(preview.estimate, measureContext(preview.messages, turns.budget(preview.route)))
+  assert.ok(preview.estimate < measureContext(preview.messages, preview.route))
+  for (const different of [{ ...follow, tuning: { instructions: 'new' } }, { ...follow, model: 'other' },
+      { ...follow, contextIds: [] }]) {
+    const changed = await turns.preview(different)
+    assert.equal(changed.estimate, measureContext(changed.messages, changed.route))
+  }
+  provider.inspect = async () => ({ ...route, digest: 'replacement' })
+  const replacement = await turns.preview(follow)
+  assert.equal(replacement.estimate, measureContext(replacement.messages, replacement.route))
+})
+
 test('entire branching fixture: preview = stored path = provider input, with unique sibling markers', async t => {
   const { id, store, calls, turns, events, changes, filename } = fixture(t)
   const ids: Record<string, string> = {}

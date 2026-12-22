@@ -144,7 +144,8 @@ test('Studio streams UTF-8 as local, keeps the chosen context and cannot be swit
   assert.equal(reply.generation?.model, 'Alpha')
   assert.equal(reply.status, 'completed')
   assert.deepEqual(service.requests[0], { model: 'studio-a', messages: [{ role: 'user', content: 'First' }], stream: true,
-    top_k: 13, reasoning_effort: 'low', max_tokens: 500, enable_tools: false, enabled_tools: [], max_tool_calls_per_message: 0 })
+    stream_options: { include_usage: true }, top_k: 13, reasoning_effort: 'low', max_tokens: 500,
+    enable_tools: false, enabled_tools: [], max_tool_calls_per_message: 0 })
   const follow = { ...prompt, targetId: ref.answerId, text: '[slow]' }
   const next = await turns.start({ ...follow, operationId: randomUUID(), stamp: (await turns.preview(follow)).stamp })
   for (let i = 0; i < 150 && !turns.open(id).live?.text; i++) await new Promise(resolve => setTimeout(resolve, 10))
@@ -153,4 +154,57 @@ test('Studio streams UTF-8 as local, keeps the chosen context and cannot be swit
   turns.cancel(next)
   assert.equal(store.read(id).messages.at(-1)?.status, 'cancelled')
   assert.equal(service.requests[1]?.messages.length, 3)
+})
+
+test('Studio uses live per-load limits and reasoning controls, omits a default output cap, and removes unsupported active models', async t => {
+  const { studio, config, turns, id, service } = await fixture(t)
+  service.context = 65536
+  service.extraStatus = { native_context_length: 262144, max_context_length: 8192, requested_context_length: 1024,
+    reasoning_style: 'enable_thinking_effort', reasoning_effort_levels: ['high','max'],
+    reasoning_effort_default: 'max', supports_tools: false, is_vision: true }
+  const catalog = await studio.connect(config)
+  const model = catalog.studio!.active!
+  const caps = catalog.capabilities![model]!
+  assert.equal(caps.runtimeContext, 65536)
+  assert.equal(caps.architecture, 262144)
+  assert.deepEqual(caps.efforts, ['high','max'])
+  assert.equal(caps.defaultEffort, 'max')
+  assert.equal(caps.vision, true)
+  assert.equal(caps.tools, false)
+  const req = { ...request(id), profileId: 'unsloth', model, tuning: { effort: 'max' } }
+  assert.equal((await turns.preview(req)).route.context, 65536)
+  service.context = null
+  await assert.rejects(turns.preview(req), { issue: 'unknownBudget' })
+  const manual = { ...req, tuning: { ...req.tuning, context: 32768 } }
+  const { stamp } = await turns.preview(manual)
+  await turns.start({ ...manual, operationId: randomUUID(), stamp })
+  await t.waitFor(() => assert.equal(service.requests.length, 1))
+  const body = service.requests[0]!
+  assert.equal('max_tokens' in body, false)
+  assert.equal('enable_thinking' in body && body.enable_thinking, true)
+  assert.equal('reasoning_effort' in body && body.reasoning_effort, 'max')
+  service.extraStatus = { is_embedding: true }
+  const refreshed = await studio.catalog()
+  assert.ok(!refreshed.models.includes(model))
+  assert.ok(refreshed.excluded?.some(item => item.id === 'Alpha'))
+  await assert.rejects(studio.resolve(model), { issue: 'unsupported' })
+})
+
+test('Studio discards a catalog received after replacing the connection', async t => {
+  const { studio, config, connections, service } = await fixture(t)
+  await studio.connect(config)
+  const gate = Promise.withResolvers<void>()
+  service.auth.length = 0
+  service.holdStatus = gate.promise
+  const pending = studio.catalog()
+  try {
+    await t.waitFor(() => assert.ok(service.auth.includes('/api/inference/status')))
+    service.holdStatus = undefined
+    const replacement = await studioStub(t)
+    await studio.connect({ ...config, port: replacement.port })
+    assert.ok((await connections.catalog('unsloth')).models.length)
+  } finally { gate.resolve() }
+  const stale = await pending
+  assert.equal(stale.issue, 'studioChanged')
+  assert.deepEqual(stale.models, [])
 })

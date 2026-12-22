@@ -6,7 +6,7 @@ export type Status = 'pending' | 'streaming' | Terminal
 export const isOpen = (status: Status) => status === 'pending' || status === 'streaming'
 // A Studio key authenticates a loopback server. Billing/consent must be
 // determined by the trusted destination, independently of credential type.
-export const isLocal = (id: unknown) => id === 'ollama' || id === 'unsloth'
+export const isLocal = (id: unknown) => id === 'ollama' || id === 'unsloth' || id === 'lmstudio'
 
 export type PlanState = 'disconnected' | 'authorized' | 'noPlan' | 'expired' | 'denied' | 'unsupported' | 'limited'
 
@@ -23,6 +23,7 @@ export interface Profile {
 }
 
 export interface Tuning {
+  context?: number
   effort?: string
   temperature?: number
   topP?: number
@@ -53,7 +54,39 @@ export interface Organizer {
 }
 interface ImportReport { added: number; updated: number; skipped: number; omitted: number }
 
+// Missing means unknown. Explicit false and empty lists are authoritative.
+export interface Capabilities {
+  endpoint?: 'responses' | 'chat' | 'ollama'
+  architecture?: number
+  providerContext?: number
+  connectionContext?: number
+  defaultContext?: number
+  maxContext?: number
+  runtimeContext?: number
+  effectivePercent?: number
+  maxInput?: number
+  maxOutput?: number
+  efforts?: string[]
+  advertisedEfforts?: string[]
+  defaultEffort?: string
+  inputs?: string[]
+  outputs?: string[]
+  streaming?: boolean
+  temperature?: boolean
+  topP?: boolean
+  topK?: boolean
+  tools?: boolean
+  vision?: boolean
+  structured?: boolean
+  outputLimit?: boolean
+  fallback?: string[]
+  reference?: string
+  verifiedAt?: string
+}
+
 export interface Route {
+  capabilities?: Capabilities
+  maxInput?: number
   modelLabel?: string
   tuning?: Tuning
   efforts?: string[]
@@ -65,7 +98,9 @@ export interface Route {
   overhead: number
 }
 
-export type ContextBudget = Pick<Route, 'context' | 'reserve' | 'overhead'>
+export type ContextBudget = Pick<Route, 'context' | 'reserve' | 'overhead' | 'maxInput'> & {
+  measured?: { ids: string[]; tokens: number }
+}
 
 export interface Message {
   id: string
@@ -79,6 +114,8 @@ export interface Message {
   updatedAt: number
   generation: {
     attemptId: string
+    profileId?: string
+    legacyModelId?: string | null
     provider: string
     label: string
     account: string | null
@@ -166,6 +203,8 @@ export interface AttemptRef {
 }
 
 export interface Change extends AttemptRef {
+  unavailable?: { profileId: string; model: string }
+  invalidated?: string
   sequence: number
   text: string
   status: Status
@@ -180,6 +219,12 @@ export interface Snapshot extends Archive {
 }
 
 export interface Catalog {
+  capabilities?: Record<string, Capabilities>
+  returned?: number
+  excluded?: { id: string; reason: string }[]
+  refreshedAt?: number
+  cached?: boolean
+  scope?: string
   profile: Profile
   models: string[]
   efforts?: Record<string, string[]>
@@ -217,7 +262,7 @@ export type Requests = {
   signOut: { input: string; output: { revoked: boolean } }
   manageUsage: { input: undefined; output: void }
   models: { input: string; output: Catalog }
-  budget: { input: { profileId: string; model: string }; output: ContextBudget }
+  budget: { input: { profileId: string; model: string; context?: number; limit?: number }; output: ContextBudget }
   preview: { input: TurnRequest; output: Preview }
   generateSummaries: { input: { stamp: string; confirmed: true }; output: Preview }
   reviseSummaries: { input: { stamp: string; texts: string[] }; output: Preview }
@@ -243,7 +288,14 @@ export const issues = {
   budget: 'This context is too long for the model. Summarize a branch, unpin or uncheck messages, shorten the draft or choose a larger model context.',
   summaryBudget: 'There is too little room for the summary instructions. Choose a model with a larger context or use quick excerpts.',
   summaryIncomplete: 'The model did not finish the summary. Your draft is unchanged. Try a smaller selection or use quick excerpts.',
-  unknownBudget: 'The context limit could not be verified. Choose a model with a known context size.',
+  unknownBudget: 'Context window unknown. The provider did not supply a usable window. Set one in model settings or refresh models.',
+  lmOffline: 'Start LM Studio’s server on 127.0.0.1:1234. Check authentication settings.',
+  lmEmpty: 'Load a text model in LM Studio and refresh.',
+  lmChanged: 'The LM Studio instance changed. Refresh models and retry.',
+  lmError: 'LM Studio rejected the request. Check the model and server configuration.',
+  lmDenied: 'This LM Studio server requires authentication. Chatlas currently supports an unauthenticated loopback server.',
+  malformedCatalog: 'The model catalog was incomplete or malformed. Refresh models to retry.',
+  expiredCatalog: 'The saved model catalog has expired. Refresh models before sending.',
   changed: 'The preview has changed. Review the context again before sending.',
   busy: 'A reply is already in progress in this conversation.',
   conflict: 'This operation was already used for another request.',

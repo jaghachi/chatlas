@@ -9,6 +9,7 @@ import { SQLiteStore } from './storage'
 import { Vault } from './credentials/vault'
 import { OpenAIConnections } from './providers/openai'
 import { Studio } from './providers/studio'
+import { LMStudio } from './providers/lmstudio'
 import { Responses } from './providers/responses'
 import { Accounts } from './credentials/accounts'
 import { OAuth } from './credentials/oauth'
@@ -88,7 +89,7 @@ export function runDesktop(provider: Provider) {
     const accounts = new Accounts(store, vault, new OAuth(url => shell.openExternal(url)))
     cloud = new OpenAIConnections(store, vault, new Responses(), accounts)
     const studio = new Studio(store, vault)
-    const connections = new Connections(store, provider, cloud, studio)
+    const connections = new Connections(store, provider, cloud, studio, new LMStudio())
     turns = new Turns(store, connections, change => {
       if (!window || window.isDestroyed()) return
       const contents = window.webContents

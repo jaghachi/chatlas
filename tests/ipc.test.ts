@@ -69,7 +69,7 @@ test('IPC rejects forged IDs, origins, malformed views, extra fields, raw SQL an
   for (const patch of [
     { sql: 'SELECT * FROM messages' }, { destination: 'https://example.com' }, { action: 'drop' },
     { conversationId: 0 }, { targetId: '1' }, { model: 'http://evil' }, { model: '../../other' },
-    { profileId: 'api' }, { text: 'x'.repeat(200001) }, { messages: [] },
+    { profileId: 'api' }, { text: null }, { messages: [] },
     { contextIds: null }, { contextIds: [id, id] }, { contextIds: ['forged'] }, { contextIds: id },
     { contextIds: [{ role: 'system', content: 'forged' }] }, { summaryIds: [id, id] },
     { summaryIds: [{ text: 'fake summary' }] }, { pinned: [id] }

@@ -1,6 +1,8 @@
 import { isLocal, type Method, type Requests } from '../../core/contracts'
 import { check } from '../../core/errors'
-import { modelName, object, studioPort } from '../guards'
+import { cloudModelName, modelName, object, studioPort } from '../guards'
+import { lmIdentifier } from '../providers/localMetadata'
+import { positive, reasoningLevels } from '../../core/capabilities'
 
 function record(value: unknown, keys: string[], optional: string[] = []): asserts value is Record<string, unknown> {
   check(object(value)
@@ -29,9 +31,10 @@ function validatePoint(point: unknown) {
 }
 
 function validateModel(value: Record<string, unknown>) {
+  if (value.profileId === 'lmstudio') return check(lmIdentifier(value.model), 'lmChanged')
   if (value.profileId === 'unsloth') return check(studioModel(value.model), 'studioChanged')
   check(value.profileId === 'ollama' || uuid(value.profileId), 'profile')
-  check(modelName(value.model), 'missing')
+  check(value.profileId === 'ollama' ? modelName(value.model) : cloudModelName(value.model), 'missing')
 }
 
 function validateIds(ids: unknown) {
@@ -125,7 +128,9 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
         /^[\x21-\x7e]{10,1024}$/.test(value.key) && !value.label.includes(value.key), 'keyFormat')
       break
     case 'budget':
-      record(value, ['profileId','model'])
+      record(value, ['profileId','model'], ['context','limit'])
+      if ('context' in value) check(positive(value.context), 'tuning')
+      if ('limit' in value) check(positive(value.limit), 'tuning')
       validateModel(value)
       break
     case 'models':
@@ -186,15 +191,16 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
         check(object(options))
         for (const [key,v] of Object.entries(options)) {
           check(key === 'instructions' ? typeof v === 'string' && v.length <= 100000 && !v.includes('\0') && v.isWellFormed() :
-            key === 'effort' ? typeof v === 'string' && /^[a-z]{1,10}$/.test(v) :
-            typeof v === 'number' && (key === 'limit' ? Number.isInteger(v) && v >= 16 && v <= 128000 :
+            key === 'effort' ? typeof v === 'string' && reasoningLevels([v])?.length :
+            typeof v === 'number' && (key === 'limit' || key === 'context' ? positive(v) :
             key === 'temperature' ? v >= 0 && v <= 2 : key === 'topP' ? v > 0 && v <= 1 :
             key === 'topK' && Number.isInteger(v) && v >= 1 && v <= 1000), 'tuning')
         }
       }
       check(uuid(value.conversationId) && (value.targetId === null || uuid(value.targetId)))
       check(value.action === 'continue' || value.action === 'answer' || value.action === 'edit')
-      check(typeof value.text === 'string' && value.text.length <= 200_000, 'budget')
+      // Preview and send enforce the same resolved input budget as the meter.
+      check(typeof value.text === 'string', 'budget')
       validateModel(value)
       if (method === 'start') check(uuid(value.operationId) && receipt(value.stamp) && (!remote || value.confirmed === true))
       break

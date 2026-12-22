@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto'
+import { positive } from '../../core/capabilities'
+import type { Capabilities } from '../../core/contracts'
 import { check, publicIssue } from '../../core/errors'
 import { object } from '../guards'
 import { studioJSON } from './studioHttp'
+import { booleanField, chatControls, localLevels, publicLabel, supportsChat } from './localMetadata'
 
 export interface StudioSession { port: number; key: string }
 interface StudioModel { id: string; label: string; identifier: string }
@@ -23,8 +26,12 @@ function entry(name: string, display?: unknown, variant = ''): StudioModel {
   // exact path already identifies that variant. A repo can host several.
   if (absolute.test(name) && gguf.test(name)) variant = ''
   const id = createHash('sha256').update(JSON.stringify([name, variant])).digest('hex')
-  const suffix = variant && !/[\\/:]/.test(variant) ? ' · ' + variant.slice(0, 64) : ''
-  return { id: 'studio-' + id, identifier: name, label: short.slice(0, 180) + suffix }
+  const suffix = publicLabel(variant) && !/[\\/:]/.test(variant) ? ' · ' + variant.slice(0, 64) : ''
+  return { id: 'studio-' + id, identifier: name, label: (publicLabel(short) ? short.slice(0, 180) : 'Local model') + suffix }
+}
+
+function compatible(row: Record<string, unknown>) {
+  return !row.is_audio && !row.is_embedding && row.type !== 'embedding' && supportsChat(row)
 }
 
 export async function studioStatus({ port, key }: StudioSession) {
@@ -34,22 +41,43 @@ export async function studioStatus({ port, key }: StudioSession) {
   const name = status.active_model
   const variant = identifier(status.gguf_variant) ? status.gguf_variant : ''
   check((name === null || identifier(name)) && Array.isArray(loaded.data), 'studioService')
-  const loading = status.loading === true || (Array.isArray(status.loading) && status.loading.length > 0)
+  const loading = status.load_in_flight === true || status.loading === true ||
+    (Array.isArray(status.loading) && status.loading.length > 0)
+  const local = loaded.data.find(item => object(item) && item.id === name && item.owned_by === 'local')
   if (!loading) {
-    check(name ? loaded.data.some(item => object(item) && item.id === name && item.owned_by === 'local') :
-      loaded.data.length === 0, 'studioChanged')
+    check(name ? local : loaded.data.length === 0, 'studioChanged')
   }
-  const context = status.context_length
+  // InferenceStatusResponse distinguishes the actual served window from a
+  // requested load size and max_context_length (an advisory fit estimate).
+  // The two reasoning styles also have different level contracts.
+  const gate = status.reasoning_style === 'enable_thinking_effort'
+  const advertised = localLevels(status.reasoning_effort_levels)
+  const efforts = status.supports_reasoning !== true ? undefined :
+    gate ? advertised : status.reasoning_style === 'reasoning_effort'
+      ? (advertised?.length ? advertised : ['low', 'medium', 'high']) : undefined
+  const preferred = status.reasoning_effort_default
+  const capabilities: Capabilities = {
+    ...chatControls(booleanField(status.is_vision), booleanField(status.supports_tools), status, object(local) ? local : {}),
+    structured: booleanField(status.supports_structured_outputs),
+    runtimeContext: positive(status.context_length), architecture: positive(status.native_context_length),
+    connectionContext: positive(status.mlx_context_budget), efforts,
+    defaultEffort: typeof preferred === 'string' && efforts?.includes(preferred) ? preferred : undefined
+  }
   return {
-    active: name ? entry(name, undefined, variant) : null, loading, audio: status.is_audio === true,
-    context: typeof context === 'number' && Number.isSafeInteger(context) && context >= 64 ? context : null,
-    efforts: status.supports_reasoning === true && status.reasoning_style === 'reasoning_effort'
-      ? ['low', 'medium', 'high'] : []
+    active: name ? entry(name, undefined, variant) : null, loading, capabilities, gate,
+    supported: compatible(status) && (!object(local) || compatible(local))
   }
 }
 
 export async function studioDownloads({ port, key }: StudioSession) {
   const models = new Map<string, StudioModel>()
+  const excluded: { id: string; reason: string }[] = []
+  let malformed = false
+  function eligible(row: Record<string, unknown>, model: StudioModel) {
+    if (compatible(row)) return true
+    excluded.push({ id: model.label, reason: 'This download does not support streaming text chat.' })
+    return false
+  }
   const add = (model: StudioModel) => models.set(model.id, model)
   // Older Studio versions may expose just the local catalog.
   async function cached(path: '/api/models/cached-gguf' | '/api/models/cached-models') {
@@ -69,18 +97,30 @@ export async function studioDownloads({ port, key }: StudioSession) {
   const folders = new Map<string, { label: string; fallback?: StudioModel }>()
   for (const row of local.models) {
     // The raw HF cache also contains partial downloads and tokenizers.
-    if (!object(row) || row.source === 'hf_cache' || !identifier(row.id)) continue
+    if (!object(row) || !identifier(row.id)) {
+      malformed = true
+      excluded.push({ id: '(invalid model)', reason: 'Missing or invalid Studio identifier.' })
+      continue
+    }
     const model = entry(row.id, row.display_name)
+    if (row.source === 'hf_cache') {
+      excluded.push({ id: model.label, reason: 'Unverified cache entry. Only complete downloads are listed.' })
+      continue
+    }
+    if (!eligible(row, model)) continue
     if (absolute.test(row.id) && !gguf.test(row.id)) folders.set(row.id, { label: model.label, fallback: model })
     else add(model)
   }
   for (const row of regular) {
-    if (identifier(row.repo_id)) add(entry(row.repo_id))
+    if (!identifier(row.repo_id)) continue
+    const model = entry(row.repo_id)
+    if (eligible(row, model)) add(model)
   }
   for (const row of quantized) {
     const root = row.cache_path
     if (!identifier(row.repo_id) || !identifier(root) || !absolute.test(root)) continue
-    folders.set(root, { label: entry(row.repo_id).label })
+    const model = entry(row.repo_id)
+    if (eligible(row, model)) folders.set(root, { label: model.label })
   }
   // Query only directories reported by Studio, never remote repositories.
   // A single local folder can contain several quantizations or split files.
@@ -109,5 +149,5 @@ export async function studioDownloads({ port, key }: StudioSession) {
     }
   }
   await Promise.all(Array.from({ length: Math.min(4, folders.size) }, listVariants))
-  return models
+  return { models, excluded, malformed }
 }

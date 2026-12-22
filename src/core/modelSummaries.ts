@@ -1,6 +1,7 @@
 import type { Connections } from './connections'
 import type { ContextInput, Input, Message, Route } from './contracts'
 import { measureContext } from './conversations'
+import { inputBudget } from './capabilities'
 import { check, Fault, publicIssue } from './errors'
 
 export const summaryInstruction = [
@@ -32,7 +33,7 @@ function splitMessage(source: Buffer, capacity: number) {
 
 function chunks(messages: Message[], route: Route) {
   const system: Input = { role: 'system', content: summaryInstruction }
-  const space = route.context - route.reserve - measureContext([system, { role: 'user', content: '' }], route)
+  const space = inputBudget(route) - measureContext([system, { role: 'user', content: '' }], route)
   check(space >= 64, 'summaryBudget')
   const requests: Input[][] = []
   let part = ''

@@ -28,7 +28,7 @@ test('model catalogs retain supported reasoning levels and explicit empty choice
   const api = await responses.models('fixture', signal)
   assert.deepEqual(api.find(m => m.id === 'gpt-5-mini')?.efforts, ['minimal', 'low', 'medium', 'high'])
   assert.deepEqual(api.find(m => m.id === 'gpt-4o')?.efforts, [])
-  assert.deepEqual((await responses.models('fixture', signal, true)).map(m => m.efforts), [['low', 'high'], []])
+  assert.deepEqual((await responses.models('fixture', signal, true)).map(m => m.efforts), [['high', 'low', 'other'], []])
 })
 
 const sessionOnly = {
@@ -162,6 +162,7 @@ test('actual serializers keep preview, input IDs and branches identical across c
   const local = new Ollama(async (path, body) => {
     async function* bytes(value: object) { yield Buffer.from(JSON.stringify(value)) }
     if (path === '/api/tags') return bytes({ models: [{ name: 'test:1', size: 1, digest: 'a'.repeat(64) }] })
+    if (path === '/api/ps') return bytes({ models: [] })
     if (path === '/api/show') return bytes({ capabilities: ['completion'], serving_context_length: 8192 })
     calls.push((body as { messages: Input[] }).messages)
     return bytes({ done: true, done_reason: 'stop', message: { role: 'assistant', content: reply } })
@@ -175,7 +176,7 @@ test('actual serializers keep preview, input IDs and branches identical across c
       assert.equal(init.method, 'GET')
       lookups++
       if (plan) return Response.json({ models: [
-        { slug: 'gpt-6.2-sol', display_name: 'Sol', visibility: 'list' },
+        { slug: 'gpt-6.2-sol', display_name: 'Sol', visibility: 'list', context_window: 500000 },
         { slug: 'gpt-5-mini', display_name: 'Hidden', visibility: 'hide' },
         { slug: 'gpt-6.1-sol', display_name: 'Earlier', visibility: 'list' }
       ] })
@@ -185,7 +186,10 @@ test('actual serializers keep preview, input IDs and branches identical across c
     assert.equal(init.method, 'POST')
     const body = JSON.parse(String(init.body))
     assert.deepEqual(body, { model: plan ? 'gpt-6.2-sol' : 'gpt-5-mini', input: body.input, stream: true, store: false })
-    calls.push(body.input)
+    if (plan) assert.ok(body.input.every((m: Input) => m.role !== 'system'))
+    // Normalize the plan-only instruction role for comparison to the preview.
+    calls.push(body.input.map((m: { role: string; content: string }) =>
+      m.role === 'developer' ? { ...m, role: 'system' } : m))
     if (plan) {
       const response = stream(delta(reply) + itemDone(0, message(reply)) + done(reply))
       response.headers.delete('content-type')

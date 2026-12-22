@@ -3,7 +3,7 @@ import { LOCAL } from '../../core/connections'
 import { Fault, check } from '../../core/errors'
 import { object } from '../guards'
 
-type Endpoint = '/api/tags' | '/api/show' | '/api/chat'
+type Endpoint = '/api/tags' | '/api/show' | '/api/ps' | '/api/chat'
 export type Transport = (path: Endpoint, body: object | null, signal: AbortSignal) => Promise<AsyncIterable<Uint8Array>>
 
 // A fresh, direct socket to a numeric loopback address. No proxy, redirects,
@@ -39,7 +39,7 @@ export function parseObject(line: string): Record<string, unknown> {
   }
 }
 
-export async function metadata(transport: Transport, endpoint: '/api/tags' | '/api/show', body: object | null) {
+export async function metadata(transport: Transport, endpoint: Exclude<Endpoint, '/api/chat'>, body: object | null) {
   const response = await transport(endpoint, body, AbortSignal.timeout(12000))
   const chunks: Uint8Array[] = []
   let length = 0

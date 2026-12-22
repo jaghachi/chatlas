@@ -1,5 +1,5 @@
 import type {
-  Archive, AttemptRef, Conversation, Issue, Profile, Route, Status, View
+  Archive, AttemptRef, Catalog, Conversation, Issue, Profile, Route, Status, View
 } from './contracts'
 
 export interface Attempt extends AttemptRef {
@@ -36,6 +36,7 @@ export interface Repository {
   select(conversationId: string, messageId: string): void
   saveView(conversationId: string, view: View): void
   profiles(): Profile[]
+  recordCatalog(catalog: Catalog): Catalog
   setAvailability(profileId: string, available: boolean): void
   byOperation(operationId: string): Attempt | null
   hasOpen(conversationId: string): boolean

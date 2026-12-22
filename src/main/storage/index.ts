@@ -1,14 +1,17 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, openSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { indexMessages } from '../../core/conversations'
-import type { Archive, Conversation, Message, Organizer, PlanState, Profile, View } from '../../core/contracts'
+import type { Archive, Catalog, Conversation, Message, Organizer, PlanState, Profile, View } from '../../core/contracts'
+import { isLocal } from '../../core/contracts'
+import { accessDenied, catalogLifetime } from '../../core/capabilities'
 import { check, Fault } from '../../core/errors'
 import type { Attempt, Prepared, Progress, Repository } from '../../core/repository'
 import { importBatch } from './import'
 import { migrate } from './schema'
 
 const summary = 'id, title, selectedId, createdAt, updatedAt, importedArchive, importedProject'
+const digest = (...values: unknown[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex')
 export interface Registration {
   profileId: string
   clientId: string
@@ -18,6 +21,9 @@ export interface Registration {
 }
 const messagesQuery = `
   SELECT m.*, i.model AS importedModel, a.attemptId, a.reportedModel, a.failure, a.status AS attemptStatus,
+    json_extract(a.route, '$.profile.id') AS profileId,
+    CASE WHEN json_type(a.route, '$.capabilities') IS NULL
+      THEN json_extract(a.route, '$.model') END AS legacyModelId,
     json_extract(a.route, '$.profile.provider') AS provider,
     json_extract(a.route, '$.profile.label') AS label,
     json_extract(a.route, '$.profile.account') AS account,
@@ -29,13 +35,15 @@ const messagesQuery = `
 
 type Row = Omit<Message, 'generation'> & NonNullable<Message['generation']> & { attemptStatus: string; importedModel: string | null }
 function toMessage(row: Row): Message {
-  const { attemptId, reportedModel, failure, provider, label, account, usage, model, attemptStatus, importedModel, ...message } = row
+  const { attemptId, profileId, legacyModelId, reportedModel, failure, provider, label, account, usage,
+    model, attemptStatus, importedModel, ...message } = row
   if (message.role === 'assistant' && importedModel !== null && !attemptId) {
     return { ...message, generation: { attemptId: message.id, provider: 'openai', label: 'ChatGPT',
       account: null, usage: 'Imported', model: importedModel, reportedModel: null, failure: null } }
   }
   check(message.role === 'user' ? !attemptId : attemptId && message.status === attemptStatus, 'history')
-  return { ...message, generation: attemptId ? { attemptId, reportedModel, failure, provider, label, account, usage, model } : null }
+  return { ...message, generation: attemptId ? { attemptId, profileId, legacyModelId, reportedModel,
+    failure, provider, label, account, usage, model } : null }
 }
 
 export class SQLiteStore implements Repository {
@@ -148,6 +156,56 @@ export class SQLiteStore implements Repository {
     return this.db.prepare('SELECT credentialRef FROM profiles WHERE id=?').get(id)?.credentialRef as string | null | undefined
   }
 
+  forgetCatalog(id: string) {
+    this.db.prepare('DELETE FROM model_catalogs WHERE profileId=?').run(id)
+  }
+
+  // Store only the adapter's sanitized projection, never the wire response,
+  // account details, a credential reference or a request. A replaced key
+  // starts a new scope even if the profile ID and display name stay the same.
+  recordCatalog(catalog: Catalog): Catalog {
+    const { profile, issue } = catalog
+    const { id, destination, provider, authorization } = profile
+    const ref = this.credentialRef(id)
+    const scope = digest(id, destination, provider, authorization, ref)
+    const preferences = authorization === 'apiKey' && ref ? { scope } : {}
+    const now = Date.now()
+    try {
+      if ((authorization !== 'none' && !ref) || (issue && accessDenied(issue))) {
+        this.forgetCatalog(id)
+        return { ...catalog, ...preferences }
+      }
+      // A definitive empty list or a list consisting only of incompatible
+      // models supersedes the old catalog. A failed lookup does not.
+      if (!issue || ['catalog','missing','studioEmpty','lmEmpty','unknownBudget','unsupported'].includes(issue)) {
+        const { models, capabilities, names, efforts, returned, excluded, studio } = catalog
+        const data = JSON.stringify({ models, capabilities, names, efforts, returned, excluded, studio })
+        this.db.prepare('INSERT OR REPLACE INTO model_catalogs VALUES (?,?,?,?,?)')
+          .run(id, scope, now, data, digest(scope, now, data))
+        return { ...catalog, ...preferences, refreshedAt: now }
+      }
+      const row = this.db.prepare('SELECT * FROM model_catalogs WHERE profileId=? AND scope=?').get(id, scope)
+      if (row && typeof row.data === 'string' && typeof row.refreshedAt === 'number' &&
+          row.checksum === digest(scope, row.refreshedAt, row.data)) {
+        const { refreshedAt } = row
+        if (now >= refreshedAt && now - refreshedAt <= catalogLifetime &&
+            ['cloudBusy','cloudOffline','rate','cloudError','malformedCatalog','offline','provider','stream',
+              'studioOffline','studioError','studioService','lmOffline','lmError'].includes(issue)) {
+          const saved: Omit<Catalog, 'profile' | 'issue'> = JSON.parse(row.data)
+          // A partial local lookup can contain independently verified, usable
+          // instances. Keep the last complete cache intact for a full outage.
+          if (isLocal(id) && catalog.models.length) return { ...catalog, ...preferences, refreshedAt }
+          if (saved.models.length) {
+            return { ...saved, ...preferences, profile: isLocal(id) ? { ...profile, available: false } : profile,
+              refreshedAt, issue, cached: true }
+          }
+        }
+        return { ...catalog, ...preferences, refreshedAt }
+      }
+    } catch { /* A corrupt or unwritable cache must not take down live discovery. */ }
+    return { ...catalog, ...preferences, ...(!issue && { refreshedAt: now }) }
+  }
+
   saveProfile(profile: Profile, ref: string | null) {
     check(profile.id !== 'ollama', 'profile')
     this.db.prepare(`INSERT INTO profiles (id,label,provider,destination,authorization,usage,account,credentialRef,available)
@@ -158,6 +216,7 @@ export class SQLiteStore implements Repository {
   }
 
   removeKey(id: string) {
+    this.forgetCatalog(id)
     const result = this.db.prepare("DELETE FROM profiles WHERE id=? AND authorization='apiKey'").run(id)
     check(result.changes, 'profile')
   }
@@ -222,7 +281,7 @@ export class SQLiteStore implements Repository {
         inputIds,route,status,createdAt,updatedAt) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
         a.attemptId, a.operationId, a.requestHash, a.conversationId, a.promptId, a.answerId,
         JSON.stringify(a.inputIds), JSON.stringify(a.route), 'pending', a.createdAt, a.createdAt)
-      const title = Array.from(newPrompt?.text.trim().replace(/\s+/g, ' ') ?? '').slice(0, 64).join('')
+      const title = Array.from(newPrompt?.text.trim().replace(/\s+/g, ' ').slice(0, 128) ?? '').slice(0, 64).join('')
       this.db.prepare(`UPDATE conversations SET nextOrdinal=?, updatedAt=?,
         title=CASE WHEN nextOrdinal=1 THEN ? ELSE title END,
         selectedId=CASE WHEN selectedId IS ? THEN ? ELSE selectedId END WHERE id=?`)

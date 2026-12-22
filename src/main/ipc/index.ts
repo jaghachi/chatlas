@@ -54,9 +54,9 @@ export function installBridge(window: BrowserWindow, trustedURL: string, store: 
   handle('profiles', () => connections.profiles())
   handle('protection', () => cloud.vault.mode)
   handle('startStudio', port => studio.start(port))
-  handle('connectStudio', input => studio.connect(input))
+  handle('connectStudio', async input => store.recordCatalog(await studio.connect(input)))
   handle('forgetStudio', () => studio.forget())
-  handle('switchStudio', ({ model, active }) => studio.switchModel(model, active))
+  handle('switchStudio', async ({ model, active }) => store.recordCatalog(await studio.switchModel(model, active)))
   handle('studioProgress', () => studio.progress())
   handle('saveKey', input => {
     const profile = cloud.saveKey(input)
@@ -80,10 +80,8 @@ export function installBridge(window: BrowserWindow, trustedURL: string, store: 
   })
   handle('manageUsage', () => cloud.usage())
   handle('models', id => connections.catalog(id))
-  handle('budget', async ({ profileId, model }) => {
-    const { context, reserve, overhead } = await connections.resolve(profileId, model)
-    return { context, reserve, overhead }
-  })
+  handle('budget', async ({ profileId, model, ...settings }) =>
+    turns.budget(await connections.resolve(profileId, model, settings)))
   handle('preview', request => turns.preview(request))
   handle('generateSummaries', ({ stamp, confirmed }) => turns.generateSummaries(stamp, confirmed))
   handle('reviseSummaries', ({ stamp, texts }) => turns.reviseSummaries(stamp, texts))

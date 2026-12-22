@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import type { Conversation, Filing, Organizer, Tuning } from '../../core/contracts'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { isLocal, type Conversation, type Filing, type Issue, type Organizer, type Tuning } from '../../core/contracts'
+import { inputBudget, minimumInput, modelBudget, validTuning } from '../../core/capabilities'
 import { unwrap, type Workspace } from './workspace'
 import { publicIssue } from '../../core/errors'
 
@@ -16,14 +17,38 @@ export function lineage(data: Organizer, id = '') {
   return result
 }
 
+type Controls = Record<string, string | Tuning>
+const storage = 'chatvas.controls'
+function readControls(): Controls {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storage) || '{}')
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) return saved
+  } catch { /* Leave unreadable preferences alone until the next edit. */ }
+  return {}
+}
+
 export function useOrganization(workspace: Workspace, path: string[]) {
-  const { snapshot, profileId, catalog, model: base, setIssue } = workspace
+  const { snapshot, profileId, catalog, catalogs, setIssue } = workspace
   const [data, setData] = useState<Organizer>({ folders: {}, chats: {} })
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [prefs, setPrefs] = useState<Record<string, string | Tuning>>(() => {
-    try { return JSON.parse(localStorage.getItem('chatvas.controls') || '{}') } catch { return {} }
-  })
+  const [prefs, setPrefs] = useState(readControls)
+  // Remember the first selection even when the user never touched the picker.
+  // A later reorder or removal must not silently change the destination.
+  // Record it before the picker becomes interactive so this write cannot
+  // race with an explicit selection made as soon as discovery finishes.
+  useLayoutEffect(() => {
+    const additions: Controls = {}
+    for (const [provider, list] of Object.entries(catalogs)) {
+      if (list?.models[0] && !prefs[provider + '/@initial']) additions[provider + '/@initial'] = list.models[0]
+      if (list?.scope && !prefs[provider + '/@scope']) additions[provider + '/@scope'] = list.scope
+    }
+    if (!Object.keys(additions).length) return
+    const next = { ...prefs, ...additions }
+    setPrefs(next)
+    try { localStorage.setItem(storage, JSON.stringify(next)) }
+    catch { setIssue('storage') }
+  }, [catalogs, prefs, setIssue])
   useEffect(() => {
     window.chatlas.organizer(undefined).then(unwrap).then(value => {
       setData(value)
@@ -48,18 +73,70 @@ export function useOrganization(workspace: Workspace, path: string[]) {
   const shared = folders.slice(Math.max(0, boundary))
   const scopes = ['global', ...shared, chat?.id ?? '', ...path]
   const modelKey = (scope: string, provider = profileId) => provider + '/' + scope
-  const preferred = scopes.map(scope => prefs[modelKey(scope)]).findLast(value => typeof value === 'string')
-  const model = typeof preferred === 'string' ? preferred : base
-  const key = (scope: string, provider = profileId, name = model) => modelKey(scope, provider) + '/' + name
-  const get = (scope: string, provider = profileId, name = model) => (prefs[key(scope, provider, name)] ?? {}) as Tuning
-  const tuning: Tuning = Object.assign({}, ...scopes.map(scope => get(scope)))
+  function preferred(scope: string, provider = profileId) {
+    const value = prefs[modelKey(scope, provider)]
+    return typeof value === 'string' && value ? value : undefined
+  }
+  const legacy = localStorage.getItem('chatvas.model')
+  function initial(provider = profileId) {
+    return (provider === 'ollama' && legacy) || preferred('@initial', provider) || catalogs[provider]?.models[0] || ''
+  }
+  // Older conversations could rely on the first catalog row without
+  // recording a preference. Recover the requested ID, never a display label
+  // or an alias reported by the server, and only on the same connection.
+  const historical = useMemo(() => {
+    // A branch-specific choice must never become another branch's default.
+    // Only older routes had no capability snapshot or persisted initial ID.
+    const overrides = new Set<string>()
+    let last: string | undefined
+    for (const m of snapshot?.messages ?? []) {
+      if ((m.parentId && overrides.has(m.parentId)) || typeof prefs[profileId + '/' + m.id] === 'string') {
+        overrides.add(m.id)
+      } else if (m.generation?.profileId === profileId && m.generation.legacyModelId) {
+        last = m.generation.legacyModelId
+      }
+    }
+    return last
+  }, [snapshot?.messages, profileId, prefs])
+  function modelFor(scope: string) {
+    const chain = scopes.slice(0, scopes.indexOf(scope) + 1)
+    const previous = chat && chain.includes(chat.id) && !(profileId === 'ollama' && legacy) ? historical : undefined
+    return chain.map(id => preferred(id)).findLast(Boolean) ?? previous ?? initial()
+  }
+  const model = modelFor(scopes.at(-1)!)
+  // A chat-level change cannot supersede an inherited branch override.
+  const pickerScope = path.some(id => preferred(id)) ? path.at(-1)! : chat?.id ?? ''
+  // Bind legacy settings to the first credential scope. A replacement key
+  // keeps explicit chat selections but cannot inherit manual limits or prompts.
+  function key(scope: string, provider: string, name: string) {
+    const binding = catalogs[provider]?.scope
+    const first = preferred('@scope', provider)
+    const owner = binding && first && first !== binding ? provider + '@' + binding : provider
+    return modelKey(scope, owner) + '/' + name
+  }
+  function get(scope: string, provider = profileId, name = model): Tuning {
+    const saved = prefs[key(scope, provider, name)]
+    return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}
+  }
+  const capabilities = catalog?.capabilities?.[model] ?? {}
+  const efforts = capabilities.efforts ?? []
+  function inherited(until?: string, name = model): Tuning {
+    let options: Tuning = {}
+    for (const scope of scopes) {
+      if (scope === until) break
+      options = { ...options, ...get(scope, profileId, name) }
+    }
+    return validTuning(catalog?.capabilities?.[name] ?? {}, options)
+  }
+  const tuning = inherited()
   const sharedText = shared.flatMap(id => {
     const folder = data.folders[id]!
     return [folder.instructions, folder.notes]
   }).filter(Boolean)
   if (sharedText.length) tuning.instructions = [...sharedText, tuning.instructions].filter(Boolean).join('\n\n')
-  const efforts = catalog?.efforts?.[model] ?? []
-  if (!efforts.includes(tuning.effort ?? '')) delete tuning.effort
+  const budget = modelBudget(capabilities, isLocal(profileId), tuning.context, tuning.limit)
+  const budgetIssue: Issue | null = !budget.context && tuning.context === undefined ? 'unknownBudget' :
+    inputBudget(budget) < minimumInput ? 'tuning' : null
 
   function update(scope: string, value: Tuning | string | null, provider = profileId, name = model) {
     const next = { ...prefs }
@@ -67,15 +144,15 @@ export function useOrganization(workspace: Workspace, path: string[]) {
     else if (typeof value === 'string') next[modelKey(scope, provider)] = value
     else next[key(scope, provider, name)] = value
     try {
-      localStorage.setItem('chatvas.controls', JSON.stringify(next))
+      localStorage.setItem(storage, JSON.stringify(next))
       setPrefs(next)
       setIssue(null)
     } catch { setIssue('storage') }
   }
-  return { data, save, saving, model, efforts, tuning, get, update,
-    ready: Boolean(loaded && catalog?.models.includes(model) && workspace.profile?.available &&
-      (profileId !== 'unsloth' || (!workspace.switching && !catalog.issue && catalog.studio?.active === model))),
-    scopes: ['global', ...shared, chat?.id ?? '', ...path.slice(-1)],
-    preferred: (scope: string, provider = profileId) => prefs[modelKey(scope, provider)] as string | undefined }
+  return { data, save, saving, model, modelFor, pickerScope, efforts, tuning, get, update, inherited, initial, preferred, budgetIssue,
+    ready: Boolean(loaded && !budgetIssue && catalog?.models.includes(model) && catalog.profile.available && workspace.profile?.available &&
+      !workspace.refreshing && (profileId !== 'unsloth' ||
+        (!workspace.switching && !catalog.studio?.loading && catalog.studio?.active === model))),
+    scopes: ['global', ...shared, chat?.id ?? '', ...path.slice(-1)] }
 }
 export type Organization = ReturnType<typeof useOrganization>

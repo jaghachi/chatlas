@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
+import { modelBudget } from '../../core/capabilities'
 import type { StudioConnection, StreamEvent } from '../../core/connections'
 import type { Catalog, Input, Profile, Route } from '../../core/contracts'
 import { check, Fault, publicIssue } from '../../core/errors'
@@ -9,6 +10,7 @@ import type { SQLiteStore } from '../storage'
 import { studioChat, studioHealth, studioJSON } from './studioHttp'
 import { startStudio } from './studioLauncher'
 import { studioDownloads, studioStatus, type StudioSession } from './studioModels'
+import { chatControls } from './localMetadata'
 
 function profile(port = 8888, available = false): Profile {
   return {
@@ -21,7 +23,8 @@ export class Studio implements StudioConnection {
   private changing = false
   private loading = false
   private replies = 0
-  private readonly labels = new Map<string, string>()
+  private labels: Record<string, string> = {}
+  private revision = 0
 
   constructor(private readonly store: SQLiteStore, private readonly vault: Vault) {}
 
@@ -45,6 +48,7 @@ export class Studio implements StudioConnection {
 
   private async exclusive<T>(work: () => Promise<T>) {
     check(!this.changing && !this.replies, 'studioBusy')
+    this.revision++
     this.changing = true
     try { return await work() }
     finally { this.changing = false }
@@ -66,47 +70,58 @@ export class Studio implements StudioConnection {
         catch (error) { this.vault.remove(ref); throw error }
         if (old) this.vault.remove(old)
       }
+      this.labels = result.names ?? {}
       return result
     })
   }
 
   forget() {
     check(!this.changing && !this.replies, 'studioBusy')
+    this.revision++
     const ref = this.store.credentialRef('unsloth')
     if (ref) {
       this.vault.remove(ref)
       this.store.removeKey('unsloth')
     }
-    this.labels.clear()
+    this.labels = {}
   }
 
   private async browse(session: StudioSession): Promise<Catalog> {
     await studioHealth(session.port)
-    const models = await studioDownloads(session)
-    const { active, loading, efforts, context, audio } = await studioStatus(session)
+    const { models, excluded, malformed } = await studioDownloads(session)
+    const { active, loading, capabilities, supported } = await studioStatus(session)
     if (active && !models.has(active.id)) models.set(active.id, active)
+    if (active && !supported) {
+      excluded.push({ id: models.get(active.id)!.label, reason: 'Active Studio model does not support streaming text chat.' })
+      models.delete(active.id)
+    }
     const ordered = [...models.values()].sort((a, b) =>
       Number(b.id === active?.id) - Number(a.id === active?.id) || a.label.localeCompare(b.label))
-    const names: Record<string, string> = {}
-    for (const model of ordered) {
-      names[model.id] = model.label
-      this.labels.set(model.id, model.label)
-    }
     return {
-      profile: profile(session.port, true), models: ordered.map(m => m.id), names,
-      efforts: active ? { [active.id]: efforts } : {},
-      studio: { active: active?.id ?? null, loading, context },
-      issue: loading ? 'studioBusy' : !models.size ? 'studioEmpty' :
-        audio ? 'unsupported' : active && !context ? 'unknownBudget' : null
+      profile: profile(session.port, true), models: ordered.map(m => m.id),
+      names: Object.fromEntries(ordered.map(m => [m.id, m.label])),
+      capabilities: Object.fromEntries(ordered.map(m => [m.id, m.id === active?.id ? capabilities : chatControls()])),
+      efforts: active && supported ? { [active.id]: capabilities.efforts ?? [] } : {},
+      returned: ordered.length + excluded.length, excluded, refreshedAt: Date.now(),
+      studio: { active: active?.id ?? null, loading, context: capabilities.runtimeContext ?? null },
+      issue: loading ? 'studioBusy' : malformed ? 'malformedCatalog' :
+        models.size ? null : !supported ? 'unsupported' : 'studioEmpty'
     }
   }
 
   async catalog(): Promise<Catalog> {
+    // A late reply (including a denial) from an earlier session must not
+    // change the current credential's labels, availability or cached catalog.
+    const revision = this.revision
     try {
       check(!this.changing, 'studioBusy')
-      return await this.browse(this.credentials())
+      const result = await this.browse(this.credentials())
+      check(revision === this.revision, 'studioChanged')
+      this.labels = result.names ?? {}
+      return result
     } catch (error) {
-      return { profile: this.profile(), models: [], issue: publicIssue(error, 'studioOffline') }
+      return { profile: this.profile(), models: [], issue: revision === this.revision
+        ? publicIssue(error, 'studioOffline') : 'studioChanged' }
     }
   }
 
@@ -136,7 +151,7 @@ export class Studio implements StudioConnection {
       await studioHealth(session.port)
       // Re-resolve the opaque ID in a fresh downloaded catalog. No renderer
       // value can become a path, model URL, shell command or load option.
-      const target = (await studioDownloads(session)).get(model)
+      const target = (await studioDownloads(session)).models.get(model)
       check(target, 'studioChanged')
       check(await this.sample(session) === null, 'studioBusy')
       const before = await studioStatus(session)
@@ -159,6 +174,7 @@ export class Studio implements StudioConnection {
       }
       const refreshed = await this.browse(session)
       check(refreshed.studio?.active === model && !refreshed.studio.loading, 'studioChanged')
+      this.labels = refreshed.names ?? {}
       return refreshed
     })
   }
@@ -169,17 +185,16 @@ export class Studio implements StudioConnection {
     check(!this.changing, 'studioBusy')
     const session = this.credentials()
     await studioHealth(session.port)
-    const { active, context, loading, efforts, audio } = await studioStatus(session)
+    const { active, loading, capabilities, supported, gate } = await studioStatus(session)
     check(!this.changing && !loading, 'studioBusy')
     check(this.store.credentialRef('unsloth') === session.ref && active?.id === model, 'studioChanged')
-    check(!audio, 'unsupported')
-    check(context, 'unknownBudget')
+    check(supported, 'unsupported')
     const route: Route = {
-      profile: profile(session.port, true), model, modelLabel: this.labels.get(model) ?? active.label,
-      digest: createHash('sha256').update(session.ref + '/' + model).digest('hex'),
-      context, efforts, reserve: Math.min(2048, Math.floor(context / 4)), overhead: 128
+      profile: profile(session.port, true), model, modelLabel: this.labels[model] ?? active.label,
+      digest: createHash('sha256').update(JSON.stringify([session.ref, model, capabilities, gate])).digest('hex'),
+      capabilities, efforts: capabilities.efforts, ...modelBudget(capabilities, true), overhead: 128
     }
-    return { route, session, identifier: active.identifier }
+    return { route, session, identifier: active.identifier, gate }
   }
 
   async resolve(model: string) {
@@ -190,13 +205,15 @@ export class Studio implements StudioConnection {
     check(!this.changing, 'studioBusy')
     this.replies++
     try {
-      const { route: current, session, identifier } = await this.inspect(route.model)
-      check(current.digest === route.digest && current.context === route.context, 'studioChanged')
+      const { route: current, session, identifier, gate } = await this.inspect(route.model)
+      check(current.digest === route.digest, 'studioChanged')
       const options = route.tuning
+      const effort = options?.effort && current.efforts?.includes(options.effort) ? options.effort : undefined
       yield* studioChat(session.port, session.key, identifier, {
-        model: identifier, messages, stream: true, max_tokens: route.reserve,
+        model: identifier, messages, stream: true, stream_options: { include_usage: true }, max_tokens: options?.limit,
         temperature: options?.temperature, top_p: options?.topP, top_k: options?.topK,
-        reasoning_effort: options?.effort, enable_tools: false, enabled_tools: [], max_tool_calls_per_message: 0
+        reasoning_effort: effort, ...(gate && effort && { enable_thinking: true }),
+        enable_tools: false, enabled_tools: [], max_tool_calls_per_message: 0
       }, signal)
     } catch (error) {
       if (error instanceof Fault) throw error

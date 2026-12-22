@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { buildContext, measureContext } from './conversations'
 import { planContext } from './contextPlan'
+import { accessDenied, configuredRoute, inputBudget, positive } from './capabilities'
+import type { ContextBudget, Route } from './contracts'
 import { fillSummaries, generateBatch, summaryBatch } from './modelSummaries'
 import { type Connections, type StreamEvent } from './connections'
 import { check, publicIssue } from './errors'
@@ -11,6 +13,7 @@ import type { Attempt, Progress, Repository } from './repository'
 type End = Extract<StreamEvent, { kind: 'end' }>
 interface Live {
   profileId: string
+  model: string
   progress: Progress
   controller: AbortController
   uiTimer?: ReturnType<typeof setTimeout>
@@ -26,6 +29,7 @@ interface SavedSummaries {
 }
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const usageKey = (r: Route) => hash([r.profile.id, r.model, r.digest, r.context, r.overhead])
 const identity = ({ conversationId, attemptId, answerId }: AttemptRef): AttemptRef =>
   ({ conversationId, attemptId, answerId })
 
@@ -36,6 +40,7 @@ function fingerprint(r: TurnRequest) {
 }
 
 export class Turns {
+  private readonly usage = new Map<string, NonNullable<ContextBudget['measured']>>()
   private readonly active = new Map<string, Live>()
   // A direct send and an optional preview both bind a single-use receipt
   // to the actual history, account, catalog version and model.
@@ -60,37 +65,29 @@ export class Turns {
     return { ...archive, sequence: this.sequence, live: live ? this.change(live) : null }
   }
 
+  budget(route: Route): ContextBudget {
+    const { context, reserve, overhead, maxInput } = route
+    return { context, reserve, overhead, maxInput, measured: this.usage.get(usageKey(route)) }
+  }
+
   private async prepare(request: TurnRequest, reviewing = false, summaries = this.summaries) {
     const { messages, conversation, view } = this.store.read(request.conversationId)
     // Validate locally before even asking for model metadata.
     const context = buildContext(messages, request, view, reviewing && view.summaryMode === 'model')
-    const defaults = await this.connections.resolve(request.profileId, request.model)
-    const route = { ...defaults }
-    if (request.tuning) {
-      const { instructions: _instructions, ...settings } = request.tuning
-      const local = isLocal(route.profile.id)
-      check(route.profile.id !== 'unsloth' || (settings.topK ?? 0) <= 100, 'tuning')
-      check(!settings.effort || route.efforts?.includes(settings.effort), 'tuning')
-      check(local || settings.topK === undefined, 'tuning')
-      check(local || route.model.startsWith('gpt-4') ||
-        (settings.temperature === undefined && settings.topP === undefined), 'tuning')
-      if (settings.limit) {
-        check(settings.limit < route.context, 'budget')
-        route.reserve = settings.limit
-      }
-      route.tuning = settings
-    }
-    const plan = planContext(context, route)
+    const defaults = await this.connections.resolve(request.profileId, request.model, { context: request.tuning?.context })
+    const route = configuredRoute(defaults, request.tuning)
+    const budget = this.budget(route)
+    const plan = planContext(context, budget)
     const batch = summaryBatch(plan.messages, context.history, defaults)
     const key = batch && hash([plan.messages.filter(m => m.modelSummary).map(m => m.summaryOf), batch])
     const texts = key && summaries?.key === key ? summaries.texts : undefined
     const input = texts ? fillSummaries(plan.messages, texts) : plan.messages
-    const estimate = texts ? measureContext(input, route) : plan.estimate
+    const estimate = texts ? measureContext(input, budget) : plan.estimate
     check(context.inputs.at(-1)!.content.trim() || (reviewing && batch), 'draft')
     // Permit edits to an oversized generated summary. Sending always verifies
     // the exact final size and refuses unfinished placeholders.
     if (!reviewing) check(!batch || texts, 'changed')
-    if (!reviewing || !texts) check(estimate + route.reserve <= route.context, 'budget')
+    if (!reviewing || !texts) check(estimate <= inputBudget(route), 'budget')
     const stamp = hash([fingerprint(request), input, route, estimate, context.auto, key])
     const preview: Preview = { messages: input, route, estimate, stamp }
     if (batch && !texts) preview.summaryRequests = batch.groups.reduce((n, group) => n + group.length, 0)
@@ -197,6 +194,7 @@ export class Turns {
     const ref = identity(attempt)
     const live: Live = {
       profileId: request.profileId,
+      model: request.model,
       progress: { ...ref, status: 'pending', text: '', failure: null, reportedModel: null },
       controller: new AbortController(), savedLength: 0, saveFailed: false
     }
@@ -204,7 +202,7 @@ export class Turns {
     this.emit(live)
     // Strip all database identifiers at the provider boundary.
     const input = preview.messages.map(({ role, content }) => ({ role, content }))
-    void this.dispatch(live, attempt, input)
+    void this.dispatch(live, attempt, input, preview.messages.every(m => !m.summaryOf && m.role !== 'system'))
     return ref
   }
 
@@ -212,12 +210,21 @@ export class Turns {
     return this.active.get(live.progress.conversationId) === live && isOpen(live.progress.status)
   }
 
-  private async dispatch(live: Live, attempt: Attempt, input: Input[]) {
+  private async dispatch(live: Live, attempt: Attempt, input: Input[], reusable: boolean) {
     try {
       const events = this.connections.stream(attempt.route, input, live.controller.signal)
       for await (const event of events) {
         if (!this.owns(live)) return
         if (event.kind === 'end') {
+          const tokens = positive(event.inputTokens)
+          if (tokens && event.status === 'completed' && tokens <= inputBudget(attempt.route)) {
+            // IDs refer to the exact wire inputs only without summaries or
+            // extra system guidance. Keep a bounded, session-only sample.
+            if (reusable && attempt.inputIds.length === input.length) {
+              if (this.usage.size >= 16) this.usage.delete(this.usage.keys().next().value!)
+              this.usage.set(usageKey(attempt.route), { ids: attempt.inputIds, tokens })
+            }
+          }
           this.finish(live, event)
           return
         }
@@ -313,7 +320,9 @@ export class Turns {
   }
 
   private change(live: Live): Change {
-    return { ...live.progress, sequence: this.sequence, saveFailed: live.saveFailed }
+    return { ...live.progress, sequence: this.sequence, saveFailed: live.saveFailed,
+      ...(live.progress.failure && accessDenied(live.progress.failure) && { invalidated: live.profileId }),
+      ...(live.progress.failure === 'cloudModel' && { unavailable: { profileId: live.profileId, model: live.model } }) }
   }
 
   private emit(live: Live) {
@@ -322,6 +331,7 @@ export class Turns {
   }
 
   shutdown() {
+    this.usage.clear()
     this.closing = true
     this.review = undefined
     this.summarizing?.controller.abort()

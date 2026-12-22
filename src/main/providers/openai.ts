@@ -2,17 +2,17 @@ import { randomUUID } from 'node:crypto'
 import type { RemoteConnections, StreamEvent } from '../../core/connections'
 import type { Catalog, Input, Issue, KeyInput, Profile, Route } from '../../core/contracts'
 import { check, publicIssue } from '../../core/errors'
+import { accessDenied, catalogLifetime, excludeModel, modelBudget, validTuning } from '../../core/capabilities'
 import type { Vault } from '../credentials/vault'
 import type { Accounts } from '../credentials/accounts'
 import type { SQLiteStore } from '../storage'
 import { API } from './http'
-import type { Choice } from './models'
 import { Responses } from './responses'
 
 interface Listing {
   controller: AbortController
   digest: string
-  choices: Choice[]
+  catalog?: Catalog
 }
 
 const apiProfile = {
@@ -83,6 +83,7 @@ export class OpenAIConnections implements RemoteConnections {
   signOut(id: string) {
     check(this.profile(id).authorization === 'oauth', 'profile')
     this.invalidate(id)
+    this.store.forgetCatalog(id)
     return this.accounts.signOut(id)
   }
 
@@ -97,26 +98,32 @@ export class OpenAIConnections implements RemoteConnections {
   async catalog(id: string): Promise<Catalog> {
     const profile = this.profile(id)
     this.invalidate(id)
-    const listing: Listing = { digest: randomUUID(), controller: new AbortController(), choices: [] }
+    const listing: Listing = { digest: randomUUID(), controller: new AbortController() }
     this.catalogs.set(id, listing)
     let issue: Issue | null = null
     let token: string | undefined
     const plan = profile.authorization === 'oauth'
+    let result: Omit<Catalog, 'profile' | 'issue'> = { models: [] }
     try {
       token = await this.token(profile, true)
-      const choices = await this.responses.models(token, listing.controller.signal, plan)
-      if (!choices.length) issue = 'catalog'
-      listing.choices = choices
+      const { choices, excluded, returned } = await this.responses.discover(token, listing.controller.signal, plan)
+      if (excluded.some(row => row.malformed)) issue = 'malformedCatalog'
+      else if (!choices.length) issue = 'catalog'
+      result = { returned, excluded, models: choices.map(m => m.id),
+        names: Object.fromEntries(choices.map(m => [m.id, m.name])),
+        capabilities: Object.fromEntries(choices.map(m => [m.id, m.capabilities])),
+        efforts: Object.fromEntries(choices.map(m => [m.id, m.efforts])) }
     } catch (error) {
       issue = publicIssue(error, 'cloudOffline')
+      // Failure of the listing endpoint says nothing about an individual model.
+      if (issue === 'cloudModel') issue = 'cloudError'
     }
     check(this.catalogs.get(id) === listing, 'changed')
     if (plan && token) this.accounts.observed(id, token, issue)
-    this.store.setAvailability(id, !issue)
-    const models = listing.choices.map(choice => choice.id)
-    const names = Object.fromEntries(listing.choices.map(choice => [choice.id, choice.name]))
-    const efforts = Object.fromEntries(listing.choices.map(choice => [choice.id, choice.efforts]))
-    return { profile: this.profile(id), models, names, efforts, issue }
+    const catalog = this.store.recordCatalog({ ...result, profile: this.profile(id), issue })
+    listing.catalog = catalog
+    this.store.setAvailability(id, !!catalog.models.length && catalog.profile.available)
+    return catalog
   }
 
   // Both preview and commit are network-free. Only an explicit connection
@@ -126,23 +133,52 @@ export class OpenAIConnections implements RemoteConnections {
     if (profile.authorization === 'oauth') this.accounts.checkPlan(id)
     else check(profile.available, 'keyRequired')
     const listing = this.catalogs.get(id)
-    const choice = listing?.choices.find(option => option.id === model)
-    check(listing && choice, 'cloudModel')
-    return { profile, model, digest: listing.digest, efforts: choice.efforts, context: choice.context, reserve: 8192, overhead: 1024 }
+    const catalog = listing?.catalog
+    const capabilities = catalog?.capabilities?.[model]
+    check(listing && catalog?.models.includes(model) && capabilities, 'cloudModel')
+    if (catalog.refreshedAt) {
+      const age = Date.now() - catalog.refreshedAt
+      check(age >= 0 && age <= catalogLifetime, 'expiredCatalog')
+    }
+    return { profile, model, digest: listing.digest, capabilities, efforts: capabilities.efforts,
+      ...modelBudget(capabilities, false), overhead: 0 }
+  }
+
+  private rejected(route: Route, issue: Issue) {
+    const id = route.profile.id
+    const listing = this.catalogs.get(id)
+    if (!listing?.catalog || listing.digest !== route.digest) return
+    if (issue === 'cloudModel') {
+      listing.catalog = excludeModel(listing.catalog, route.model)
+      this.store.forgetCatalog(id)
+    } else if (accessDenied(issue)) {
+      this.invalidate(id)
+      this.store.forgetCatalog(id)
+    }
   }
 
   async *stream(route: Route, input: readonly Input[], signal: AbortSignal): AsyncGenerator<StreamEvent> {
     const { id } = route.profile
-    check(this.resolve(id, route.model).digest === route.digest, 'changed')
+    const current = this.resolve(id, route.model)
+    check(current.digest === route.digest && current.capabilities, 'changed')
     const plan = route.profile.authorization === 'oauth'
     const token = await this.token(route.profile)
+    check(this.catalogs.get(id)?.digest === route.digest, 'changed')
     try {
-      for await (const event of this.responses.stream(token, route.model, input, signal, plan, route.tuning)) {
-        if (plan && event.kind === 'end' && event.failure) this.accounts.observed(id, token, event.failure)
+      const settings = validTuning(current.capabilities, route.tuning ?? {})
+      for await (const event of this.responses.stream(token, route.model, input, signal, plan, settings)) {
+        if (event.kind === 'end' && event.failure) {
+          if (plan) this.accounts.observed(id, token, event.failure)
+          this.rejected(route, event.failure)
+        }
         yield event
       }
     } catch (error) {
-      if (plan && !signal.aborted) this.accounts.observed(id, token, publicIssue(error, 'disconnected'))
+      if (!signal.aborted) {
+        const issue = publicIssue(error, 'disconnected')
+        if (plan) this.accounts.observed(id, token, issue)
+        this.rejected(route, issue)
+      }
       throw error
     }
   }

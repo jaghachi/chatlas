@@ -1,79 +1,149 @@
+import { positive, reasoningLevels, resolveCapabilities } from '../../core/capabilities'
+import type { Capabilities } from '../../core/contracts'
 import { check } from '../../core/errors'
-import { object } from '../guards'
+import { cloudModelName, object } from '../guards'
+import { openAIFallback } from './openaiFallbacks'
 
 export interface Choice {
   id: string
   name: string
-  context: number
+  capabilities: Capabilities
   efforts: string[]
 }
 
-// Reviewed text + streaming Responses families. The catalog alone also includes
-// image, embedding, realtime, legacy chat and other incompatible endpoints.
-// Use conservative working windows below the published limits, including room
-// for a reply. A newly listed model must be reviewed before it can be used.
-const limits = new Map([
-  ['gpt-6.3-astra', 256000], ['gpt-6.2-sol', 256000], ['gpt-6.1-sol', 256000], ['gpt-6-luna', 256000],
-  ['gpt-5.5', 256000], ['gpt-5.4', 256000], ['gpt-5.4-mini', 128000], ['gpt-5.4-nano', 128000],
-  ['gpt-5.2', 128000], ['gpt-5.1', 128000], ['gpt-5', 128000], ['gpt-5-mini', 128000], ['gpt-5-nano', 128000],
-  ['gpt-4.1', 128000], ['gpt-4.1-mini', 128000], ['gpt-4.1-nano', 128000],
-  ['gpt-4o', 64000], ['gpt-4o-mini', 64000], ['o3', 64000], ['o4-mini', 64000]
-])
+export interface Exclusion { id: string; reason: string; malformed?: true }
 
-function effortOptions(id: string, advertised?: unknown) {
-  const levels = ['none','minimal','low','medium','high','xhigh','max']
-  if (Array.isArray(advertised)) {
-    const options = advertised.map(item => object(item) ? item.effort : item)
-    return levels.filter(level => options.includes(level))
+const sensitive = /\b(?:sk-|sess-|bearer\b|authorization\b|cookie\b|access[_-]?token|refresh[_-]?token|eyJ[\w-]+\.)/i
+
+function displayName(value: unknown, id: string) {
+  return typeof value === 'string' && value.trim() && value.length <= 180 && value.isWellFormed() &&
+    !sensitive.test(value) && !/[\x00-\x1f\x7f@:=]/.test(value) ? value : id
+}
+
+// Only pass protocol identifiers through. Descriptions, owners, instructions,
+// arbitrary object keys and raw error payloads do not belong in diagnostics.
+function modalities(value: unknown) {
+  if (!Array.isArray(value)) return
+  const list = value.filter((s): s is string =>
+    typeof s === 'string' && /^[a-z][\w.-]{0,31}$/i.test(s) && !sensitive.test(s))
+  return list.length || !value.length ? [...new Set(list)] : undefined
+}
+
+function fields(entry: Record<string, unknown>, plan: boolean) {
+  const nested = object(entry.capabilities) ? entry.capabilities : {}
+  const read = (name: string) => entry[name] ?? nested[name]
+  const parameters = read('supported_parameters')
+  const features = read('supported_features') ?? entry.capabilities
+  const support = (...names: string[]) => {
+    for (const name of names) {
+      const value = read('supports_' + name) ?? nested[name]
+      if (typeof value === 'boolean') return value
+      if (Array.isArray(features) && features.includes(name)) return true
+      if (Array.isArray(parameters) && parameters.includes(name)) return true
+    }
   }
-  const name = id.replace(/-\d{4}-\d{2}-\d{2}$/, '')
-  if (/^gpt-6\.[123]-(astra|sol)$/.test(name)) return levels.slice(2)
-  if (name === 'gpt-6-luna') return ['none','low','medium','high']
-  if (/^gpt-5\.[245]/.test(name)) return ['none','low','medium','high','xhigh']
-  if (name === 'gpt-5.1') return ['none','low','medium','high']
-  if (/^gpt-5(-mini|-nano)?$/.test(name)) return levels.slice(1,5)
-  if (/^(o3|o4-mini)$/.test(name)) return levels.slice(2,5)
-  return []
-}
 
-function contextFor(id: string) {
-  return limits.get(id.replace(/-\d{4}-\d{2}-\d{2}$/, ''))
-}
-
-export function apiModels(body: Record<string, unknown>): Choice[] {
-  check(Array.isArray(body.data), 'catalog')
-  const choices = new Map<string, Choice>()
-  for (const entry of body.data) {
-    if (!object(entry) || typeof entry.id !== 'string' || (entry.object && entry.object !== 'model')) continue
-    if (entry.shutdown_date && !(Date.parse(String(entry.shutdown_date)) > Date.now())) continue
-    const context = contextFor(entry.id)
-    if (context) choices.set(entry.id, { id: entry.id, name: entry.id, context, efforts: effortOptions(entry.id) })
+  const endpoints = read('supported_endpoints') ?? read('endpoints')
+  const responses = support('responses', 'responses_api')
+  const hasEndpoint = Array.isArray(endpoints) ?
+    endpoints.some(path => typeof path === 'string' && /^\/?(?:v1\/)?responses\/?$/.test(path)) : undefined
+  const inputs = read('input_modalities')
+  const outputs = read('output_modalities')
+  const levels = reasoningLevels(read('supported_reasoning_levels')) ?? reasoningLevels(read('supported_reasoning_efforts'))
+  const defaultLevel = read('default_reasoning_level') ?? read('default_reasoning_effort')
+  const percent = positive(read('effective_context_window_percent'))
+  const window = positive(read('context_window')) ?? positive(read('context_length'))
+  const context = positive(read('default_context_window'))
+  const maxContext = positive(read('max_context_window'))
+  const detected: Capabilities = {
+    // Plan visibility establishes the streaming Responses route. The API key
+    // catalog mixes multiple endpoints, so bare API IDs need separate evidence.
+    endpoint: plan || responses || hasEndpoint ? 'responses' : undefined,
+    streaming: support('streaming') ?? (plan ? true : undefined),
+    inputs: modalities(inputs), outputs: modalities(outputs),
+    defaultContext: context ?? (plan || maxContext ? window : undefined),
+    providerContext: !plan && !context && !maxContext ? window : undefined,
+    maxContext,
+    effectivePercent: percent && percent <= 100 ? percent : undefined,
+    maxInput: positive(read('max_input_tokens')),
+    maxOutput: positive(read('max_output_tokens')),
+    advertisedEfforts: levels?.filter(level => !sensitive.test(level)),
+    // Ultra orchestrates agents and Persistent requires another reasoning
+    // mode. Neither can be sent as a fixed reasoning.effort on this transport.
+    efforts: levels?.filter(level => !sensitive.test(level) && level !== 'ultra' && level !== 'persistent'),
+    defaultEffort: reasoningLevels([defaultLevel])?.find(level => !sensitive.test(level)),
+    // The direct ChatGPT plan transport forbids these fields even if the
+    // underlying model accepts them on the separately billed API route.
+    temperature: !plan && support('temperature'), topP: !plan && support('top_p'),
+    outputLimit: !plan && (support('max_output_tokens') ?? (positive(read('max_output_tokens')) ? true : undefined)),
+    tools: support('tools', 'function_calling', 'tool_calling'),
+    structured: support('structured_outputs', 'structured_output'), vision: support('vision', 'image_input')
   }
-  return [...choices.values()].sort((a, b) => b.id.localeCompare(a.id, 'en', { numeric: true }))
+  detected.vision ??= detected.inputs?.includes('image')
+  const malformed = (endpoints != null && !Array.isArray(endpoints)) ||
+    (inputs != null && !detected.inputs) || (outputs != null && !detected.outputs)
+  return { detected, malformed, incompatible: responses === false || hasEndpoint === false }
 }
 
-export function planModels(body: Record<string, unknown>): Choice[] {
-  check(Array.isArray(body.models), 'catalog')
-  const choices = new Map<string, Choice>()
-  let unbounded = false
-  for (const entry of body.models) {
-    if (!object(entry) || entry.visibility !== 'list' || typeof entry.slug !== 'string' ||
-        !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,159}$/.test(entry.slug) || choices.has(entry.slug) ||
-        typeof entry.display_name !== 'string' || !entry.display_name.trim() || entry.display_name.length > 120) continue
-    if (Array.isArray(entry.input_modalities) && !entry.input_modalities.includes('text')) continue
-    if (Array.isArray(entry.output_modalities) && !entry.output_modalities.includes('text')) continue
-    if (entry.supports_streaming === false) continue
-    const advertised = entry.context_window ?? entry.context_length
-    const known = contextFor(entry.slug)
-    const bound = typeof advertised === 'number' && Number.isSafeInteger(advertised) ? advertised : undefined
-    if ((!known && !bound) || (bound !== undefined && bound < 10000)) {
-      unbounded = true
+function choices(rows: unknown, plan: boolean, excluded: Exclusion[]) {
+  check(Array.isArray(rows), 'malformedCatalog')
+  const selected = new Map<string, Choice>()
+  for (const [index, row] of rows.entries()) {
+    const raw: unknown = object(row) && (plan ? row.slug : row.id)
+    if (!object(row) || !cloudModelName(raw) || sensitive.test(raw)) {
+      excluded.push({ id: 'Entry ' + (index + 1), reason: 'Missing or invalid model identifier.', malformed: true })
       continue
     }
-    const context = Math.min(known ?? 128000, bound ?? Infinity)
-    choices.set(entry.slug, { id: entry.slug, name: entry.display_name, context,
-      efforts: effortOptions(entry.slug, entry.supported_reasoning_levels ?? entry.supported_reasoning_efforts) })
+    const id = raw
+    const reject = (reason: string, malformed = false) => {
+      excluded.push({ id, reason, ...(malformed && { malformed: true as const }) })
+    }
+    if (selected.has(id)) {
+      reject('Duplicate model identifier.')
+      continue
+    }
+    if (!plan && row.object != null && row.object !== 'model') {
+      reject('Not a model record.', true)
+      continue
+    }
+    if (plan && row.visibility !== 'list') {
+      reject('Not listed for this ChatGPT account.', typeof row.visibility !== 'string')
+      continue
+    }
+    if (row.available === false || row.disabled === true || row.status === 'disabled' || row.status === 'retired') {
+      reject('The provider marked this model unavailable.')
+      continue
+    }
+    if (row.shutdown_date != null) {
+      const date = typeof row.shutdown_date === 'string' ? Date.parse(row.shutdown_date) : NaN
+      if (!Number.isFinite(date) || date <= Date.now()) {
+        reject(Number.isFinite(date) ? 'Model has shut down.' : 'Invalid shutdown date.', !Number.isFinite(date))
+        continue
+      }
+    }
+    const { detected, malformed, incompatible } = fields(row, plan)
+    if (malformed) {
+      reject('Invalid endpoint or modality metadata.', true)
+      continue
+    }
+    const capabilities = resolveCapabilities(detected, openAIFallback(plan ? 'oauth' : 'apiKey', id))
+    const { inputs, outputs, streaming, endpoint, efforts } = capabilities
+    if (incompatible) reject('The model does not support the Responses API.')
+    else if (streaming === false) reject('The model does not support streaming.')
+    else if (inputs && !inputs.includes('text')) reject('The model does not accept text.')
+    else if (outputs && !outputs.includes('text')) reject('The model does not generate text.')
+    else if (!endpoint) reject('Responses API compatibility is unverified. The catalog supplied no supported endpoint.')
+    else if (!streaming) reject('Streaming support is unverified.')
+    else if (!plan && (!inputs || !outputs)) reject('Text input and output support is unverified.')
+    else selected.set(id, { id, name: displayName(row.display_name ?? row.name, id), capabilities, efforts: efforts ?? [] })
   }
-  check(choices.size || !unbounded, 'unknownBudget')
-  return [...choices.values()]
+  return [...selected.values()]
+}
+
+export function apiModels(body: Record<string, unknown>, excluded: Exclusion[] = []) {
+  return choices(body?.data, false, excluded)
+}
+
+export function planModels(body: Record<string, unknown>, excluded: Exclusion[] = []) {
+  return choices(body?.models, true, excluded)
 }

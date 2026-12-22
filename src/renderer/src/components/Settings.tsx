@@ -5,7 +5,7 @@ import type { Organization } from '../organization'
 import { canvasDefaults, canvasRanges, connectionName, type CanvasDefaults } from '../preferences'
 import type { Workspace } from '../workspace'
 import { ConnectionsDialog } from './ConnectionsDialog'
-import { Modal, TuningFields } from './Controls'
+import { Modal, ModelFields } from './Controls'
 import { StudioSettings, StudioSwitch } from './StudioControls'
 import './Settings.css'
 
@@ -15,9 +15,9 @@ function choices(profiles: Profile[]) {
     detail: p.available ? 'Uses your ChatGPT plan' : 'Sign in to use your plan' }))
   if (!plans.length) list.push({ id: 'chatgpt', name: 'ChatGPT OAuth', icon: UserRound, detail: 'Sign in when you’re ready to chat' })
   return list.concat(profiles.filter(p => p.authorization !== 'oauth').map(p => ({
-    id: p.id, name: connectionName(p), icon: p.id === 'ollama' ? Box : p.id === 'unsloth' ? Server : KeyRound,
-    detail: p.id === 'ollama' ? 'Use your local Ollama server' : p.id === 'unsloth' ?
-      'Use models running in Studio' : 'Billed separately by OpenAI'
+    id: p.id, name: connectionName(p), icon: p.id === 'ollama' ? Box : p.provider === 'openai' ? KeyRound : Server,
+    detail: p.id === 'ollama' ? 'Use your local Ollama server' : p.id === 'unsloth' ? 'Use models running in Studio' :
+      p.id === 'lmstudio' ? 'Use loaded models on the LM Studio server' : 'Billed separately by OpenAI'
   })))
 }
 
@@ -45,6 +45,7 @@ function Connections({ workspace }: { workspace: Workspace }) {
   const provider = workspace.prefs.provider!
   const options = choices(workspace.profiles)
   const ollama = workspace.catalogs.ollama
+  const lm = workspace.catalogs.lmstudio
   return <>
     <section>
       <label>Default connection<select value={provider} onChange={e => workspace.chooseConnection(e.target.value, true)}>
@@ -65,6 +66,13 @@ function Connections({ workspace }: { workspace: Workspace }) {
         <p>127.0.0.1:11434{ollama && ' · ' + (ollama.issue ? issues[ollama.issue] : ollama.models.length + ' models')}</p></div>
       <button className="secondary" disabled={workspace.refreshingIds.has('ollama')} onClick={() => workspace.fetchModels('ollama')}>Check Ollama</button>
     </section>
+    {options.some(p => p.id === 'lmstudio') && <section className="settings-row">
+      <div><h3><Server/>Local · LM Studio</h3>
+        <p>127.0.0.1:1234{lm && ' · ' + (lm.issue ? issues[lm.issue] : lm.models.length + ' loaded models')}</p>
+        <p>Uses the local server without a key. Disable LM Link to keep processing on this computer.</p></div>
+      <button className="secondary" disabled={workspace.refreshingIds.has('lmstudio')}
+        onClick={() => workspace.fetchModels('lmstudio')}>Check LM Studio</button>
+    </section>}
     {accounts && <ConnectionsDialog initial="settings" workspace={workspace} close={() => setAccounts(false)}
       onUse={id => workspace.chooseConnection(id, true)}/>}
   </>
@@ -72,16 +80,19 @@ function Connections({ workspace }: { workspace: Workspace }) {
 
 function Models({ workspace, org }: { workspace: Workspace; org: Organization }) {
   const [id, setId] = useState(workspace.profileId)
-  const [revision, setRevision] = useState(0)
   const options = choices(workspace.profiles)
   const catalog = workspace.catalogs[id]
-  const preferred = org.preferred('global', id)
-  const model = preferred || catalog?.models[0] || ''
+  const model = org.preferred('global', id) ?? org.initial(id)
   const busy = workspace.refreshingIds.has(id) || workspace.switching
   const active = catalog?.studio?.active
   return <section className="model-defaults">
     <div className="settings-row">
-      <label>Connection<select value={id} onChange={e => { setId(e.target.value); workspace.setIssue(null) }}>
+      <label>Connection<select value={id} onChange={e => {
+        const provider = e.target.value
+        setId(provider)
+        workspace.setIssue(null)
+        void workspace.fetchModels(provider)
+      }}>
         {!options.some(p => p.id === id) && <option disabled value={id}>Unavailable connection</option>}
         {options.map(p => <option value={p.id} key={p.id}>{p.name}</option>)}
       </select></label>
@@ -92,29 +103,19 @@ function Models({ workspace, org }: { workspace: Workspace; org: Organization })
     </div>
     {id === 'chatgpt' ? <p>Sign in with ChatGPT in Connections to choose a model.</p> :
       !catalog && <p>Refresh models to see what’s available on this connection.</p>}
-    {catalog?.issue && <p role="alert" className="settings-error">{issues[catalog.issue]}</p>}
-    {!!catalog?.models.length && <>
-      <label>Preferred model<select value={preferred ?? ''} disabled={busy}
-        onChange={e => org.update('global', e.target.value || null, id)}>
-        <option value="">Automatic · {catalog.names?.[catalog.models[0]!] ?? catalog.models[0]}</option>
-        {preferred && !catalog.models.includes(preferred) && <option value={preferred} disabled>Unavailable model</option>}
+    {catalog?.issue && <p role="alert" className="settings-error">{catalog.cached && 'Cached catalog. '}{issues[catalog.issue]}</p>}
+    {catalog && <>
+      <label>Preferred model<select value={model} disabled={busy || !catalog.models.length}
+        onChange={e => org.update('global', e.target.value, id)}>
+        {!catalog.models.includes(model) && <option value={model} disabled>{model ? 'Unavailable · ' + model : 'No models'}</option>}
         {catalog.models.map(name => <option key={name} value={name}>
           {catalog.names?.[name] ?? name}{name === active && ' · Active'}
         </option>)}
       </select></label>
       {catalog.studio && <StudioSwitch catalog={catalog} workspace={workspace} model={model}/>}
       {workspace.issue && <p className="settings-error" role="alert">{issues[workspace.issue]}</p>}
-      {catalog.models.includes(model) && <>
-        <p>Defaults for <strong>{catalog.names?.[model] ?? model}</strong>. Folder, chat and branch settings take priority.</p>
-        <div className="tuning-grid">
-          <TuningFields key={id + '/' + model + '/' + revision} provider={id} model={model}
-            options={org.get('global', id, model)} efforts={catalog.efforts?.[model] ?? []}
-            save={next => org.update('global', next, id, model)}/>
-        </div>
-        <button className="secondary" onClick={() => { org.update('global', {}, id, model); setRevision(revision + 1) }}>
-          Reset settings for this model
-        </button>
-      </>}
+      {catalog.models.includes(model) && <p>Folder, chat and branch settings take priority over these generation defaults.</p>}
+      <ModelFields catalog={catalog} model={model} scope="global" org={org}/>
     </>}
   </section>
 }

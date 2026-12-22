@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { Ollama, parseOllama } from '../src/main/providers/ollama'
 import { type Transport } from '../src/main/providers/loopback'
 import { Connections, type StreamEvent } from '../src/core/connections'
+import { configuredRoute } from '../src/core/capabilities'
 import { Fault } from '../src/core/errors'
 import { Turns } from '../src/core/turns'
 import { randomUUID } from 'node:crypto'
@@ -73,6 +74,7 @@ test('only installed local text models are offered, with no probe generations or
   const transport: Transport = async (path, body) => {
     requests.push(path)
     if (path === '/api/tags') return chunks(JSON.stringify({ models: entries }))
+    if (path === '/api/ps') return chunks(JSON.stringify({ models: [] }))
     assert.deepEqual(body, { model: 'test:1:local' })
     return chunks(JSON.stringify({ ...details, serving_context_length: 4096, system: 'hello', template: '💡' }))
   }
@@ -81,18 +83,25 @@ test('only installed local text models are offered, with no probe generations or
   for (const name of ['a:cloud', 'a:b-cloud', 'xx:cloud:local', 'https://evil.test']) {
     await assert.rejects(model.inspect(name), { issue: 'remote' })
   }
-  assert.deepEqual(requests, ['/api/tags'])
+  assert.deepEqual(requests, ['/api/tags','/api/ps','/api/show'])
   await assert.rejects(model.inspect('missing:1'), { issue: 'missing' })
   const info = await model.inspect('test:1')
-  assert.deepEqual(info, { context: 4096, reserve: 1024, overhead: 9, digest: valid.digest })
-  assert.deepEqual(requests, ['/api/tags','/api/tags','/api/tags','/api/show'])
+  assert.equal(info.context, 4096)
+  assert.equal(info.reserve, 1024)
+  assert.equal(info.overhead, 5)
+  assert.equal(info.digest, valid.digest)
+  assert.equal(info.capabilities.architecture, 32768)
+  assert.equal(info.capabilities.defaultContext, 4096)
+  assert.equal(configuredRoute({ ...route, ...info }, { context: 24576 }).context, 24576)
+  assert.throws(() => configuredRoute({ ...route, ...info }, { context: 65536 }), { issue: 'tuning' })
+  assert.deepEqual(requests, ['/api/tags','/api/ps','/api/show','/api/tags','/api/tags','/api/ps','/api/show'])
 })
 
-test('remote alias, incompatible model, unknown context and implicit model history blocked before dispatch', async () => {
+test('remote alias, incompatible model and implicit model history blocked before dispatch', async () => {
   for (const [info, issue] of [
     [{ ...details, remote_host: 'cloud' }, 'remote'], [{ ...details, remote_model: 'x' }, 'remote'],
     [{ ...details, capabilities: ['embedding'] }, 'unsupported'],
-    [{ ...details, model_info: {} }, 'unknownBudget'], [{ ...details, messages: [{ role: 'user' }] }, 'unsupported']
+    [{ ...details, messages: [{ role: 'user' }] }, 'unsupported']
   ] as const) {
     const provider = new Ollama(async path => {
       assert.notEqual(path, '/api/chat')
@@ -108,8 +117,8 @@ test('loopback request format pins execution, ordered input, non-truncation and 
   const provider = new Ollama(async (path, body, requestSignal) => {
     assert.equal(path, '/api/chat')
     assert.deepEqual(body, {
-      model: 'test:1:local', messages: input, stream: true, think: false, truncate: false, shift: false,
-      options: { num_ctx: route.context, num_predict: route.reserve }
+      model: 'test:1:local', messages: input, stream: true, truncate: false, shift: false,
+      options: { num_ctx: route.context }
     })
     assert.equal(requestSignal, s)
     return chunks(token('visible') + '\n' + end('stop'))
@@ -125,6 +134,7 @@ test('mid-stream errors on HTTP 200 leave visible text; a disconnected stream in
   let count = 0
   const provider = new Ollama(async path => {
     if (path === '/api/tags') return chunks(JSON.stringify({ models: [valid] }))
+    if (path === '/api/ps') return chunks(JSON.stringify({ models: [] }))
     if (path === '/api/show') return chunks(JSON.stringify(details))
     count++
     return (async function* () {
@@ -158,4 +168,58 @@ test('model list remains actionable if server goes away or the last model disapp
   const empty = new Connections(store, new Ollama(async () => chunks('{"models":[]}')))
   assert.equal((await empty.catalog('ollama')).issue, 'missing')
   assert.equal(store.profiles()[0]!.available, false)
+})
+
+test('Ollama discovers runtime, configured and architectural context separately and sends only advertised thinking options', async () => {
+  const sent: object[] = []
+  let loaded = true
+  const local = new Ollama(async (path, body) => {
+    const reply = (value: unknown) => chunks(JSON.stringify(value))
+    if (path === '/api/tags') return reply({ models: [valid, valid, { ...valid, name: 'embed', model: 'embed' }] })
+    if (path === '/api/ps') return reply({ models: [
+      { ...valid, digest: 'a'.repeat(64), context_length: 1000 },
+      ...(loaded ? [{ ...valid, context_length: 8192 }] : [])
+    ] })
+    if (path === '/api/show') return reply((body as { model: string }).model === 'embed:local'
+      ? { capabilities: ['embedding'] }
+      : { ...details, capabilities: ['completion', 'vision', 'tools', 'thinking'], parameters: 'num_ctx 24576',
+        thinking: { values: [false, true, 'very-high', 'very-high'], default: 'very-high' }, system: 'private' })
+    sent.push(JSON.parse(JSON.stringify(body)))
+    return reply({ done: true, done_reason: 'stop', prompt_eval_count: 462 })
+  })
+  const list = await local.catalog()
+  assert.equal(list.returned, 3)
+  assert.deepEqual(list.models, [valid.name])
+  assert.equal(list.excluded?.[0]?.id, 'embed')
+  assert.ok(!JSON.stringify(list).includes('private'))
+  const data = list.capabilities![valid.name]!
+  assert.equal(data.architecture, 32768)
+  assert.equal(data.defaultContext, 24576)
+  assert.equal(data.runtimeContext, 8192)
+  assert.deepEqual(data.efforts, ['false','true','very-high'])
+  assert.equal(data.defaultEffort, 'very-high')
+  assert.ok(data.tools && data.vision && data.streaming)
+  const found = { ...route, ...await local.inspect(valid.name), model: valid.name }
+  assert.equal(found.context, 8192)
+  const opts = { context: 16384, limit: 3500, effort: 'very-high' }
+  const events = await collect(local.stream(configuredRoute(found, opts), [], signal()))
+  assert.deepEqual(events.at(-1), { kind: 'end', reportedModel: undefined, status: 'completed', inputTokens: 462 })
+  assert.deepEqual(sent[0], { model: 'test:1:local', messages: [], stream: true, think: 'very-high', shift: false, truncate: false,
+    options: { num_ctx: 16384, num_predict: 3500 } })
+  await collect(local.stream(configuredRoute(found, { effort: 'false' }), [], signal()))
+  assert.equal((sent[1] as { think: unknown }).think, false)
+  loaded = false
+  assert.equal((await local.inspect(valid.name)).context, 24576)
+})
+
+test('Ollama keeps text models with unknown capacity visible, manual configuration restores a budget', async () => {
+  const provider = new Ollama(async path => {
+    if (path === '/api/tags') return chunks(JSON.stringify({ models: [valid] }))
+    if (path === '/api/ps') throw new Fault('provider')
+    return chunks(JSON.stringify({ capabilities: ['completion'], serving_context_length: -1 }))
+  })
+  assert.deepEqual((await provider.catalog()).models, [valid.name])
+  const found = { ...route, ...await provider.inspect(valid.name), model: valid.name }
+  assert.throws(() => configuredRoute(found), { issue: 'unknownBudget' })
+  assert.equal(configuredRoute(found, { context: 500000 }).context, 500000)
 })

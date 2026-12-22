@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { isLocal, type Tuning } from '../../../core/contracts'
+import { isLocal, type Catalog, type Tuning } from '../../../core/contracts'
+import { inputBudget, minimumInput, modelBudget } from '../../../core/capabilities'
 import type { Organization } from '../organization'
 import type { Workspace } from '../workspace'
+import { ContextSettings, DiscoveryDetails } from './ModelDetails'
 
 export function Modal({ close, children, className, label, labelledBy }: {
   close?: () => void; children: React.ReactNode; className?: string; label?: string; labelledBy?: string
@@ -21,57 +23,101 @@ export function Modal({ close, children, className, label, labelledBy }: {
     }}>{children}</dialog>
 }
 
-export function TuningFields({ provider, model, options, inherited = {}, efforts, save }: {
-  provider: string; model: string; options: Tuning; inherited?: Tuning; efforts: string[]; save: (next: Tuning) => void
-}) {
-  const local = isLocal(provider)
+interface FieldProps { catalog: Catalog; org: Organization; scope: string; model: string }
+
+function GenerationSettings({ catalog, org, scope, model }: FieldProps) {
+  const provider = catalog.profile.id
+  const caps = catalog.capabilities?.[model] ?? {}
+  const options = org.get(scope, provider, model)
+  const inherited = scope === 'global' ? {} : org.inherited(scope, model)
+  const efforts = caps.efforts ?? []
+  const effective = modelBudget(caps, isLocal(provider), org.get('global', provider, model).context,
+    caps.outputLimit ? options.limit ?? inherited.limit : undefined)
+  const max = Math.min(caps.maxOutput ?? Number.MAX_SAFE_INTEGER,
+    effective.context ? effective.context - minimumInput : Number.MAX_SAFE_INTEGER)
+  const [error, setError] = useState('')
   function patch(change: Tuning) {
     const next = { ...options, ...change }
     for (const key of Object.keys(next) as (keyof Tuning)[]) if (next[key] === undefined) delete next[key]
-    save(next)
+    org.update(scope, next, provider, model)
   }
   function numeric(key: 'limit'|'temperature'|'topP'|'topK', label: string, min: number, max: number, step = 1) {
     return <label>{label}<input type="number" min={min} max={max} step={step}
-      placeholder={String(inherited[key] ?? 'Default')} defaultValue={options[key] ?? ''}
+      placeholder={String(inherited[key] ?? 'Provider default')} defaultValue={options[key] ?? ''}
       onChange={e => {
+        setError(e.target.validationMessage)
         if (e.target.validity.valid) patch({ [key]: e.target.value === '' ? undefined : e.target.valueAsNumber })
-      }} onBlur={e => { if (!e.target.validity.valid) e.target.value = String(options[key] ?? '') }}/></label>
+      }} onBlur={e => {
+        if (!e.target.validity.valid) e.target.value = String(options[key] ?? '')
+        setError('')
+      }}/></label>
   }
-  return <>
-    {efforts.length > 0 && <label>Reasoning effort<select value={options.effort ?? ''} onChange={e => patch({ effort: e.target.value || undefined })}>
-      <option value="">Inherit ({inherited.effort ?? 'automatic'})</option>
-      {efforts.map(e => <option key={e}>{e}</option>)}
-    </select></label>}
-    {numeric('limit', 'Max output tokens', 16, 128000)}
-    {(local || model.startsWith('gpt-4')) && <>
-      {numeric('temperature', 'Temperature', 0, 2, .01)}
-      {numeric('topP', 'Top P', .01, 1, .01)}
-    </>}
-    {local && numeric('topK', 'Top K', 1, provider === 'unsloth' ? 100 : 1000)}
+  const effort = options.effort && !efforts.includes(options.effort) ? undefined : options.effort
+  return <section className="generation-settings">
+    <h3>Generation</h3>
+    <div className="tuning-grid">
+      {!!efforts.length && <label>Reasoning effort<select value={effort ?? (scope === 'global' ? '' : '@inherit')}
+        onChange={e => patch({ effort: e.target.value === '@inherit' || (!e.target.value && scope === 'global')
+          ? undefined : e.target.value })}>
+        {scope !== 'global' && <option value="@inherit">Inherit ({inherited.effort ?? 'provider default'})</option>}
+        <option value="">Provider default{caps.defaultEffort && ' · ' + caps.defaultEffort}</option>
+        {efforts.map(e => <option key={e}>{e}</option>)}
+      </select></label>}
+      {caps.outputLimit && numeric('limit', 'Max output tokens', caps.endpoint === 'responses' ? 16 : 1, max)}
+      {caps.temperature && numeric('temperature', 'Temperature', 0, 2, .01)}
+      {caps.topP && numeric('topP', 'Top P', .01, 1, .01)}
+      {caps.topK && numeric('topK', 'Top K', 1, provider === 'unsloth' ? 100 : 1000)}
+    </div>
+    {error ? <small role="alert" className="settings-error">{error}</small> :
+      !!effective.context && inputBudget(effective) < minimumInput && <small role="alert" className="settings-error">
+        Increase the context window or lower the output limit to leave at least {minimumInput} input tokens.
+      </small>}
+    {caps.maxOutput && <small>Maximum output · {caps.maxOutput.toLocaleString()} tokens</small>}
+    {catalog.profile.authorization === 'oauth' && !caps.outputLimit && !caps.temperature && !caps.topP
+      ? <small>ChatGPT chooses the output limit and sampling settings. Chatlas reserves space for a reply, but this connection has no verified controls for output tokens, temperature or Top P.</small>
+      : (!efforts.length || !caps.outputLimit || !caps.temperature || !caps.topP) &&
+        <small>Controls are hidden when support is unavailable or unknown for this connection.</small>}
     <label>System instructions<textarea rows={4} maxLength={32000} value={options.instructions ?? ''}
       onChange={e => patch({ instructions: e.target.value || undefined })}/></label>
+  </section>
+}
+
+export function ModelFields(props: FieldProps) {
+  const { org, scope, catalog, model } = props
+  const [revision, setRevision] = useState(0)
+  return <>
+    {catalog.models.includes(model) && <div className="model-fields" key={[catalog.profile.id, model, revision].join('/')}>
+      <ContextSettings {...props}/>
+      <GenerationSettings key={scope} {...props}/>
+      <button className="secondary" onClick={() => {
+        org.update(scope, {}, catalog.profile.id, model)
+        setRevision(revision + 1)
+      }}>Reset settings for this model</button>
+    </div>}
+    <DiscoveryDetails {...props}/>
   </>
 }
 
 export function Controls({ org, workspace, close }: { org: Organization; workspace: Workspace; close: () => void }) {
-  const { model, efforts, scopes, data, get, update } = org
-  const [scope, setScope] = useState(workspace.snapshot!.conversation.id)
-  const [reset, setReset] = useState(0)
-  return <Modal className="organize" close={close}>
+  const { scopes, data, update } = org
+  const { catalog } = workspace
+  const [scope, setScope] = useState(org.pickerScope)
+  const model = org.modelFor(scope)
+  const selected = org.preferred(scope)
+  return <Modal className="organize model-controls" label="Model settings" close={close}>
     <header><h2>Model settings</h2><button onClick={close}>Done</button></header>
     <div className="fields">
       <label>Apply to<select value={scope} onChange={e => setScope(e.target.value)}>
         {scopes.map(id => <option key={id} value={id}>{id === 'global' ? 'All chats' :
           data.folders[id]?.name ?? (id === workspace.snapshot!.conversation.id ? 'This chat' : 'This branch')}</option>)}
       </select></label>
-      <label>Preferred model<select value={org.preferred(scope) ?? ''} onChange={e => update(scope, e.target.value || null)}>
-        <option value="">Inherit</option>
-        {workspace.catalog?.models.map(id => <option value={id} key={id}>{workspace.catalog?.names?.[id] ?? id}</option>)}
+      <label>Preferred model<select value={selected ?? ''} onChange={e => update(scope, e.target.value || null)}>
+        <option value="">{scope === 'global' ? 'Initial selection' : 'Inherit'}</option>
+        {selected && !catalog?.models.includes(selected) && <option value={selected} disabled>Unavailable · {selected}</option>}
+        {catalog?.models.map(id => <option value={id} key={id}>{catalog.names?.[id] ?? id}</option>)}
       </select></label>
-      <small>Settings apply to {workspace.catalog?.names?.[model] ?? model}. Blank fields inherit defaults.</small>
-      <TuningFields key={[model, scope, reset].join('/')} provider={workspace.profileId} model={model}
-        options={get(scope)} inherited={org.tuning} efforts={efforts} save={next => update(scope, next)}/>
-      <button className="secondary" onClick={() => { update(scope, {}); setReset(reset + 1) }}>Reset settings for this model</button>
+      <small>Settings apply to {catalog?.names?.[model] ?? model}. Blank generation fields inherit defaults.</small>
+      {catalog && <ModelFields org={org} scope={scope} model={model} catalog={catalog}/>}
     </div>
   </Modal>
 }
