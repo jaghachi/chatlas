@@ -90,7 +90,7 @@ test('subtree checkboxes group interleaved children, excluding failed answers an
   const messages = [null,'0','0','1','2','3','4'].map((parentId, i) =>
     ({ id: String(i), parentId, status: i === 6 ? 'failed' : 'completed' } as Message))
   const selection: Selection = { ids: new Set(['1','3']), promptId: '0', disabled: false,
-    pinned: new Set(), summaries: new Set(), auto: true, pin() {}, setAuto() {},
+    pinned: new Set(), summaries: new Set(), auto: true, summaryMode: 'extract', pin() {}, setAuto() {}, setSummaryMode() {},
     change: (ids, summaries) => { selection.ids = ids!; selection.summaries = summaries ?? new Set() } }
   const rows = contextRows(messages, selection)
   assert.deepEqual(rows.map(r => r.message.id), ['0','1','3','5','2','4','6'])

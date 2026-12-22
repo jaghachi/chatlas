@@ -35,7 +35,7 @@ export function ancestry(byId: ReadonlyMap<string, Message>, selected: string | 
 }
 
 export function buildContext(messages: readonly Message[], request: TurnRequest,
-  settings: Pick<View, 'pinned' | 'autoSummary'> = {}, allowEmptyDraft = false) {
+  settings: Pick<View, 'pinned' | 'autoSummary' | 'summaryMode'> = {}, allowEmptyDraft = false) {
   const byId = indexMessages(messages, request.conversationId)
   const target = request.targetId === null ? null : byId.get(request.targetId)
   check(target !== undefined, 'history')
@@ -83,7 +83,8 @@ export function buildContext(messages: readonly Message[], request: TurnRequest,
   const offPath = new Set(selected)
   for (const m of path) offPath.delete(m.id)
   return { parentId, existingPrompt, history, inputs, offPath, summaries,
-    auto: settings.autoSummary !== false, instructions: request.tuning?.instructions }
+    auto: settings.autoSummary !== false, modelSummaries: settings.summaryMode === 'model',
+    instructions: request.tuning?.instructions }
 }
 
 const encoder = new TextEncoder()

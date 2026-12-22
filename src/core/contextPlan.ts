@@ -63,9 +63,12 @@ function assemble(context: Context, budget: ContextBudget, cutoff: number, limit
     for (const { kind, nodes } of segments(context, cutoff)) {
       if (kind !== 'full') {
         const label = kind === 'branch' ? 'Branch summary' : 'Earlier conversation summary'
+        // In model mode plan the groups only. The meter and ordinary preview
+        // must never call a model or substitute algorithmic excerpts.
         const summary: ContextInput = {
           id: null, role: 'assistant', summaryOf: nodes.map(m => m.id),
-          content: label + '\n' + summarize(nodes, limit)
+          ...(context.modelSummaries ? { modelSummary: true, content: label + '\n' }
+            : { content: label + '\n' + summarize(nodes, limit) })
         }
         // Never expand a short exchange just because auto-summary is on.
         if (kind === 'branch' || inputCost(summary) < nodes.reduce((n, m) => n + inputCost(original.get(m.id)!), 0)) {

@@ -81,6 +81,8 @@ export function installBridge(window: BrowserWindow, trustedURL: string, store: 
     return { context, reserve, overhead }
   })
   handle('preview', request => turns.preview(request))
+  handle('generateSummaries', ({ stamp, confirmed }) => turns.generateSummaries(stamp, confirmed))
+  handle('reviseSummaries', ({ stamp, texts }) => turns.reviseSummaries(stamp, texts))
   handle('decline', stamp => turns.decline(stamp))
   handle('start', request => turns.start(request))
   handle('cancel', ref => turns.cancel(ref))

@@ -30,6 +30,8 @@ const bridge: Bridge = {
   models: operation('models'),
   budget: operation('budget'),
   preview: operation('preview'),
+  generateSummaries: operation('generateSummaries'),
+  reviseSummaries: operation('reviseSummaries'),
   decline: operation('decline'),
   start: operation('start'),
   cancel: operation('cancel'),

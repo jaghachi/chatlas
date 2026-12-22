@@ -7,7 +7,8 @@ import { Connections, type Provider, type StreamEvent } from '../src/core/connec
 import { isOpen, type Change, type Input, type Route, type TurnRequest } from '../src/core/contracts'
 import { Fault } from '../src/core/errors'
 import { Turns } from '../src/core/turns'
-import { request, route, temporary } from './helpers'
+import { pending, request, route, temporary } from './helpers'
+import { measureContext } from '../src/core/conversations'
 
 const text = (value: string): StreamEvent => ({ kind: 'text', text: value })
 const complete: StreamEvent = { kind: 'end', status: 'completed', reportedModel: 'actually-used' }
@@ -195,6 +196,123 @@ test('automatic excerpts keep pins, instructions and recent turns, with no extra
   store.saveView(id, { ...view, pinned: [first.answerId] })
   await assert.rejects(turns.preview({ ...req, contextIds: [] }), { issue: 'budget' })
   assert.equal(calls.length, 3)
+})
+
+test('model summaries use whole branch sources on approval, isolate forks, and reuse reviewed edits for send', async t => {
+  const { id, store, turns, calls, events } = fixture(t)
+  const first = pending(id)
+  store.commit({ attempt: first, newPrompt: { text: 'Pinned instruction', parentId: null }, selectionAtStart: null })
+  store.save({ ...first, text: 'Start. Only sync on Wi-Fi. End.', status: 'completed' })
+  const alt = { ...pending(id), promptId: first.promptId, inputIds: [first.promptId] }
+  store.commit({ attempt: alt, newPrompt: null, selectionAtStart: first.answerId })
+  store.save({ ...alt, text: 'Other branch', status: 'completed' })
+  const skip = pending(id)
+  store.commit({ attempt: skip, newPrompt: { text: 'Excluded question', parentId: null }, selectionAtStart: null })
+  store.save({ ...skip, text: 'Excluded answer', status: 'completed' })
+  store.saveView(id, { ...store.read(id).view, summaryMode: 'model', autoSummary: false, pinned: [first.promptId] })
+  const ids = [first.answerId, alt.answerId]
+  const req = { ...request(id, first.answerId, 'Private draft'), contextIds: ids, summaryIds: ids,
+    tuning: { limit: 40, instructions: 'Private folder notes' } }
+  const sources = await turns.preview(req)
+  assert.equal(sources.summaryRequests, 2)
+  await assert.rejects(turns.start({ ...req, stamp: sources.stamp, operationId: randomUUID() }), { issue: 'changed' })
+  await assert.rejects(turns.reviseSummaries(sources.stamp, ['fake', 'fake']), { issue: 'changed' })
+  assert.equal(calls.length, 0)
+  events(text('Option '), text('one'), complete)
+  events(text('Option two'), complete)
+  const ready = await turns.generateSummaries(sources.stamp, true)
+  assert.equal(ready.summaryRequests, undefined)
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls.map(c => c.input[1]!.content), ['Assistant\nStart. Only sync on Wi-Fi. End.', 'Assistant\nOther branch'])
+  for (const c of calls) {
+    assert.deepEqual(c.input.map(m => m.role), ['system', 'user'])
+    assert.doesNotMatch(JSON.stringify(c.input), /Pinned instruction|Private|Excluded|[a-f0-9]{8}-[a-f0-9]{4}/)
+    assert.equal(c.route.reserve, route.reserve)
+    assert.equal(c.route.tuning, undefined)
+  }
+  assert.deepEqual(ready.messages.filter(m => m.modelSummary).map(m => m.content),
+    ['Branch summary\nOption one', 'Branch summary\nOption two'])
+  assert.equal(store.read(id).messages.length, 5)
+  await assert.rejects(turns.generateSummaries(sources.stamp, true), { issue: 'consent' })
+  await assert.rejects(turns.reviseSummaries(ready.stamp, ['Missing a group']), { issue: 'changed' })
+  const fixed = await turns.reviseSummaries(ready.stamp, ['Wi-Fi only', 'Option two'])
+  assert.equal(fixed.estimate, measureContext(fixed.messages, fixed.route))
+  assert.deepEqual(fixed.messages.slice(1).map(m => m.content),
+    ['Pinned instruction', 'Branch summary\nWi-Fi only', 'Branch summary\nOption two', 'Private draft'])
+  const changedModel = await turns.preview({ ...req, model: 'other:local' })
+  assert.equal(changedModel.summaryRequests, 2)
+  const changedSources = await turns.preview({ ...req, summaryIds: [alt.answerId] })
+  assert.equal(changedSources.summaryRequests, 1)
+  const final = await turns.preview({ ...req, text: 'Revised draft' })
+  assert.equal(final.summaryRequests, undefined)
+  assert.equal(calls.length, 2)
+  const operationId = randomUUID()
+  events(text('Done'), complete)
+  await turns.start({ ...req, text: 'Revised draft', stamp: final.stamp, operationId })
+  await eventually(() => !store.hasOpen(id))
+  assert.equal(calls.length, 3)
+  assert.deepEqual(calls[2]!.input, final.messages.map(({ role, content }) => ({ role, content })))
+  assert.deepEqual(store.byOperation(operationId)!.inputIds.slice(0, -1), [first.promptId, ...ids])
+  assert.equal(store.read(id).messages[1]!.text, 'Start. Only sync on Wi-Fi. End.')
+})
+
+test('automatic model summaries split oversized Unicode sources without losing text and protect recent turns', async t => {
+  const { id, store, turns, calls, events } = fixture(t)
+  const first = pending(id)
+  const long = 'Exact words 😃我们\n'.repeat(900)
+  store.commit({ attempt: first, newPrompt: { text: 'Pin', parentId: null }, selectionAtStart: null })
+  store.save({ ...first, text: long, status: 'completed' })
+  const next = pending(id, [first.promptId, first.answerId])
+  store.commit({ attempt: next, newPrompt: { text: 'Recent', parentId: first.answerId }, selectionAtStart: first.answerId })
+  store.save({ ...next, text: 'Recent answer', status: 'completed' })
+  store.saveView(id, { ...store.read(id).view, pinned: [first.promptId], summaryMode: 'model' })
+  const req = request(id, next.answerId, 'Draft')
+  const preview = await turns.preview(req)
+  assert.ok(preview.summaryRequests! > 1)
+  assert.deepEqual(preview.messages.filter(m => m.modelSummary).map(m => m.summaryOf), [[first.answerId]])
+  for (let i = 0; i < preview.summaryRequests!; i++) events(text('Part ' + i), complete)
+  const ready = await turns.generateSummaries(preview.stamp, true)
+  assert.equal(calls.length, preview.summaryRequests)
+  assert.equal(calls.map(c => c.input[1]!.content.replace(/^Assistant( \(continued\))?\n/, '')).join(''), long)
+  for (const c of calls) assert.ok(measureContext(c.input, c.route) + c.route.reserve <= c.route.context)
+  assert.deepEqual(ready.messages.slice(1).map(m => m.content),
+    ['Pin', 'Earlier conversation summary\n' + calls.map((_, i) => 'Part ' + i).join('\n\n'), 'Recent', 'Recent answer', 'Draft'])
+  const over = await turns.reviseSummaries(ready.stamp, ['long'.repeat(3000)])
+  await assert.rejects(turns.start({ ...req, stamp: over.stamp, operationId: randomUUID() }), { issue: 'budget' })
+  assert.equal((await turns.reviseSummaries(over.stamp, ['Fixed'])).summaryRequests, undefined)
+  assert.equal(calls.length, preview.summaryRequests)
+})
+
+test('declined, changed, failed and cancelled summaries never send a draft or silently fall back', async t => {
+  const { id, store, turns, calls, events, pause } = fixture(t)
+  const first = pending(id)
+  store.commit({ attempt: first, newPrompt: { text: 'Question', parentId: null }, selectionAtStart: null })
+  store.save({ ...first, text: 'Answer', status: 'completed' })
+  const view = { ...store.read(id).view, summaryMode: 'model' as const }
+  store.saveView(id, view)
+  const req = { ...request(id, first.answerId), summaryIds: [first.answerId] }
+  const declined = await turns.preview(req)
+  turns.decline(declined.stamp)
+  await assert.rejects(turns.generateSummaries(declined.stamp, true), { issue: 'consent' })
+  const changed = await turns.preview(req)
+  store.saveView(id, { ...view, pinned: [first.promptId] })
+  await assert.rejects(turns.generateSummaries(changed.stamp, true), { issue: 'changed' })
+  assert.equal(calls.length, 0)
+  const preview = await turns.preview(req)
+  events(text('Discard me'), { kind: 'end', status: 'incomplete', failure: 'length' })
+  await assert.rejects(turns.generateSummaries(preview.stamp, true), { issue: 'length' })
+  events(text('  '), complete)
+  await assert.rejects(turns.generateSummaries(preview.stamp, true), { issue: 'summaryIncomplete' })
+  const release = pause()
+  const running = turns.generateSummaries(preview.stamp, true)
+  await eventually(() => calls.length === 3)
+  await assert.rejects(turns.generateSummaries(preview.stamp, true), { issue: 'busy' })
+  turns.decline(preview.stamp)
+  assert.ok(calls[2]!.signal.aborted)
+  release()
+  await assert.rejects(running, { issue: 'summaryIncomplete' })
+  assert.equal((await turns.preview(req)).summaryRequests, 1)
+  assert.equal(store.read(id).messages.length, 2)
 })
 
 test('pinned context survives other branches and Clear, is never duplicated and invalidates stale previews', async t => {

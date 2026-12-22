@@ -219,7 +219,9 @@ export function useWorkspace() {
         if (remote) void api.decline(data.stamp)
         throw new Fault('changed')
       }
-      if (mode === 'preview') {
+      // AI summaries always stop for source approval or final review, even
+      // when entered from Send, Enter, Retry or a node shortcut.
+      if (mode === 'preview' || (!reviewed && data.messages.some(m => m.modelSummary))) {
         setPreview({ request, data })
         return false
       }
@@ -257,8 +259,11 @@ export function useWorkspace() {
     call(ref).then(unwrap).catch(report)
   }
   function closePreview() {
-    if (preview && !isLocal(preview.data.route.profile.id)) void api.decline(preview.data.stamp)
+    if (preview) void api.decline(preview.data.stamp)
     setPreview(null)
+  }
+  function updatePreview(data: Preview) {
+    setPreview(current => current && current === preview ? { ...current, data } : current)
   }
   const profile = profiles.find(p => p.id === profileId)
   function manageUsage() {
@@ -274,7 +279,7 @@ export function useWorkspace() {
     profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, acceptCatalog,
     fetchModels, refreshingIds, refreshing: refreshingIds.has(profileId), switching, switchStudio, loadProgress,
     refresh: () => { setIssue(null); void fetchModels(profileId) },
-    open, select, saveView, preview, closePreview, working, submit, control }
+    open, select, saveView, preview, closePreview, updatePreview, working, submit, control }
 }
 
 export type Workspace = ReturnType<typeof useWorkspace>

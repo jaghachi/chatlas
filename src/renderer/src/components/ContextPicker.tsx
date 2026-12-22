@@ -1,6 +1,6 @@
 import { memo, useMemo, useState } from 'react'
-import { GitBranch, GitFork, ListChecks, ListCollapse, MessageSquarePlus, PencilLine, Pin, PinOff, X } from 'lucide-react'
-import type { Message, TurnRequest } from '../../../core/contracts'
+import { GitBranch, GitFork, ListChecks, ListCollapse, MessageSquarePlus, PencilLine, Pin, PinOff, Sparkles, X } from 'lucide-react'
+import type { Message, SummaryMode, TurnRequest } from '../../../core/contracts'
 import { EmptyChat } from './Brand'
 
 export interface Selection {
@@ -9,6 +9,8 @@ export interface Selection {
   pinned: ReadonlySet<string>
   auto: boolean
   setAuto: (enabled: boolean) => void
+  summaryMode: SummaryMode
+  setSummaryMode: (mode: SummaryMode) => void
   pin: (id: string) => void
   promptId: string | null
   disabled: boolean
@@ -83,6 +85,7 @@ export function contextRows(messages: Message[], selection: Selection) {
 
 function ContextPicker({ messages, selection }: { messages: Message[]; selection: Selection }) {
   const rows = useMemo(() => contextRows(messages, selection), [messages, selection])
+  const ai = selection.summaryMode === 'model'
   return <section className="context-picker" aria-label="Choose context">
     <div className="context-presets">
       <button disabled={selection.disabled} onClick={() => selection.change(null)}><GitBranch/>Current path</button>
@@ -90,8 +93,17 @@ function ContextPicker({ messages, selection }: { messages: Message[]; selection
       <button disabled={selection.disabled} onClick={() => setChecked(selection, messages, true, true)}><ListCollapse/>Summarize tree</button>
       <button disabled={selection.disabled} onClick={() => selection.change(new Set())}>Clear</button>
     </div>
+    <div className="summary-method">
+      <div role="group" aria-label="Summary method">
+        <button aria-pressed={!ai} disabled={selection.disabled} onClick={() => selection.setSummaryMode('extract')}>
+          <ListCollapse/>Quick excerpts</button>
+        <button aria-pressed={ai} disabled={selection.disabled} onClick={() => selection.setSummaryMode('model')}>
+          <Sparkles/>AI summary</button>
+      </div>
+      <span>{ai ? 'Review sources before your selected model summarizes them.' : 'Picks sentences by keyword and position on this device.'}</span>
+    </div>
     <div className="context-options">
-      <label title="At 85% of the input budget, use local excerpts from earlier messages. Pins stay in full.">
+      <label title="Above 85% of the input budget, shorten older messages with the selected method. Pins stay in full.">
         <input type="checkbox" checked={selection.auto} disabled={selection.disabled}
           onChange={e => selection.setAuto(e.target.checked)}/>Auto-summarize older messages
       </label>
@@ -128,7 +140,7 @@ function ContextPicker({ messages, selection }: { messages: Message[]; selection
           {total > 0 && <button className="summary-toggle" disabled={selection.disabled}
             aria-pressed={condensed || (summarized ? 'mixed' : false)}
             aria-label={(condensed ? 'Restore branch from message ' : 'Summarize branch from message ') + m.ordinal}
-            title={condensed ? 'Turn off the branch summary' : 'Include this message and its descendants as a local summary'}
+            title={condensed ? 'Turn off the branch summary' : 'Summarize this message and its descendants'}
             onClick={() => setChecked(selection, branch(), true, !condensed)}>
             <ListCollapse/>{condensed ? 'Summary' : 'Summarize'}
           </button>}

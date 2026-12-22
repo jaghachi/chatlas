@@ -92,6 +92,16 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'decline':
       check(receipt(value))
       break
+    case 'generateSummaries':
+      record(value, ['stamp', 'confirmed'])
+      check(receipt(value.stamp) && value.confirmed === true, 'consent')
+      break
+    case 'reviseSummaries':
+      record(value, ['stamp', 'texts'])
+      check(receipt(value.stamp) && Array.isArray(value.texts) && value.texts.length > 0 && value.texts.length <= 50_000)
+      check(value.texts.every(text => typeof text === 'string' && text.trim() && text.length <= 200_000 &&
+        !text.includes('\0') && text.isWellFormed()))
+      break
     case 'signIn':
       record(value, ['profileId', 'enablePlan'])
       check((uuid(value.profileId) || (value.profileId === null && !value.enablePlan)) && typeof value.enablePlan === 'boolean')
@@ -130,9 +140,10 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'saveView': {
       record(value, ['conversationId', 'view'])
       check(uuid(value.conversationId))
-      record(value.view, ['collapsed', 'positions', 'viewport'], ['pinned', 'autoSummary', 'sizes', 'draft'])
+      record(value.view, ['collapsed', 'positions', 'viewport'], ['pinned', 'autoSummary', 'summaryMode', 'sizes', 'draft'])
       if ('pinned' in value.view) validateIds(value.view.pinned)
       if ('autoSummary' in value.view) check(typeof value.view.autoSummary === 'boolean')
+      if ('summaryMode' in value.view) check(value.view.summaryMode === 'extract' || value.view.summaryMode === 'model')
       if ('draft' in value.view) {
         const draft = value.view.draft
         record(draft, ['parentId'], ['size', 'position'])

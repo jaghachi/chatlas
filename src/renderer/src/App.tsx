@@ -57,6 +57,8 @@ function App() {
     return {
       ids, summaries, pinned, promptId, disabled: working, auto: view?.autoSummary !== false,
       setAuto: autoSummary => { if (view) saveView(id, { ...view, autoSummary }) },
+      summaryMode: view?.summaryMode ?? 'extract',
+      setSummaryMode: summaryMode => { if (view) saveView(id, { ...view, summaryMode }) },
       pin: key => {
         const next = new Set(pinned)
         if (next.has(key)) next.delete(key)
@@ -183,7 +185,8 @@ function App() {
     </main>
     {!workspace.prefs.provider && <FirstConnection workspace={workspace}/>}
     {showSettings && <Settings workspace={workspace} org={org} close={() => setShowSettings(false)}/>}
-    {preview && <PreviewDialog preview={preview.data} messages={snapshot.messages} close={closePreview}
+    {preview && <PreviewDialog key={preview.data.stamp} preview={preview.data} messages={snapshot.messages}
+      close={closePreview} update={workspace.updatePreview}
       disabled={!!snapshot.live || working} send={() => void send(preview.request, 'send', preview.data)}/>}
   </div>
 }

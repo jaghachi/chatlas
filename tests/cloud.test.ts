@@ -271,12 +271,35 @@ test('actual serializers keep preview, input IDs and branches identical across c
     assert.ok(!JSON.stringify(calls.at(-1)).includes(texts.get('A4')!))
     assert.ok(!JSON.stringify(calls.at(-1)).includes(ids.get('A1')!))
     assert.deepEqual(store.byOperation(payload.operationId)!.inputIds.slice(0, -1).sort(), summaryRequest.contextIds.sort())
+
+    store.saveView(id, { ...view, summaryMode: 'model' })
+    const ai = { ...handoff, summaryIds: [ids.get('A1')!] }
+    const before: number = calls.length
+    const sources = await turns.preview(ai)
+    assert.equal(sources.summaryRequests, 1)
+    assert.equal(calls.length, before)
+    reply = 'A verified summary from the selected connection.'
+    const generated = await turns.generateSummaries(sources.stamp, true)
+    assert.equal(calls.length, before + 1)
+    assert.deepEqual(calls.at(-1)!.map(m => m.role), ['system', 'user'])
+    assert.equal(calls.at(-1)![1]!.content, 'Assistant\n' + texts.get('A1'))
+    assert.ok(!JSON.stringify(calls.at(-1)).includes(ai.text))
+    assert.ok(!JSON.stringify(calls.at(-1)).includes(ids.get('A1')!))
+    const final = { ...ai, stamp: generated.stamp, operationId: randomUUID() }
+    await assert.rejects(turns.start(final), { issue: 'consent' })
+    await turns.start({ ...final, confirmed: true })
+    await t.waitFor(() => assert.equal(store.hasOpen(id), false))
+    assert.equal(calls.length, before + 2)
+    assert.deepEqual(calls.at(-1), generated.messages.map(({ role, content }) => ({ role, content })))
+    assert.ok(calls.at(-1)!.some(m => m.content === 'Branch summary\n' + reply))
+    assert.ok(!JSON.stringify(calls.at(-1)).includes(texts.get('A1')!))
+    store.saveView(id, view)
   }
   const old = await turns.preview(req)
   cloud.saveKey({ profileId: api.id, label: 'Updated', key })
   await connections.catalog(api.id)
   await assert.rejects(turns.start({ ...unconfirmed, stamp: old.stamp, confirmed: true }), { issue: 'changed' })
-  assert.equal(calls.length, 10)
+  assert.equal(calls.length, 14)
   cloud.removeKey(api.id)
   await cloud.signOut(profile.id)
   turns.shutdown()

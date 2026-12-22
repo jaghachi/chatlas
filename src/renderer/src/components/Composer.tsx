@@ -64,7 +64,8 @@ export default function Composer({ org, workspace, input, request, budget, live,
       <span>Refresh models to resume with {connectionName}.</span><button onClick={refresh}>Load models</button>
     </div>}
     {studio && catalog?.studio && <StudioSwitch workspace={workspace} catalog={catalog} model={model}/>}
-    {org.ready && workspace.snapshot && <ContextMeter snapshot={workspace.snapshot} request={request} budget={budget}/>}
+    {org.ready && workspace.snapshot && <ContextMeter snapshot={workspace.snapshot} request={request} budget={budget}
+      disabled={working} review={() => submit('preview')}/>}
     <div className="composer">
       {editing && <div className="edit-heading">
         <Pencil size={14}/> Editing as a new branch

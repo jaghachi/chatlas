@@ -47,7 +47,7 @@ Open **Settings → Connections → Manage accounts**. You can also choose **Add
 
 Choose the connection and model for your **next** reply. Selecting a remote profile looks up available models. That lookup sends no messages and generates no reply. The app shows a conservative subset of compatible models with a known context budget. Leave secrets out of profile names and chat messages. Chatvas takes keys only in the settings form and does not read a key from the environment.
 
-**Send**, Enter, **Answer again**, **Regenerate** and **Retry** send immediately to the selected connection. For a remote connection, OpenAI receives the prompt, selected history and any applicable instructions, including inherited folder instructions and notes. Checked local replies can be shared this way. **Preview context** is optional. Use the eye button to inspect the exact request, destination and estimated size. **Cancel** returns to the draft without sending.
+**Send**, Enter, **Answer again**, **Regenerate** and **Retry** send immediately to the selected connection unless the request uses an AI summary. For a remote connection, OpenAI receives the prompt, selected history and any applicable instructions, including inherited folder instructions and notes. Checked local replies can be shared this way. Use the **Preview context** eye button to inspect the exact request, destination and estimated size. Requests with AI summaries always pause for review.
 
 For example, ask a question locally, select the API profile and click **Regenerate** on the local answer. Select the original local answer in the tree, choose the ChatGPT account and type a follow-up. Its preview should contain the original question, local answer and follow-up. Returning to the API reply starts a different path.
 
@@ -82,7 +82,18 @@ The meter above the text box updates as you type or change the model, reply limi
 - **Auto-summarize older messages** is on by default. Above 85% of the input budget, Chatvas starts shortening older history, keeping the latest exchange in full when possible. The setting is saved per conversation. If the result still exceeds the budget, sending stops and your draft stays intact.
 - **Summarize** includes that message and its descendants as a summary. **Summarize tree** selects all completed branches for a handoff. Forks stay separate and shared history appears once. Uncheck individual messages to exclude them. Click **Summary** to restore that branch or **Whole tree** to remove all manual summaries.
 
-Summaries use locally selected excerpts, including goals, decisions and open questions. They can miss details. Pin anything essential and use [**Preview context**](docs/images/context-preview.png) to inspect the exact excerpts before sending. Summarizing makes no extra model requests and leaves the original messages intact.
+#### Choose a summary method
+
+Open **Context** in the draft. Chatvas remembers your choice for this conversation and uses it for both manual and automatic summaries. Both methods can miss details. Pin anything that must reach the next model word for word. The original messages stay intact.
+
+- **Quick excerpts** is the default. It ranks sentences locally using keywords, questions, numbers and position. It makes no model requests. Use [**Preview context**](docs/images/context-preview.png) to check the excerpts.
+- **AI summary** uses the connection and model selected for the reply. It asks the model to preserve requirements, corrections, decisions, exact values and open questions, and to distinguish proposals from agreed work.
+
+1. Select **Summarize** or **Summarize tree**, or let the 85% threshold select older messages. Click **Review AI summary** above the text box. The meter shows the estimate before summarization. You can review even with an empty draft.
+2. Check the sources, destination, summary instructions and request count. **Generate summary** sends the original text of those sources to the displayed model. This excludes pins, unchecked messages, your draft and folder instructions. Separate branches and long transcripts can require multiple requests. Remote requests use your ChatGPT plan or API billing.
+3. Choose **Compare with original messages** to check each result. Use **Edit summaries** and **Apply edits** to correct omissions. The final preview shows the exact text and updated size. **Send** uses that text for the reply. **Back to draft** lets you keep writing.
+
+Chatvas keeps the latest set of generated summaries and applied edits in memory for matching sources, model and connection. Reopening the same preview reuses them. Generating another set or closing the app clears the previous set. If generation stops or fails, partial output is discarded. You can retry or switch to **Quick excerpts**.
 
 ### Arrange and navigate the canvas
 

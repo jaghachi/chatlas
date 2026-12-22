@@ -101,9 +101,11 @@ export interface Conversation {
 
 export type Point = { x: number; y: number }
 export type CardSize = { width?: number; height?: number }
+export type SummaryMode = 'extract' | 'model'
 export interface View {
   pinned?: string[]
   autoSummary?: boolean
+  summaryMode?: SummaryMode
   collapsed: string[]
   positions: Record<string, Point>
   sizes?: Record<string, CardSize>
@@ -139,6 +141,7 @@ export interface ContextInput extends Input {
   id: string | null
   pinned?: true
   summaryOf?: string[]
+  modelSummary?: true
 }
 
 export interface Preview {
@@ -146,6 +149,8 @@ export interface Preview {
   route: Route
   estimate: number
   stamp: string
+  // Present only while awaiting permission to send the summary sources.
+  summaryRequests?: number
 }
 
 export interface StartRequest extends TurnRequest {
@@ -214,6 +219,8 @@ export type Requests = {
   models: { input: string; output: Catalog }
   budget: { input: { profileId: string; model: string }; output: ContextBudget }
   preview: { input: TurnRequest; output: Preview }
+  generateSummaries: { input: { stamp: string; confirmed: true }; output: Preview }
+  reviseSummaries: { input: { stamp: string; texts: string[] }; output: Preview }
   decline: { input: string; output: void }
   start: { input: StartRequest; output: AttemptRef }
   cancel: { input: AttemptRef; output: void }
@@ -234,6 +241,8 @@ export const issues = {
   unfinished: 'Only a complete reply can be continued. Retry the prompt instead.',
   draft: 'Enter a message before sending.',
   budget: 'This context is too long for the model. Summarize a branch, unpin or uncheck messages, shorten the draft or choose a larger model context.',
+  summaryBudget: 'There is too little room for the summary instructions. Choose a model with a larger context or use quick excerpts.',
+  summaryIncomplete: 'The model did not finish the summary. Your draft is unchanged. Try a smaller selection or use quick excerpts.',
   unknownBudget: 'The context limit could not be verified. Choose a model with a known context size.',
   changed: 'The preview has changed. Review the context again before sending.',
   busy: 'A reply is already in progress in this conversation.',

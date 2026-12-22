@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { buildContext } from './conversations'
+import { buildContext, measureContext } from './conversations'
 import { planContext } from './contextPlan'
+import { fillSummaries, generateBatch, summaryBatch } from './modelSummaries'
 import { type Connections, type StreamEvent } from './connections'
 import { check, publicIssue } from './errors'
 import { isLocal, isOpen, type AttemptRef, type Change, type Input, type Preview,
@@ -18,6 +19,12 @@ interface Live {
   saveFailed: boolean
 }
 
+interface SavedSummaries {
+  key: string
+  texts: string[]
+  profileId: string
+}
+
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const identity = ({ conversationId, attemptId, answerId }: AttemptRef): AttemptRef =>
   ({ conversationId, attemptId, answerId })
@@ -32,7 +39,11 @@ export class Turns {
   private readonly active = new Map<string, Live>()
   // A direct send and an optional preview both bind a single-use receipt
   // to the actual history, account, catalog version and model.
-  private review?: { stamp: string; digest: string; expires: number }
+  private review?: { stamp: string; digest: string; expires: number; request?: TurnRequest }
+  private summarizing?: { stamp: string; conversationId: string; profileId: string; controller: AbortController }
+  // Keep only the last reviewed set in memory. Its key covers the ordered
+  // source IDs, full source texts, model, account and resolved model version.
+  private summaries?: SavedSummaries
   private sequence = 0
   private closing = false
 
@@ -49,11 +60,12 @@ export class Turns {
     return { ...archive, sequence: this.sequence, live: live ? this.change(live) : null }
   }
 
-  private async prepare(request: TurnRequest) {
+  private async prepare(request: TurnRequest, reviewing = false, summaries = this.summaries) {
     const { messages, conversation, view } = this.store.read(request.conversationId)
     // Validate locally before even asking for model metadata.
-    const context = buildContext(messages, request, view)
-    const route = await this.connections.resolve(request.profileId, request.model)
+    const context = buildContext(messages, request, view, reviewing && view.summaryMode === 'model')
+    const defaults = await this.connections.resolve(request.profileId, request.model)
+    const route = { ...defaults }
     if (request.tuning) {
       const { instructions: _instructions, ...settings } = request.tuning
       const local = isLocal(route.profile.id)
@@ -69,23 +81,72 @@ export class Turns {
       route.tuning = settings
     }
     const plan = planContext(context, route)
-    check(plan.estimate + route.reserve <= route.context, 'budget')
-    const stamp = hash([fingerprint(request), plan.messages, route, plan.estimate, context.auto])
-    const preview: Preview = { ...plan, route, stamp }
-    return { preview, context, selectionAtStart: conversation.selectedId }
+    const batch = summaryBatch(plan.messages, context.history, defaults)
+    const key = batch && hash([plan.messages.filter(m => m.modelSummary).map(m => m.summaryOf), batch])
+    const texts = key && summaries?.key === key ? summaries.texts : undefined
+    const input = texts ? fillSummaries(plan.messages, texts) : plan.messages
+    const estimate = texts ? measureContext(input, route) : plan.estimate
+    check(context.inputs.at(-1)!.content.trim() || (reviewing && batch), 'draft')
+    // Permit edits to an oversized generated summary. Sending always verifies
+    // the exact final size and refuses unfinished placeholders.
+    if (!reviewing) check(!batch || texts, 'changed')
+    if (!reviewing || !texts) check(estimate + route.reserve <= route.context, 'budget')
+    const stamp = hash([fingerprint(request), input, route, estimate, context.auto, key])
+    const preview: Preview = { messages: input, route, estimate, stamp }
+    if (batch && !texts) preview.summaryRequests = batch.groups.reduce((n, group) => n + group.length, 0)
+    return { preview, context, selectionAtStart: conversation.selectedId, batch, key }
   }
 
   async preview(request: TurnRequest) {
-    const { preview } = await this.prepare(request)
+    const { preview, batch } = await this.prepare(request, true)
+    return this.issueReview(preview, batch ? request : undefined)
+  }
+
+  private issueReview(preview: Preview, request?: TurnRequest) {
     this.review = undefined
-    if (isLocal(preview.route.profile.id)) return preview
+    if (!request && isLocal(preview.route.profile.id)) return preview
     const stamp = hash(randomUUID())
-    this.review = { stamp, digest: preview.stamp, expires: Date.now() + 10 * 60_000 }
+    this.review = { stamp, digest: preview.stamp, expires: Date.now() + 10 * 60_000, request }
     return { ...preview, stamp }
+  }
+
+  async generateSummaries(stamp: string, confirmed: true) {
+    check(confirmed === true, 'consent')
+    return this.updateSummaries(stamp)
+  }
+
+  async reviseSummaries(stamp: string, texts: string[]) {
+    return this.updateSummaries(stamp, texts)
+  }
+
+  private async updateSummaries(stamp: string, edits?: string[]) {
+    const review = this.review
+    check(review?.request && review.stamp === stamp && review.expires > Date.now(), 'consent')
+    const { request } = review
+    this.available(request.conversationId)
+    check(!this.summarizing, 'busy')
+    const controller = new AbortController()
+    const { conversationId, profileId } = request
+    this.summarizing = { stamp, conversationId, profileId, controller }
+    try {
+      const { preview, key, batch } = await this.prepare(request, true)
+      check(this.review === review && preview.stamp === review.digest && key && batch, 'changed')
+      check(edits ? !preview.summaryRequests : preview.summaryRequests, 'changed')
+      const texts = edits ?? await generateBatch(batch, this.connections, controller.signal)
+      check(!controller.signal.aborted && this.review === review, 'changed')
+      const candidate = { key, texts, profileId }
+      const ready = await this.prepare(request, true, candidate)
+      check(!controller.signal.aborted && this.review === review && ready.key === key && !ready.preview.summaryRequests, 'changed')
+      this.summaries = candidate
+      return this.issueReview(ready.preview, request)
+    } finally {
+      this.summarizing = undefined
+    }
   }
 
   decline(stamp: string) {
     if (this.review?.stamp === stamp) this.review = undefined
+    if (this.summarizing?.stamp === stamp) this.summarizing.controller.abort()
   }
 
   private existing(request: StartRequest) {
@@ -98,23 +159,24 @@ export class Turns {
   private available(id: string) {
     check(!this.closing, 'restarted')
     check(!this.active.get(id)?.saveFailed, 'recovery')
-    check(!this.active.has(id) && !this.store.hasOpen(id), 'busy')
+    check(!this.active.has(id) && !this.store.hasOpen(id) && this.summarizing?.conversationId !== id, 'busy')
   }
 
   async start(request: StartRequest): Promise<AttemptRef> {
     const duplicate = this.existing(request)
     if (duplicate) return duplicate
     this.available(request.conversationId)
-    const { preview, context, selectionAtStart } = await this.prepare(request)
+    const { preview, context, selectionAtStart, batch } = await this.prepare(request)
     // Metadata lookup is asynchronous. Recheck the operation and slot at the
     // commit boundary. No await is permitted between this check and the claim.
     const raced = this.existing(request)
     if (raced) return raced
     this.available(request.conversationId)
-    if (isLocal(preview.route.profile.id)) {
+    const local = isLocal(preview.route.profile.id)
+    if (local && !batch) {
       check(preview.stamp === request.stamp, 'changed')
     } else {
-      check(request.confirmed && this.review?.stamp === request.stamp, 'consent')
+      check((local || request.confirmed) && this.review?.stamp === request.stamp, 'consent')
       const receipt = this.review
       this.review = undefined
       check(receipt.expires > Date.now() && receipt.digest === preview.stamp, 'changed')
@@ -236,6 +298,8 @@ export class Turns {
   }
 
   cancelProfile(id: string) {
+    if (this.summarizing?.profileId === id) this.decline(this.summarizing.stamp)
+    if (this.summaries?.profileId === id) this.summaries = undefined
     for (const live of this.active.values()) {
       if (live.profileId === id && this.owns(live)) this.cancel(live.progress)
     }
@@ -259,6 +323,9 @@ export class Turns {
 
   shutdown() {
     this.closing = true
+    this.review = undefined
+    this.summarizing?.controller.abort()
+    this.summaries = undefined
     for (const live of this.active.values()) {
       live.controller.abort()
       this.finish(live, { kind: 'end', status: 'interrupted', failure: 'restarted' })

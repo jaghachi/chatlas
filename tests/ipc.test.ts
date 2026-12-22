@@ -29,9 +29,18 @@ test('IPC rejects forged IDs, origins, malformed views, extra fields, raw SQL an
   assert.throws(() => validate('budget', { ...budget, text: 'draft' }), Fault)
   const view = { collapsed: [], positions: {}, viewport: null, pinned: [id], autoSummary: false }
   validate('saveView', { conversationId: id, view })
+  validate('saveView', { conversationId: id, view: { ...view, summaryMode: 'model' } })
+  const stamp = 'a'.repeat(64)
+  validate('generateSummaries', { stamp, confirmed: true })
+  validate('reviseSummaries', { stamp, texts: ['Preserve the constraints.'] })
+  for (const invalid of [{ stamp }, { stamp, confirmed: false }, { stamp, confirmed: true, messages: ['extra'] },
+    { stamp: 'bad', confirmed: true }]) assert.throws(() => validate('generateSummaries', invalid), Fault)
+  for (const texts of [null, [], [''], ['  '], ['\0'], ['\ud800'], [{}], ['x'.repeat(200001)]]) {
+    assert.throws(() => validate('reviseSummaries', { stamp, texts }), Fault)
+  }
   validate('saveView', { conversationId: id, view: { ...view, sizes: { [id]: { width: 512 } },
     draft: { parentId: id, size: { width: 460, height: 290 }, position: { x: -300, y: 17.2 } } } })
-  for (const patch of [{ pinned: [id, id] }, { pinned: ['fake'] }, { autoSummary: 1 },
+  for (const patch of [{ pinned: [id, id] }, { pinned: ['fake'] }, { autoSummary: 1 }, { summaryMode: 'fake' },
     { sizes: { bogus: { height: 400 } } }, { sizes: { [id]: { width: -1 } } }, { sizes: { [id]: { width: Infinity } } },
     { draft: { parentId: null, size: { height: 180 } } }, { draft: { parentId: 'wrong' } },
     { draft: { parentId: null, position: { x: NaN, y: 0 } } }, { draft: { parentId: null, text: 'wrong' } }]) {
