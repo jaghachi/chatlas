@@ -7,6 +7,10 @@ import { join, dirname } from 'node:path'
 import { Connections, type Provider } from '../src/core/connections'
 import { type Input } from '../src/core/contracts'
 import { type GraphEdit, refOf } from '../src/core/graph'
+import { frameAround, fitFrame } from '../src/core/frames'
+import { dependencyEndpoints, framePorts } from '../src/core/frameLinks'
+import { Archives } from '../src/main/storage/archives'
+import { unassigned } from '../src/core/library'
 import { chronology, localDay, tickLabel, ticks } from '../src/core/timeline'
 import { readLocalDocument } from '../src/main/storage/document'
 import { scan } from '../src/renderer/src/components/stroke'
@@ -130,6 +134,105 @@ test('VG-05 a reviewed merge preserves raw sources and sends exactly the applied
   assert.deepEqual(Object.keys(graph.stale).sort(),[card.id,ref.answerId].sort())
   assert.equal(store.graph.sent(id,ref.answerId)?.messages[0]?.content,preview.messages[0]!.content)
   assert.equal(calls.length,2)
+})
+
+test('Frames enclose the original boxes, preserve manual bounds, and fit nested content on resize',t=>{
+  const {note,edit,reopen,id}=fixture(t)
+  const a=note('A').id,b=note('B').id
+  const second={...box,x:6300,y:-424}
+  edit({op:'arrange',moves:[{id:b,box:second}]})
+  const created=edit({op:'create',kind:'frame',title:'Window',box,members:[a,b]})
+  const frame=created.materials.at(-1)!.id
+  assert.deepEqual(created.cards[a]!.box,box)
+  assert.deepEqual(created.cards[b]!.box,second)
+  assert.deepEqual(created.cards[frame]!.box,frameAround([box,second]))
+  const wide={...created.cards[frame]!.box,width:7000}
+  assert.throws(()=>edit({op:'arrange',moves:[{id:a,box:wide}]}))
+  edit({op:'arrange',moves:[{id:frame,box:wide}]})
+  assert.deepEqual(edit({op:'frame',id:frame,members:[b,a],collapsed:true}).cards[frame]!.box,wide)
+  edit({op:'frame',id:frame,members:[a,b],collapsed:false})
+  const outer=edit({op:'create',kind:'frame',title:'Outer',box,members:[frame]}).materials.at(-1)!.id
+  assert.throws(()=>edit({op:'frame',id:frame,members:[outer],collapsed:false}),{issue:'cycle'})
+  const moved={...box,x:-1600,y:1860}
+  const after=edit({op:'arrange',moves:[{id:a,box:moved}]})
+  const inner=fitFrame(wide,[moved,second])
+  assert.deepEqual(after.cards[frame]!.box,inner)
+  assert.deepEqual(after.cards[outer]!.box,fitFrame(frameAround([wide]),[inner]))
+  assert.deepEqual(edit({op:'undo'}).cards[frame]!.box,wide)
+  assert.deepEqual(edit({op:'redo'}).cards,after.cards)
+  assert.deepEqual(reopen().graphState(id).cards,after.cards)
+})
+
+test('Legacy detached frame cards are wrapped on load and history restore, with one owner per member',t=>{
+  const {store,id,note,edit}=fixture(t)
+  const a=note('A').id,b=note('B').id
+  const first=edit({op:'create',kind:'frame',title:'Earlier',box,members:[a]}).materials.at(-1)!.id
+  const graph=edit({op:'create',kind:'frame',title:'Later',box,members:[b]})
+  const second=graph.materials.at(-1)!.id
+  const db=store.library.db
+  const data=store.graph.head(id).data
+  data.cards[second]={...data.cards[second]!,members:[a,b],box:{...box,x:2000,y:9000}}
+  const before=JSON.stringify(data)
+  db.prepare('UPDATE graph_states SET data=? WHERE conversationId=?').run(before,id)
+  db.prepare('UPDATE graph_history SET data=? WHERE conversationId=? AND step=?').run(before,id,graph.cursor)
+  const current=store.graphState(id)
+  assert.deepEqual(current.cards[first]!.members,[])
+  assert.deepEqual(current.cards[second]!.box,frameAround([box,box]))
+  assert.equal(db.prepare('SELECT data FROM graph_states WHERE conversationId=?').get(id)!.data,before)
+  edit({op:'remove',id:second})
+  assert.deepEqual(edit({op:'undo'}).cards,current.cards)
+})
+
+test('Frame context ports route independently, reserve one output and detect feedback across the whole path',t=>{
+  const {store,id,note,edit,reopen}=fixture(t)
+  const source=note('Outside input').id,a=note('A').id,b=note('B').id,target=note('Outside target').id
+  const frame=edit({op:'create',kind:'frame',title:'Window',box,members:[a,b]}).materials.at(-1)!.id
+  const frames=new Map([[frame,[a,b]]])
+  const wire=(source:string,target:string,fixed?:number)=>edit({op:'wire',link:{kind:'context',source,target,enabled:true,order:0,fixed}})
+  wire(source,frame,1)
+  wire(frame,a)
+  wire(a,b)
+  wire(b,frame)
+  const routed=wire(frame,target)
+  assert.deepEqual(framePorts({source:frame,target:a},frames),{sourceHandle:'pull',targetHandle:undefined})
+  assert.deepEqual(dependencyEndpoints({source:b,target:frame},frames),[b,frame+':out'])
+  assert.throws(()=>wire(target,source),{issue:'cycle'})
+  assert.throws(()=>wire(a,frame),{issue:'duplicate'})
+  assert.throws(()=>wire(frame,b,1),{issue:'history'})
+  assert.throws(()=>store.graph.source(id,{id:frame,revision:1}),{issue:'unavailable'})
+  const grouped=edit({op:'create',kind:'frame',title:'Other',box,members:[b]})
+  assert.deepEqual(grouped.cards[frame]!.members,[a])
+  assert.equal(grouped.links.length,4)
+  assert.ok(!grouped.links.some(link=>link.source===b && link.target===frame))
+  assert.deepEqual(edit({op:'undo'}).links,routed.links)
+  assert.deepEqual(reopen().graphState(id).links,routed.links)
+})
+
+test('Portable archives preserve nested frame bounds, membership and both directions of routing',async t=>{
+  const {store,id,note,edit,filename}=fixture(t)
+  const input=note('Input').id,member=note('Member').id,output=note('Output').id
+  const inner=edit({op:'create',kind:'frame',title:'Inner',box,members:[member]}).materials.at(-1)!.id
+  const outer=edit({op:'create',kind:'frame',title:'Outer',box,members:[inner]}).materials.at(-1)!.id
+  const boxBefore={...store.graphState(id).cards[outer]!.box,width:6400}
+  edit({op:'arrange',moves:[{id:outer,box:boxBefore}]})
+  const route=[input,outer,inner,member,inner,outer,output]
+  for (const [order,source] of route.slice(0,-1).entries()) {
+    edit({op:'wire',link:{source,target:route[order+1]!,enabled:true,kind:'context',order}})
+  }
+  const archive=new Archives(store),path=filename+'.json'
+  const preview=archive.planExport({projectId:unassigned,chats:[id],materials:true,memory:false})
+  await archive.save(path,preview.stamp,true)
+  const fresh=temporary(t),reader=new Archives(fresh.store)
+  const plan=await reader.preview([path],{projectId:unassigned,alias:'Frames',linkLegacy:false,restore:false})
+  assert.equal(reader.apply(plan.stamp,true).added,1)
+  const chat=fresh.store.list().conversations.find(c=>c.id!==fresh.id)!
+  const graph=fresh.store.graphState(chat.id)
+  const card=(title:string)=>graph.materials.find(c=>c.title===title)!.id
+  assert.deepEqual(graph.cards[card('Outer')]!.box,boxBefore)
+  assert.deepEqual(graph.cards[card('Outer')]!.members,[card('Inner')])
+  assert.deepEqual(graph.cards[card('Inner')]!.members,[card('Member')])
+  const remapped=['Input','Outer','Inner','Member','Inner','Outer','Output'].map(card)
+  assert.deepEqual(graph.links.map(link=>[link.source,link.target]),remapped.slice(1).map((key,i)=>[remapped[i],key]))
 })
 
 test('VG-03 atomic cut, invalid reconnection, cycle prevention, ownership, undo and redo', t => {

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { CardSize, Message, Point, TurnRequest, Tuning, View } from '../../../core/contracts'
 import { isOpen } from '../../../core/contracts'
-import { refOf, type CardRevision, type Graph, type GraphEdit, type Link, type MaterialRef,type PositionPatch } from '../../../core/graph'
+import { refOf, type CardRevision, type CardView, type Geometry, type Graph, type GraphEdit, type Link, type MaterialRef,type PositionPatch } from '../../../core/graph'
+import { frameRouting } from './frameRouting'
 import type { Workspace } from '../workspace'
 import { draftId } from './layout'
 import type { Selection } from './ContextPicker'
@@ -21,7 +22,7 @@ export type Source = {
 }
 export type LocalLink = Source & {target:string}
 type Board = {
-  prompts:Prompt[]; inputs:Record<string,Source[]>; groups:string[][]
+  prompts:Prompt[]; inputs:Record<string,Source[]>; frames:Record<string,CardView>
   primary:Record<string,Entry & {closed?:boolean}>
 }
 type Step = { before:Board; after:Board; cursor:number; saved:boolean; moved?:{before:PositionPatch;after:PositionPatch} }
@@ -30,7 +31,7 @@ type Session = {
   scope?:string; promptOrder:number; mainThrough:number
 }
 const emptySession=():Session=>({
-  board:{prompts:[],inputs:{},groups:[],primary:{}},undo:[],redo:[],promptOrder:0,mainThrough:0
+  board:{prompts:[],inputs:{},frames:{},primary:{}},undo:[],redo:[],promptOrder:0,mainThrough:0
 })
 export const isPrompt=(key:string)=>key.startsWith('prompt-')
 const current=(s:Source)=>s.enabled && s.kind==='context'
@@ -92,6 +93,26 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
   const newest=board.prompts.findLast(p=>!p.archived && p.kind==='chat')
   const inputId=newest && !newest.sending && (closed || newest.order>session.mainThrough) ? newest.id : draftId
   const graph=snapshot?.graph
+  const frames=useMemo(()=>{
+    const result=new Map<string,readonly string[]>()
+    for (const card of graph?.materials ?? []) if (card.kind==='frame') result.set(card.id,graph!.cards[card.id]!.members ?? [])
+    for (const [id,frame] of Object.entries(board.frames)) result.set(id,frame.members ?? [])
+    return result
+  },[graph,board.frames])
+  const owners=useMemo(()=>{
+    const result=new Map<string,string>()
+    for (const [id,members] of frames) for (const key of members) result.set(key,id)
+    return result
+  },[frames])
+  // Wires touching drafts and session frames stay in this window. The main
+  // composer has one private input list per branch and editing mode.
+  const links=useMemo<LocalLink[]>(()=>Object.entries(board.inputs).flatMap(([key,list])=>{
+    if (key.includes('/') && key!==scope) return []
+    const target=key===scope?draftId:key
+    return list.filter(s=>!s.inherited).map(s=>({...s,target}))
+  }),[board.inputs,scope])
+  const wires=useMemo(()=>[...graph?.links ?? [],...links],[graph?.links,links])
+  const resolve=useMemo(()=>frameRouting(frames,wires,items),[frames,wires,items])
   const cursor=graph?.cursor ?? 0
   // A saved edit and an in-memory edit both begin a new history branch.
   // Never write an empty graph edit just to discard a superseded redo.
@@ -179,13 +200,41 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
   }
   function move(patch:Partial<View>,saved?:Graph,moved?:Step['moved']) {
     const data=session.board
-    write({...data,prompts:data.prompts.map(p=>patch.positions?.[p.id]?
+    let frames=data.frames
+    for (const [id,view] of Object.entries(data.frames)) if (patch.positions?.[id]) {
+      if (frames===data.frames) frames={...frames}
+      frames[id]={...view,box:{...view.box,...patch.positions[id],...patch.sizes?.[id]}}
+    }
+    write({...data,frames,prompts:data.prompts.map(p=>patch.positions?.[p.id]?
       {...p,position:patch.positions[p.id]!,size:patch.sizes?.[p.id]?{...p.size,...patch.sizes[p.id]}:p.size}:p)},true,saved,moved)
+  }
+  function group(members:string[],box:Geometry) {
+    const id='frame-'+crypto.randomUUID()
+    const data=session.board
+    write({...data,frames:{...data.frames,[id]:{revision:1,members,box}}})
+    return id
+  }
+  function toggleFrame(id:string) {
+    const data=session.board,frame=data.frames[id]!
+    write({...data,frames:{...data.frames,[id]:{...frame,collapsed:!frame.collapsed}}})
   }
   function inputs(target:string) {
     const chosenInputs=board.inputs[keyFor(target,scope)]
     const implicit=target===draftId && !chosenInputs
-    const on=chosenInputs?.filter(current) ?? []
+    const physical=chosenInputs?.filter(current) ?? []
+    const routes=new Map<string,Source[]>()
+    const via=new Map<string,string>()
+    const direct=new Set(physical.map(s=>s.source))
+    const on=physical.flatMap(s=>{
+      if (!frames.has(s.source)) return [s]
+      const resolved=resolve({source:s.source,target})
+      routes.set(s.id,resolved)
+      return resolved.filter(input=>{
+        if (direct.has(input.source) || via.has(input.source)) return false
+        via.set(input.source,s.id)
+        return true
+      })
+    })
     const refs=on.flatMap(s=>s.ref?[s.ref]:[])
     const promptId=target===draftId?question:null
     const messages=on.filter(s=>!s.ref && !isPrompt(s.source) && s.source!==promptId)
@@ -205,11 +254,13 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
       change:(chosen,short)=>{
         const data=session.board
         const list=sources(target,data)
-        const rest=list.filter(s=>s.ref || isPrompt(s.source) || !current(s))
+        const rest=list.filter(s=>routes.has(s.id) ?
+          !routes.get(s.id)!.some(r=>!r.ref && !isPrompt(r.source) && !chosen?.has(r.source)) :
+          s.ref || isPrompt(s.source) || !current(s))
         const previous=new Map(list.map(s=>[s.source,s]))
         const next=chosen ? [...chosen].flatMap(id=>{
           const prev=previous.get(id)
-          if(id===promptId || (pinned.has(id) && (!prev || !current(prev)))) return []
+          if(via.has(id) || id===promptId || (pinned.has(id) && (!prev || !current(prev)))) return []
           return [{...prev ?? makeInput(id,target),kind:'context' as const,enabled:true,summary:!!short?.has(id)}]
         }) : target===draftId ? inherited() : []
         const byId=new Map([...rest,...next].map(s=>[s.source,s]))
@@ -226,7 +277,7 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
       const p=prompt(s.source)
       return {id:s.source,text:p?.kind==='chat'?p.text:''}
     })
-    const unresolved=draftSources.some(s=>!s.text.trim()) || refs.some(ref=>{
+    const unresolved=[...routes.values()].some(r=>!r.length) || draftSources.some(s=>!s.text.trim()) || refs.some(ref=>{
       const card=snapshot?.graph?.materials.find(m=>m.id===ref.id)
       return !card || card.unavailable || (!ref.fixed && ref.revision!==card.revision)
     }) || (implicit ? path.some(unavailable) : messages.some(s=>unavailable(s.source)))
@@ -245,6 +296,7 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
       } satisfies Partial<TurnRequest>
     }
     function change(next:MaterialRef[],key=keyFor(target,scope)) {
+      if (key===keyFor(target,scope)) next=next.filter(r=>!via.has(r.id))
       // Transfer workflows can prepare the next conversation before opening it.
       const owner=key.endsWith('/continue')?key.split('/')[0]!:chat
       const destination=key!==keyFor(target,scope) && owner!==chat && !snapshot?.messages.some(m=>m.id===owner) ? owner : chat
@@ -268,11 +320,11 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
       if(bucket===session) write(combined)
       else bucket.board=combined
     }
-    return {selection,refs,change,context,unresolved,pending}
+    return {selection,refs,change,context,unresolved,pending,via,routes}
   }
   function source(id:string,target:string) {
     const card=snapshot?.graph?.materials.find(m=>m.id===id)
-    return makeInput(id,target,card?refOf(card):undefined)
+    return makeInput(id,target,card && card.kind!=='frame'?refOf(card):undefined)
   }
   function create(position:Point,from:(string|MaterialRef)[]=[],targetId:string|null=null,kind:NodeKind='chat') {
     const id='prompt-'+crypto.randomUUID()
@@ -290,10 +342,10 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
   }
   function unlink(data:Board,keys:Set<string>) {
     const inputs={...data.inputs}
-    for (const target of [draftId,...data.prompts.map(p=>p.id)]) {
-      const list=sources(target,data)
+    for (const [key,list] of Object.entries(data.inputs)) {
+      if (key.includes('/') && key!==scope) continue
       const next=list.filter(s=>!keys.has(s.id))
-      if(next.length!==list.length) inputs[keyFor(target,scope)]=next
+      if(next.length!==list.length) inputs[key]=next
     }
     return {...data,inputs}
   }
@@ -303,13 +355,13 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     const list=[...sources(to,data)]
     const entry=source(from,to)
     const next={...entry,...(old && {id:old.id,kind:old.kind,enabled:old.enabled}),
-      ...(old?.source===from && {ref:old.ref,summary:old.summary}),...patch}
+      ...(old?.source===from && old.target===to && {ref:old.ref,summary:old.summary}),...patch}
     const existing=list.findIndex(s=>s.source===from)
     if(existing>=0) list.splice(existing,1,next)
     else if(old?.target===to) list.splice(sources(to,session.board).findIndex(s=>s.id===old.id),0,next)
     else list.push(next)
     write(withInputs(data,to,list),true,saved)
-    focus(to)
+    if(to===draftId || isPrompt(to)) focus(to)
   }
   function cut(ids:Set<string>,saved?:Graph) { write(unlink(session.board,ids),true,saved) }
   function reset(key=scope,consume=false) {
@@ -332,7 +384,18 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     for (const p of data.prompts) {
       if (!p.sending) continue
       const answer=snapshot?.messages.find(m=>m.id===p.sending)
-      if (!answer || isOpen(answer.status) || snapshot?.live?.saveFailed) continue
+      if (!answer || snapshot?.live?.saveFailed) continue
+      // A streaming attempt already has two real nodes. Include them in
+      // layout and collapse immediately, keeping the editor until success.
+      const owner=Object.keys(data.frames).find(key=>data.frames[key]!.members?.includes(p.id))
+      if (owner) {
+        const frame=data.frames[owner]!
+        if (!frame.members!.includes(answer.id)) {
+          const members=[...frame.members!,answer.parentId!,answer.id]
+          data={...data,frames:{...data.frames,[owner]:{...frame,members}}}
+        }
+      }
+      if (isOpen(answer.status)) continue
       if (answer.status!=='completed') {
         // The attempt remains at the send location. Put the recoverable
         // editor beside it and reveal it unless another editor owns focus.
@@ -349,8 +412,14 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
         session.mainThrough=Math.max(session.mainThrough,p.order)
         const inputs={...data.inputs}
         delete inputs[p.id]
-        for (const [key,list] of Object.entries(inputs)) inputs[key]=list.map(s=>s.source===p.id?{...s,source:answer.parentId!}:s)
-        data={...data,inputs,prompts:data.prompts.filter(q=>q.id!==p.id)}
+        const frames={...data.frames}
+        if (owner) {
+          const frame=frames[owner]!
+          frames[owner]={...frame,members:frame.members!.filter(id=>id!==p.id)}
+        }
+        for (const [key,list] of Object.entries(inputs)) inputs[key]=list.map(s=>s.source===p.id?
+          {...s,source:key===owner?answer.id:answer.parentId!}:s)
+        data={...data,frames,inputs,prompts:data.prompts.filter(q=>q.id!==p.id)}
       }
     }
     if(data!==session.board) {
@@ -358,12 +427,8 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
       write(data,false)
     }
   },[snapshot?.messages,board.prompts,snapshot?.live?.saveFailed])
-  function batch(ids:string[],action:'archive'|'restore'|'delete'|'duplicate'|'group',saved?:Graph) {
+  function batch(ids:string[],action:'archive'|'restore'|'delete'|'duplicate',saved?:Graph,replacement?:string) {
     const data=session.board
-    if(action==='group') {
-      write({...data,groups:[...data.groups.filter(g=>!g.some(id=>ids.includes(id))),ids]},true,saved)
-      return
-    }
     const keys=new Set(ids)
     const inputs={...data.inputs}
     const copies:Prompt[]=[]
@@ -372,31 +437,41 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
       if(action==='delete') { delete inputs[p.id];return [] }
       if(action==='duplicate') {
         const id='prompt-'+crypto.randomUUID()
-        inputs[id]=sources(p.id,data).map(s=>({...s,id:'wire-'+crypto.randomUUID()}))
+        // An unframed copy cannot keep an internal pull wire. Reinterpreting
+        // it as an output would attach different content without a new choice.
+        inputs[id]=sources(p.id,data).filter(s=>!frames.get(s.source)?.includes(p.id))
+          .map(s=>({...s,id:'wire-'+crypto.randomUUID()}))
         copies.push({...p,id,order:++session.promptOrder,position:{x:p.position.x+46,y:p.position.y+46}})
         return [p]
       }
       return [{...p,archived:action==='archive'}]
     })
-    if (action==='delete') for(const [key,list] of Object.entries(inputs)) inputs[key]=list.filter(s=>!keys.has(s.source))
+    let localFrames=data.frames
+    if (action==='delete') {
+      localFrames={...localFrames}
+      for (const [id,frame] of Object.entries(localFrames)) {
+        if (keys.has(id)) delete localFrames[id]
+        else if (frame.members?.some(key=>keys.has(key))) {
+          localFrames[id]={...frame,members:frame.members.flatMap(key=>!keys.has(key)?[key]:replacement?[replacement]:[])}
+        }
+      }
+      for (const [key,list] of Object.entries(inputs)) {
+        if (keys.has(key)) delete inputs[key]
+        else inputs[key]=list.filter(s=>!keys.has(s.source))
+      }
+    }
     // Placements stay in creation order, including copies of older prompts.
-    const groups=action==='delete' ? data.groups.map(g=>g.filter(id=>!keys.has(id))).filter(g=>g.length>1) : data.groups
-    write({...data,inputs,groups,prompts:prompts.concat(copies)},true,saved)
+    write({...data,inputs,frames:localFrames,prompts:prompts.concat(copies)},true,saved)
   }
   // Pair saving the card with consuming its temporary editor. Undo recovers
   // the unsent text, geometry and local links in the same step.
   function discard(id:string,saved?:Graph) {
-    if(id!==draftId) return batch([id],'delete',saved)
+    if(id!==draftId) return batch([id],'delete',saved,saved?.activity[0]?.affected[0])
     const data=session.board
     const inputs={...data.inputs}
     delete inputs[scope]
     write({...data,inputs,primary:{...data.primary,[scope]:{...emptyEntry,closed:true}}},true,saved)
   }
-  // Only explicit inputs become manual wires. Streaming and main-editor
-  // keystrokes must not replace React Flow's edge list for the whole tree.
-  const links=useMemo<LocalLink[]>(()=>[draftId,...placements.map(p=>p.id)]
-    .flatMap(target=>(board.inputs[keyFor(target,scope)] ?? []).filter(s=>!s.inherited).map(s=>({...s,target}))),
-    [board.inputs,placements,scope])
   // An empty editor may feed a different branch or an archived draft whose
   // wires aren't currently drawn. Confirm before detaching those inputs too.
   const linked=useMemo(()=>{
@@ -409,18 +484,13 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     }
     return ids
   },[board.inputs,scope])
-  function valid(source:string,target:string,old?:LocalLink|Link,kind=old?.kind ?? 'context') {
+  function valid(source:string,target:string,old?:LocalLink|Link) {
     if (source===target) return 'A card cannot link to itself.'
     if(board.inputs[keyFor(target,scope)]?.some(s=>s.source===source && !s.inherited && s.id!==old?.id)) return 'This input is already connected.'
     if (target===draftId && source===question) return 'That prompt is already sent last.'
-    if (isPrompt(source) && isPrompt(target) && kind!=='reference') {
-      const visited=new Set([source])
-      for(const key of visited) for(const s of sources(key)) if(s.kind==='context' && s.id!==old?.id) visited.add(s.source)
-      if(visited.has(target)) return 'This input would create a cycle.'
-    }
     return ''
   }
-  const main=useMemo(()=>inputs(draftId),[session,scope,board.inputs,board.prompts,view,question,working,graph,items,path,w.saveView])
+  const main=useMemo(()=>inputs(draftId),[session,scope,board.inputs,board.prompts,view,question,working,graph,items,path,w.saveView,resolve])
   return {active,focus,arrival,arrive,board,placements,inputId,activateBranch,main,primary,closed,changeEntry,discard,inputs,create,update,prompt,move,links,linked,valid,connect,cut,reset,started,batch,
-    history,undo:!!step(true) || !!graph?.undo,redo}
+    frames,owners,group,toggleFrame,wires,resolve,history,undo:!!step(true) || !!graph?.undo,redo}
 }

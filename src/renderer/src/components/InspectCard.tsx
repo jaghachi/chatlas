@@ -7,6 +7,7 @@ import { cite } from '../../../core/library'
 import { refOf, type CardRevision, type SentInput, type SourceRef } from '../../../core/graph'
 import { unwrap, type Workspace } from '../workspace'
 import { nameOf, usable, type Canvas, type Item } from './useCanvas'
+import { frameAround } from '../../../core/frames'
 
 type Props = { library:import('./useLibrary').LibraryPanel; canvas: Canvas; workspace:Workspace; request:TurnRequest; root: (card:CardRevision) => void }
 
@@ -107,22 +108,16 @@ function Sources({ canvas:c, card }: { canvas:Canvas; card:CardRevision }) {
 function Frame({ canvas:c, card }: { canvas:Canvas; card:CardRevision }) {
   const frame = c.graph!.cards[card.id]!
   const members = frame.members ?? []
-  const selected = c.picked.filter(id => id !== card.id && c.graph?.cards[id])
-  function arrange() {
-    const moves = []
-    let y = frame.box.y + frame.box.height + 28
-    for (const id of members) {
-      const box = c.graph?.cards[id]?.box
-      if (!box) continue
-      moves.push({ id,box:{ ...box,x:frame.box.x,y } })
-      y += box.height + 28
-    }
-    if (moves.length) void c.editGraph({ op:'arrange', moves }).catch(c.report)
+  const selected = c.picked.filter(id => id !== card.id && c.graph?.cards[id] &&
+    (!c.drafts.owners.has(id) || c.drafts.owners.get(id)===card.id))
+  function fit() {
+    const box=frameAround(members.map(id=>c.graph!.cards[id]!.box))
+    void c.editGraph({ op:'arrange', moves:[{id:card.id,box}] }).catch(c.report)
   }
   return <div className="time-buttons"><span>{members.length} material cards</span>
     <button onClick={() => void c.editGraph({ op:'frame',id:card.id,members:selected,collapsed:false }).catch(c.report)}>
       Use {selected.length} selected materials</button>
-    <button disabled={!members.length} onClick={arrange}>Arrange locally</button>
+    <button disabled={!members.length} onClick={fit}>Fit frame to members</button>
     <button onClick={() => void c.editGraph({ op:'frame',id:card.id,members,collapsed:!frame.collapsed }).catch(c.report)}>
       {frame.collapsed ? 'Expand' : 'Collapse'}</button></div>
 }
@@ -222,13 +217,14 @@ export function InspectCard({ canvas:c, workspace:w, request, root,library }: Pr
     {links.map(link => <div key={link.id} className="time-buttons">
       <button onClick={() => c.editEdge(link.id)}>{nameOf(c.items.get(link.source))} → {nameOf(c.items.get(link.target))}
         · {link.kind} · {link.enabled ? 'Enabled' : 'Disabled'}</button>
-      {link.enabled && link.kind === 'context' && <button onClick={() => {
+      {link.enabled && link.kind === 'context' && !c.frames.has(link.target) && (c.frames.has(link.source) ?
+        <button disabled={!c.drafts.resolve(link).length} onClick={()=>{ c.close(); c.follow(link) }}>Follow-up</button> : <button onClick={() => {
         c.attach(c.items.get(link.source)!,true,link.fixed); c.close()
-      }}>Use on this follow-up</button>}
+      }}>Use on this follow-up</button>)}
     </div>)}
   </div>
   <footer>
-    {card && <button onClick={() => void c.editGraph({ op:'remove',id:item.id }).then(c.close).catch(c.report)}>Archive card</button>}
+    {card && <button onClick={() => void c.deleteNode(item.id).then(c.close)}>{card.kind==='frame'?'Ungroup':'Archive card'}</button>}
     {card && !card.origin && ['note','text','link','instruction','summary','frame','reviewer'].includes(card.kind) &&
       <button onClick={() => edit(!editing)}>{editing ? 'Cancel edit' : 'Edit card'}</button>}
     <button onClick={() => c.connect({ source:item.id })}>Connect</button>

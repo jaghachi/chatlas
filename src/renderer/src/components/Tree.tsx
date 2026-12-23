@@ -12,6 +12,8 @@ import { draftFor, Handles, MoveGrip, useCardGestures, type CardControls } from 
 import { CanvasMap } from './CanvasMap'
 import { Timeline } from './Timeline'
 import type { Graph, Landmark } from '../../../core/graph'
+import { fitFrame, frameAround } from '../../../core/frames'
+import { framePorts } from '../../../core/frameLinks'
 import { MaterialContent, MaterialNode, type Material } from './MaterialNode'
 import { CanvasModes } from './CanvasModes'
 import type { Canvas } from './useCanvas'
@@ -71,8 +73,14 @@ function frame(manual: CardSize | undefined, defaults: CanvasDefaults): CSSPrope
 
 // React Flow renders unmeasured handles even outside the viewport. Seed the
 // two centered ports from layout, then let the first visible mount measure them.
-function initialHandles(size: Size): Node['handles'] {
+function initialHandles(size: Size, isFrame=false): Node['handles'] {
   const x = (size.width - 1) / 2
+  if (isFrame) return [
+    { type:'target', id:'in', position:Position.Top, x, y:-.5 },
+    { type:'source', id:'pull', position:Position.Bottom, x, y:55.5 },
+    { type:'target', id:'publish', position:Position.Top, x, y:size.height-40.5 },
+    { type:'source', id:'out', position:Position.Bottom, x, y:size.height-.5 }
+  ]
   return [
     { type: 'target', position: Position.Top, x, y: -.5 },
     { type: 'source', position: Position.Bottom, x, y: size.height - .5 }
@@ -111,23 +119,27 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
   const prompts=work.drafts.placements
   const inputId = work.drafts.inputId
   const closed = work.drafts.closed && !work.workspace.snapshot?.live
-  const materials = graph?.materials
-  const virtual = count + (materials?.length ?? 0) + prompts.length > 150
-  const showing = showTree && (count > 0 || !!materials?.length)
+  const sessionFrames=work.drafts.board.frames
+  const views=useMemo(()=>({...graph?.cards,...sessionFrames}),[graph?.cards,sessionFrames])
+  const materials=useMemo(()=>[...graph?.materials ?? [],...Object.keys(sessionFrames).map((id,index)=>({
+    id,kind:'frame' as const,title:'Frame '+(index+1)
+  }))],[graph?.materials,sessionFrames])
+  const virtual = count + materials.length + prompts.length > 150
+  const showing = showTree && (count > 0 || !!materials.length)
   const concealed = useMemo(() => {
     // A hidden selection needs a visible minimap anchor. Follow the same
     // validated frame membership as the canvas, including nested frames.
     const result = new Map<string,string>()
-    for (const [owner, card] of Object.entries(graph?.cards ?? {})) {
-      if (card.collapsed) for (const id of card.members ?? []) result.set(id,owner)
+    for (const [owner, card] of Object.entries(views)) {
+      if (card.collapsed && !card.archived) for (const id of card.members ?? []) result.set(id,owner)
     }
-    for (const id of result.keys()) for (const child of graph?.cards[id]?.members ?? []) result.set(child,id)
-    for (const card of materials ?? []) {
+    for (const id of result.keys()) for (const child of views[id]?.members ?? []) result.set(child,id)
+    for (const card of graph?.materials ?? []) {
       if (card.recipe?.operation !== 'Compress branch' || !graph?.cards[card.id]?.collapsed) continue
       for (const ref of card.sources) if (!ref.revision) result.set(ref.id,card.id)
     }
     return result
-  },[graph?.cards,materials])
+  },[views,graph?.materials])
   // A timeline jump normally moves only the camera. Preserve node and edge
   // references unless a fold or a collapsed material needs to be revealed.
   const hidden = useMemo(() => {
@@ -143,9 +155,9 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
   // measurements for the lifetime of the conversation window.
   useLayoutEffect(() => {
     setMeasurements(previous => {
-      if (previous.size <= count + prompts.length + (materials?.length ?? 0) + 1) return previous
+      if (previous.size <= count + prompts.length + materials.length + 1) return previous
       const present = new Set(prompts.map(p=>p.id))
-      return new Map([...previous].filter(([id])=>id===draftId || byId.has(id) || graph?.cards[id] || present.has(id)))
+      return new Map([...previous].filter(([id])=>id===draftId || byId.has(id) || views[id] || present.has(id)))
     })
   }, [prompts,materials,count])
   const onNodesChange = useCallback((changes: NodeChange<CanvasNode>[]) => {
@@ -171,10 +183,10 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     if (!showing) return new Set([draftId,...(showTree?prompts.map(p=>p.id):[])])
     const reveal = new Set(revealId && byId.has(revealId) ? ancestry(byId, revealId).map(m => m.id) : [])
     const ids = visibleIds(tree, revealId ? view.collapsed.filter(id => !reveal.has(id)) : view.collapsed)
-    for (const card of materials ?? []) if (!hidden.has(card.id) && !graph?.cards[card.id]?.archived) ids.add(card.id)
+    for (const card of materials) if (!hidden.has(card.id) && !views[card.id]?.archived) ids.add(card.id)
     for(const p of prompts) ids.add(p.id)
     return ids
-  }, [tree, view.collapsed, showing, revealId, materials,hidden,prompts,showTree,graph?.cards])
+  }, [tree, view.collapsed, showing, revealId, materials,hidden,prompts,showTree,views])
   // Compression removes the originals from display and hit testing only.
   // Their layout coordinates survive so expanding restores the same geometry.
   const displayed = useMemo(() => {
@@ -191,7 +203,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
   }
   const anchor = showing ? visibleId(parentId) : null
   const draft = useMemo(() => draftFor(view, parentId), [view.draft, parentId])
-  const sizes = useMemo(() => {
+  const baseSizes = useMemo(() => {
     const result = new Map<string, Size>()
     for (const { id, estimate } of tree.cards) {
       const manual = id === draftId ? draft.size : view.sizes?.[id]
@@ -199,15 +211,16 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       result.set(id, { width: manual?.width ?? estimate.width,
         height: manual?.height ?? measured?.height ?? estimate.height })
     }
-    for (const [id,{ box }] of Object.entries(graph?.cards ?? {})) result.set(id,{ width:box.width,height:box.height })
+    for (const [id,{ box }] of Object.entries(views)) result.set(id,{ width:box.width,height:box.height })
     for(const p of prompts) result.set(p.id,{width:p.size?.width ?? 500,height:p.size?.height ?? measurements.get(p.id)?.height ?? 260})
     return result
-  }, [measurements, tree, draft.size, view.sizes,graph?.cards,prompts])
+  }, [measurements, tree, draft.size, view.sizes,views,prompts])
 
   // An end card growing during streaming or typing can't shift a child.
   // Reuse the last layout until a width, an ancestor height or topology changes.
   const previousLayout = useRef<{ tree: typeof tree; sizes: Map<string, Size>; gap: number; points: Map<string, Point> } | null>(null)
   const coords = useMemo(() => {
+    const sizes=baseSizes
     const saved = previousLayout.current
     if (saved && saved.tree === tree && saved.gap === defaults.spacing && tree.cards.every(({ id }) => {
       const size = sizes.get(id)!, old = saved.sizes.get(id)!
@@ -216,8 +229,9 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     const points = positionCards(tree.cards, sizes, defaults.spacing)
     previousLayout.current = { tree, gap: defaults.spacing, sizes, points }
     return points
-  }, [sizes, defaults.spacing, tree, parentId])
-  const positions = useMemo(() => {
+  }, [baseSizes, defaults.spacing, tree, parentId])
+  const basePositions = useMemo(() => {
+    const sizes=baseSizes
     const result = new Map(coords)
     if (showing && view.collapsed.length) {
       const open = tree.cards.filter(n => visible.has(n.id)).map(n => n.id === draftId ? { ...n, parentId: anchor } : n)
@@ -225,7 +239,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       for (const [id, point] of folded) result.set(id, point)
     }
     for (const [id, pos] of Object.entries(view.positions)) if (coords.has(id)) result.set(id, pos)
-    for (const [id,{ box }] of Object.entries(graph?.cards ?? {})) result.set(id,{ x:box.x,y:box.y })
+    for (const [id,{ box }] of Object.entries(views)) result.set(id,{ x:box.x,y:box.y })
     for(const p of prompts) result.set(p.id,p.position)
     if (draft.position) result.set(draftId, draft.position)
     else if (anchor && (anchor !== parentId || view.positions[anchor])) {
@@ -244,7 +258,23 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       result.set(draftId,placeMaterial(at,sizes.get(draftId)!,result,sizes))
     }
     return result
-  }, [prompts,coords, tree, visible, view.positions, draft.position, showing, anchor, parentId, sizes, defaults.spacing, graph?.cards,view.collapsed,closed])
+  }, [prompts,coords, tree, visible, view.positions, draft.position, showing, anchor, parentId, baseSizes, defaults.spacing, views,view.collapsed,closed])
+
+  // Session prompts and messages have measured, changing heights. Keep their
+  // window large enough without saving unsent content or layout to the graph.
+  const {positions,sizes}=useMemo(()=>{
+    if (!Object.keys(sessionFrames).length) return {positions:basePositions,sizes:baseSizes}
+    const positions=new Map(basePositions),sizes=new Map(baseSizes)
+    for (const [id,frame] of Object.entries(sessionFrames)) {
+      const box=fitFrame(frame.box,(frame.members ?? []).flatMap(key=>{
+        const p=positions.get(key),s=sizes.get(key)
+        return p && s?[{...p,...s}]:[]
+      }))
+      positions.set(id,{x:box.x,y:box.y})
+      sizes.set(id,{width:box.width,height:box.height})
+    }
+    return {positions,sizes}
+  },[basePositions,baseSizes,sessionFrames])
 
   const [undo, setUndo] = useState<Pick<View, 'positions' | 'draft' | 'viewport'>>()
   const camera = useRef<{ mode: 'manual' | 'follow' | 'fit' | 'center'; target?: string }>(
@@ -255,25 +285,27 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     setUndo(undefined)
     update(patch)
   }, [update])
-  function group(id:string) {
-    const grouped=work.drafts.board.groups.find(g=>g.includes(id))
-    if (!graph?.cards[id] && !work.picked.includes(id) && !grouped) return
-    const ids=new Set(work.picked.includes(id)?work.picked:grouped ?? [id])
+  function descendants(roots:string[]) {
+    const ids=new Set(roots)
     for(const key of ids) {
-      for(const child of graph?.cards[key]?.members ?? []) ids.add(child)
-      for(const child of work.drafts.board.groups.find(g=>g.includes(key)) ?? []) ids.add(child)
+      for(const child of work.frames.get(key) ?? []) ids.add(child)
     }
     return [...ids]
   }
+  function group(id:string) {
+    if (!views[id] && !work.picked.includes(id)) return
+    return descendants(work.picked.includes(id)?work.picked:[id])
+  }
   async function moveCards(patch:Partial<View>) {
     camera.current={mode:'manual'}
+    if(!patch.positions && !patch.draft && !patch.sizes) return
     const moves=Object.entries(patch.positions ?? {}).flatMap(([id,point])=>{
       const card=graph?.cards[id]
       return card ? [{id,box:{...card.box,...point,...patch.sizes?.[id]}}]:[]
     })
-    const moved=prompts.filter(p=>patch.positions?.[p.id])
+    const moved=prompts.some(p=>patch.positions?.[p.id]) || Object.keys(sessionFrames).some(id=>patch.positions?.[id])
     const messages=Object.entries(patch.positions ?? {}).filter(([id,p])=>byId.has(id) && view.positions[id]!==p)
-    if (!moves.length && !moved.length && (messages.length<2 || patch.draft || patch.sizes)) {
+    if (!moves.length && !moved && (messages.length<2 || patch.draft || patch.sizes)) {
       commit(patch)
       return
     }
@@ -283,13 +315,23 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     }:undefined
     const saved=moves.length?await work.editGraph({op:'arrange',moves},delta?.after):undefined
     if(!saved && delta) await work.workspace.moveMessages(delta.after)
-    if(moved.length || delta) work.drafts.move(patch,saved,delta)
+    if(moved || delta) work.drafts.move(patch,saved,delta)
   }
-  const gestures=useCardGestures({tree,positions,sizes,parentId,view,group},()=>flow?.getZoom() ?? 1,patch=>{
+  const boundaries=useMemo(()=>new Map([...work.frames].filter(([id])=>!views[id]?.archived)),[work.frames,views])
+  const gestures=useCardGestures({tree,positions,sizes,parentId,view,group,frames:boundaries},()=>flow?.getZoom() ?? 1,patch=>{
     void moveCards(patch).catch(work.failed)
   })
   const live = gestures.live
   const reset = useCallback((id: string) => {
+    const members=work.frames.get(id)
+    if (members?.length) {
+      const boxes=members.flatMap(key=>positions.has(key) && sizes.has(key)?[{...positions.get(key)!,...sizes.get(key)!}]:[])
+      if (!boxes.length) return
+      const {x,y,width,height}=frameAround(boxes)
+      if (sessionFrames[id]) work.drafts.move({positions:{[id]:{x,y}},sizes:{[id]:{width,height}}})
+      else void work.editGraph({op:'arrange',moves:[{id,box:{x,y,width,height}}]}).catch(work.report)
+      return
+    }
     if (id.startsWith('prompt-')) {workRef.current.drafts.update(id,{size:undefined},true);return}
     const box = graph?.cards[id]?.box
     if (box) {
@@ -303,7 +345,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       delete next[id]
       commit({ sizes: next })
     }
-  }, [parentId, commit, graph?.cards, work.editGraph, work.report])
+  }, [parentId, commit, graph?.cards, work.editGraph, work.report, work.frames, positions, sizes, sessionFrames])
   const toggle = useCallback((id: string) => {
     const collapsed = viewRef.current.collapsed
     camera.current = { mode: 'manual' }
@@ -334,21 +376,25 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
   const nodes = useMemo(() => {
     const all=messageNodes.slice()
     if (showTree) for(const p of prompts) {
+      if (!displayed.has(p.id)) continue
       const size={...p.size,...live?.sizes?.[p.id]}
       all.push({id:p.id,type:'prompt',focusable:false,zIndex:work.drafts.active===p.id?4:3,
         position:live?.positions?.[p.id] ?? p.position,measured:sizes.get(p.id),className:picked.has(p.id)?'picked':'',
         style:frame({width:500,...size},defaults),data:{fixed:!!size.height,custom:!!p.size,reset}})
     }
-    if (!materials?.length || !graph || !showing) return all
+    if (!materials.length || !showing) return all
     return all.concat(materials.filter(c => displayed.has(c.id)).map((card):Material => {
-      const id = card.id, view = graph.cards[id]!
+      const id = card.id, view = views[id]!, isFrame=card.kind==='frame'
       const size = { ...sizes.get(id)!,...live?.sizes?.[id] }
-      return { id, type:'material', className:picked.has(id) ? 'picked' : '', measured:size, focusable:false,
-        position:live?.positions?.[id] ?? positions.get(id)!,style:frame(size,defaults),
-        handles: virtual && !measurements.has(id) ? initialHandles(size) : undefined,
-        data:{ card, view, label:graph.labels[id], reset, custom:size.width !== 364 || size.height !== 244 } }
+      if (isFrame && view.collapsed) size.height=104
+      const style=frame(size,defaults)
+      if(isFrame) style.pointerEvents='none'
+      return { id, type:'material', className:picked.has(id)?'picked':'', measured:size, focusable:false,
+        position:live?.positions?.[id] ?? positions.get(id)!,style,zIndex:isFrame?-1:0,
+        handles: virtual && !measurements.has(id) ? initialHandles(size,isFrame) : undefined,
+        data:{ card, view, label:graph?.labels[id], reset, custom:size.width !== 364 || size.height !== 244 } }
     }))
-  },[messageNodes,materials,graph,showing,prompts,showTree,work.drafts.active,displayed,sizes,live,positions,defaults,virtual,measurements,reset,picked])
+  },[messageNodes,materials,views,graph,showing,prompts,showTree,work.drafts.active,displayed,sizes,live,positions,defaults,virtual,measurements,reset,picked])
   const edges = useMemo(() => tree.cards.flatMap(({ id, parentId }): Edge[] => {
     const source = id === draftId ? anchor : parentId
     return source && displayed.has(source) && displayed.has(id) ? [{
@@ -370,11 +416,14 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     const endpoint=(id:string)=>promptNames.get(id) ?? work.label(id)
     for (const link of work.wires) {
       if (!displayed.has(link.source) || !displayed.has(link.target)) continue
-      if(link.target===draftId) manual.add(link.source)
+      if(link.target===draftId) {
+        manual.add(link.source)
+        for(const input of work.main.routes.get(link.id) ?? []) manual.add(input.source)
+      }
       const label=wireLabel(work,link)
       const color=link.enabled ? (link.kind==='reference'?'var(--secondary)':'var(--accent)'):'var(--muted)'
       const selected=work.edge===link.id
-      lines.push({ id:link.id,source:link.source,target:link.target,type:'manual',reconnectable:true,focusable:true,
+      lines.push({ id:link.id,source:link.source,target:link.target,...framePorts(link,work.frames),type:'manual',reconnectable:true,focusable:true,
         selected,ariaLabel:label+' from '+endpoint(link.source)+' to '+endpoint(link.target),className:'manual-wire'+(selected?' active-wire':'')+
           (link.target===draftId?' context-wire':'')+(!link.enabled?' disabled-wire':''),
         markerEnd:{type:MarkerType.ArrowClosed,color,width:18,height:18},
@@ -382,7 +431,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
           strokeDasharray:link.kind==='reference'?'2 6':label==='Pending'?'3 4':label!=='Full text'?'9 4':undefined} })
     }
     if (!wires) return lines
-    for (const card of materials ?? []) for (const ref of card.sources) {
+    for (const card of graph?.materials ?? []) for (const ref of card.sources) {
       if (!displayed.has(ref.id) || !displayed.has(card.id)) continue
       lines.push({ id:'used-' + card.id + ref.id, source:ref.id,target:card.id,type:'default',reconnectable:false,
         selectable:false, style:{ stroke:'var(--secondary)',strokeDasharray:'1 4' } })
@@ -394,7 +443,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
         style: { stroke: 'var(--accent)', strokeWidth: 2, strokeDasharray: '4 5' } })
     }
     return lines
-  }, [edges, wires, displayed,work.wires,work.edge,materials,pendingWires,prompts])
+  }, [edges, wires, displayed,work.wires,work.frames,work.edge,graph?.materials,pendingWires,prompts])
   useLayoutEffect(() => {
     work.viewpoint.current = size => {
       const pos = flow?.getViewport()
@@ -544,7 +593,33 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
   }, [flow, canvas, selectedId, parentId, showing, focus, jump, visible, path, view.collapsed, update,
     positions, sizes, fit, defaults.zoom, gestures.active, live, mapWidth])
 
-  const cards = useMemo(() => nodes.map(n => ({ id: n.id, ...n.position, ...sizes.get(n.id)! })), [nodes, sizes])
+  const cards = useMemo(() => nodes.map(n => ({ id:n.id, ...n.position,
+    width:n.measured?.width ?? sizes.get(n.id)!.width, height:n.measured?.height ?? sizes.get(n.id)!.height })), [nodes, sizes])
+  async function wrapSelection() {
+    const members=work.picked
+    if(members.some(key=>work.drafts.owners.has(key))) {
+      work.say('Select the enclosing frame, or ungroup it first.')
+      return
+    }
+    const boxes=cards.filter(c=>picked.has(c.id))
+    if(boxes.length!==members.length) {work.say('Show all selected nodes before framing them.');return}
+    const box=frameAround(boxes)
+    camera.current={mode:'manual'}
+    if(members.every(id=>graph?.cards[id])) {
+      const names=new Set(materials.map(m=>m.title))
+      let i=1
+      while (names.has('Frame '+i)) i++
+      await work.editGraph({op:'create',kind:'frame',title:'Frame '+i,box,members})
+    } else work.drafts.group(members,box)
+    work.pick([])
+    // Keep the members at their current world coordinates and the heading reachable.
+    if(flow) {
+      const {x,y,zoom}=flow.getViewport()
+      const left=x+box.x*zoom, top=y+box.y*zoom
+      if(left<0 || top<10) void flow.setViewport({x:x+Math.max(0,4-left),y:y+Math.max(0,14-top),zoom})
+    }
+    work.say('Drag the title bar to move the frame. Drag a member to reposition it inside.')
+  }
   // A canvas selection takes precedence over the saved reply branch. Project
   // folded cards onto their visible owners, but keep the real ID for reveal.
   const selected = useMemo(() => {
@@ -574,9 +649,9 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     const id = ids[0]!
     const item = work.items.get(id)
     const number = item && 'ordinal' in item ? '#' + item.ordinal : undefined
-    const title = item && 'title' in item ? item.title : 'Prompt'
+    const title = item && 'title' in item ? item.title : sessionFrames[id] ? work.label(id) : 'Prompt'
     return { id, point, reveal:!anchors.has(id), label:'Selected node ' + (number ?? title),
-      legend:number ? (mapWidth >= 160 ? 'Selected ' : '') + number : item ? 'Card' : 'Prompt' }
+      legend:number ? (mapWidth >= 160 ? 'Selected ' : '') + number : work.frames.has(id) ? 'Frame' : item ? 'Card' : 'Prompt' }
   }, [work.picked, picked, inputId, selectedId, byId, visible, hidden, cards, work.items, mapWidth])
   function centerSelection() {
     if (!selected) return centerInput()
@@ -612,8 +687,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       if(id===inputId || e.target.closest('.card-target')) return
       const text=window.getSelection()
       if(text && !text.isCollapsed && node.contains(text.anchorNode)) return
-      const group=work.drafts.board.groups.find(ids=>ids.includes(id))
-      work.pick(group ? group.filter(key=>displayed.has(key)) : [id])
+      work.pick([id])
     }}
     onKeyDown={event=>{
       if(!(event.target instanceof Element)) return
@@ -645,7 +719,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       }}
       onMoveStart={event => { if (event) camera.current = { mode: 'manual' } }}
       onMoveEnd={(_event, viewport) => {
-        if (!showTree || peek || !count && !materials?.length) return
+        if (!showTree || peek || !count && !materials.length) return
         const saved = viewRef.current.viewport
         if (saved?.x !== viewport.x || saved.y !== viewport.y || saved.zoom !== viewport.zoom) update({ viewport })
       }}
@@ -661,13 +735,23 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     </ReactFlow>
     </MaterialContent>
     </MessageContent>
-    {!work.mode && !work.panel && work.picked.length>=2 && <SelectionToolbar work={work} align={()=>{
-      const selected=cards.filter(c=>work.picked.includes(c.id)).sort((a,b)=>a.x-b.x || a.y-b.y)
+    {!work.mode && !work.panel && work.picked.length>=2 && <SelectionToolbar work={work} group={wrapSelection} align={()=>{
+      const selected=cards.filter(c=>picked.has(c.id)).sort((a,b)=>a.x-b.x || a.y-b.y)
       if(!selected.length) return
+      if (selected.some(c=>work.drafts.owners.get(c.id)!==work.drafts.owners.get(selected[0]!.id))) {
+        work.say('Select nodes in the same frame to align them.')
+        return
+      }
       const y=Math.min(...selected.map(c=>c.y))
       let x=selected[0]!.x
       const locations={...view.positions}
-      for(const card of selected) {locations[card.id]={x,y};x+=card.width+32}
+      for(const card of selected) {
+        for(const id of descendants([card.id])) {
+          const point=positions.get(id)
+          if(point) locations[id]={x:point.x+x-card.x,y:point.y+y-card.y}
+        }
+        x+=card.width+32
+      }
       void moveCards({positions:locations}).catch(work.failed)
     }}/>}
     {interaction.box && <div className="canvas-marquee" style={interaction.box}/>}

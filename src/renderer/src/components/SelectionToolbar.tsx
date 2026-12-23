@@ -9,7 +9,7 @@ import type { Canvas } from './useCanvas'
 
 const synthesisActions=['Compare','Synthesize','Extract decisions','Find contradictions','Custom prompt'] as const
 
-export function SelectionToolbar({work:w,align}:{work:Canvas;align:()=>void}) {
+export function SelectionToolbar({work:w,align,group}:{work:Canvas;align:()=>void;group:()=>Promise<void>}) {
   const [open,show]=useState(false)
   const [confirm,ask]=useState<{ids:string[];expected:number}>()
   const [busy,lock]=useState(false)
@@ -39,13 +39,8 @@ export function SelectionToolbar({work:w,align}:{work:Canvas;align:()=>void}) {
       const ids=action==='duplicate'?copies:editable
       const cards=ids.filter(id=>w.graph?.cards[id])
       if(action==='group') {
-        if(cards.length===picked.length) {
-          await w.editGraph({op:'create',kind:'frame',title:'Group · '+cards.length,box:w.box(),members:cards})
-          w.say('Frame created. Drag it to move the group.')
-        } else {
-          w.drafts.batch(picked,'group')
-          w.say('Grouped for this session. Drag any member to move the group.')
-        }
+        await group()
+        return
       } else {
         const graph=cards.length ? await w.editGraph({op:'batch',action,ids:cards,...(action==='delete' && {confirmed:true as const})}):undefined
         if(ids.length!==cards.length || action==='delete') w.drafts.batch(ids,action,graph)

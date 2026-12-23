@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { X } from 'lucide-react'
 import type { Point } from '../../../core/contracts'
 import type { Canvas } from './useCanvas'
-import { draftId } from './layout'
+import { marqueeIds } from './useCanvasGestures'
 import { curves, scan } from './stroke'
 
 type Bounds = Point & { width:number; height:number; id:string }
@@ -46,8 +46,7 @@ export function CanvasModes({ work:w, local, cards }: { work:Canvas; local:(poin
     if (mode === 'box') {
       const x = Math.min(s.start.x,point.x), right = Math.max(s.start.x,point.x)
       const y = Math.min(s.start.y,point.y), bottom = Math.max(s.start.y,point.y)
-      s.hits = new Set(cards.filter(c => c.id !== draftId && c.x <= right && c.x+c.width >= x &&
-        c.y <= bottom && c.y+c.height >= y).map(c => c.id))
+      s.hits = marqueeIds(cards,w.frames,x,y,right,bottom)
       display(s.hits.size + ' selected')
       draw('M' + a.x + ',' + a.y + 'H' + b.x + 'V' + b.y + 'H' + a.x + 'Z')
       if (end) w.pick([...s.hits])
@@ -81,7 +80,7 @@ export function CanvasModes({ work:w, local, cards }: { work:Canvas; local:(poin
     <div className="graph-bar">
       <span role="status">{count || (mode === 'cut' ? 'Draw across links · Esc cancels' : mode === 'box' ?
         'Drag to select cards' : mode === 'connect' ? 'Drag from a handle to connect · Esc exits' : w.notice)}</span>
-      {!mode && w.picked.length===1 && <button onClick={() => w.synthesize(w.picked)}>Synthesize · {w.picked.length}</button>}
+      {!mode && w.picked.length===1 && !w.frames.has(w.picked[0]!) && <button onClick={() => w.synthesize(w.picked)}>Synthesize · {w.picked.length}</button>}
       {!mode && w.undo && <button onClick={() => void w.history(true).catch(w.report)}>Undo</button>}
       {!mode && w.redo && <button onClick={() => void w.history(false).catch(w.report)}>Redo</button>}
       <button aria-label={w.picked.length>=2?'Dismiss status':'End canvas action'} onClick={() => { reset(); w.setMode(undefined); w.pick([]); w.say('') }}><X/></button>

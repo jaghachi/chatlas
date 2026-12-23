@@ -93,18 +93,25 @@ export function CanvasDialog({ canvas:c, workspace:w, org, request, root,library
 }
 
 export function Attachments({ canvas:c,draft }: { canvas:Canvas;draft:Canvas['main'] }) {
+  const direct=draft.refs.filter(ref=>!draft.via.has(ref.id))
   function order(index:number, shift:number) {
-    const refs = [...draft.refs]
+    const refs = [...direct]
     refs.splice(index+shift,0,...refs.splice(index,1))
     draft.change(refs)
   }
-  if (!draft.refs.length && !draft.pending.length) return null
+  if (!draft.refs.length && !draft.pending.length && !draft.routes.size) return null
   return <div className="draft-links" aria-label="Materials for this draft">
-    {draft.pending.map(s=><div key={s.id} className="time-buttons">
+    {[...draft.routes].map(([id,inputs])=><div key={id} className="time-buttons">
+      <button onClick={()=>c.editEdge(id)}>Via frame · {inputs.map(s=>s.ref?.fixed ?
+        (c.versions.find(m=>m.id===s.source && m.revision===s.ref!.revision)?.title ?? 'Card')+' · v'+s.ref.revision+' · Fixed' :
+        c.label(s.source)).join(', ') || 'Waiting for a source'}</button>
+      <button disabled={c.selection.disabled} aria-label="Detach frame" onClick={()=>void c.cut([id]).catch(c.failed)}><X/></button>
+    </div>)}
+    {draft.pending.filter(s=>!draft.via.has(s.source)).map(s=><div key={s.id} className="time-buttons">
       <button onClick={()=>c.locate(s.source)}>{c.label(s.source)}</button>
       <button aria-label="Detach prompt" onClick={()=>void c.cut([s.id]).catch(c.failed)}><X/></button>
     </div>)}
-    {draft.refs.map((ref,i) => {
+    {direct.map((ref,i) => {
     const card = c.items.get(ref.id)
     const stale = card && 'revision' in card && card.revision !== ref.revision
     return <div key={ref.id} className="time-buttons">
@@ -112,8 +119,8 @@ export function Attachments({ canvas:c,draft }: { canvas:Canvas;draft:Canvas['ma
         {ref.instruction && ' · Instruction'}{ref.fixed && ' · Fixed'}{c.graph?.stale[ref.id] && ' · Out of date'}</button>
       {stale && <button onClick={() => draft.change(draft.refs.map(r => r === ref ? refOf(card) : r))}>Use latest</button>}
       {stale && !ref.fixed && <button onClick={() => draft.change(draft.refs.map(r => r === ref ? { ...r,fixed:true } : r))}>Keep previous</button>}
-      {draft.refs.length > 1 && <><button aria-label="Move attachment up" disabled={!i} onClick={() => order(i,-1)}><ArrowUp/></button>
-        <button aria-label="Move attachment down" disabled={i === draft.refs.length-1} onClick={() => order(i,1)}><ArrowDown/></button></>}
+      {direct.length > 1 && <><button aria-label="Move attachment up" disabled={!i} onClick={() => order(i,-1)}><ArrowUp/></button>
+        <button aria-label="Move attachment down" disabled={i === direct.length-1} onClick={() => order(i,1)}><ArrowDown/></button></>}
       <button disabled={c.selection.disabled} aria-label={'Remove attachment ' + (i+1)} onClick={() => draft.change(draft.refs.filter(r => r !== ref))}><X/></button>
     </div>
   })}</div>

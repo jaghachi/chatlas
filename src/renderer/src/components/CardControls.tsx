@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { GripVertical, RotateCcw } from 'lucide-react'
 import type { CardSize, Point, View } from '../../../core/contracts'
+import { frameConstraints } from '../../../core/frames'
 import { branchIds, draftId, type Size, type TreeShape } from './layout'
 
 export type CardControls = {
@@ -26,10 +27,12 @@ export function Handles({ id, custom, reset }: CardControls & { id: string }) {
 type Gesture = {
   pointer: number; start: Point; zoom: number; moved: boolean
   id: string; edge: string; size: Size; positions: Map<string, Point>; view: View
+  isFrame: boolean; constraints: ReturnType<typeof frameConstraints>
 }
 
 type Geometry = {
   group?: (id:string) => string[] | undefined
+  frames?: ReadonlyMap<string, readonly string[]>
   tree: TreeShape
   positions: ReadonlyMap<string, Point>
   sizes: ReadonlyMap<string, Size>
@@ -44,18 +47,27 @@ export function draftFor(view: View, parentId: string | null): NonNullable<View[
 }
 
 function calculate(gesture: Gesture, dx: number, dy: number, parentId: string | null) {
-  const { view, positions, edge, size, id } = gesture
+  const { view, positions, edge, size, id, constraints, isFrame } = gesture
   const draft = { ...draftFor(view, parentId) }
   const patch: Partial<View> = {}
   if (edge) {
     const manual: CardSize = { ...(id === draftId ? draft.size : view.sizes?.[id]) }
-    const clamp = (length: number, min: number) => Math.max(min, Math.min(2400, Math.round(length)))
-    if (/[ew]/.test(edge)) manual.width = clamp(size.width + (edge.includes('e') ? dx : -dx), 400)
-    if (/[ns]/.test(edge)) manual.height = clamp(size.height + (edge.includes('s') ? dy : -dy), id === draftId ? 240 : 164)
-    dx = edge.includes('w') ? size.width - manual.width! : 0
-    dy = edge.includes('n') ? size.height - manual.height! : 0
+    const west = edge.includes('w'), north = edge.includes('n')
+    const width = /[ew]/.test(edge) ?
+      constraints.resize(west ? 'left' : 'right', size.width, west ? -dx : dx, isFrame, 400) : undefined
+    const height = /[ns]/.test(edge) ?
+      constraints.resize(north ? 'top' : 'bottom', size.height, north ? -dy : dy, isFrame, id === draftId ? 240 : 164) : undefined
+    if ((width ?? size.width) === size.width && (height ?? size.height) === size.height) return patch
+    if (width !== undefined) manual.width = width
+    if (height !== undefined) manual.height = height
+    dx = west && width !== undefined ? size.width - width : 0
+    dy = north && height !== undefined ? size.height - height : 0
     if (id === draftId) { draft.size = manual; patch.draft = draft }
     else patch.sizes = { ...view.sizes, [id]: manual }
+  } else {
+    const offset = constraints.move(dx, dy)
+    dx = offset.x
+    dy = offset.y
   }
   if (edge || dx || dy) {
     for (const [key, point] of positions) {
@@ -111,7 +123,12 @@ export function useCardGestures(geometry: Geometry, zoom: () => number, commit: 
       const point = geometry.positions.get(key)
       if (point) positions.set(key, point)
     }
-    return { id, edge, positions, size: geometry.sizes.get(id)!, view: geometry.view, zoom: zoom() }
+    const constraints = frameConstraints(geometry.frames, positions, key => {
+      const point = geometry.positions.get(key), size = geometry.sizes.get(key)
+      return point && size ? { ...point, ...size } : undefined
+    })
+    return { id, edge, positions, size: geometry.sizes.get(id)!, view: geometry.view, zoom: zoom(),
+      constraints, isFrame: !!geometry.frames?.has(id) }
   }
   function onPointerDownCapture(event: PointerEvent) {
     suppress.current = false
@@ -134,7 +151,7 @@ export function useCardGestures(geometry: Geometry, zoom: () => number, commit: 
     const patch = calculate(gesture, dx / gesture.zoom, dy / gesture.zoom, geometry.parentId)
     if (finish) {
       suppress.current = true
-      commit(patch)
+      if (patch.positions || patch.draft) commit(patch)
       setLive(null)
     } else setLive(patch)
   }
@@ -150,7 +167,8 @@ export function useCardGestures(geometry: Geometry, zoom: () => number, commit: 
     const dx = event.key === 'ArrowLeft' ? -delta : event.key === 'ArrowRight' ? delta : 0
     const dy = event.key === 'ArrowUp' ? -delta : event.key === 'ArrowDown' ? delta : 0
     const start = begin(hit.id, hit.edge ? dx ? 'e' : 's' : '', event.shiftKey)
-    commit(calculate({ ...start, pointer: -1, moved: true, start: { x: 0, y: 0 } }, dx, dy, geometry.parentId))
+    const patch = calculate({ ...start, pointer: -1, moved: true, start: { x: 0, y: 0 } }, dx, dy, geometry.parentId)
+    if (patch.positions || patch.draft) commit(patch)
   }
   return {
     live, active,

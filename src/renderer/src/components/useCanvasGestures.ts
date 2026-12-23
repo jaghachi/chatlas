@@ -3,12 +3,33 @@ import type { Connection, Edge, OnConnectEnd, OnConnectStart, ReactFlowProps } f
 import type { Point } from '../../../core/contracts'
 import { draftId, type Size } from './layout'
 import type { Canvas, Wire } from './useCanvas'
+import { portMismatch } from './frameRouting'
 
 type PaneGesture={pointer:number;start:Point;alt:boolean;right:boolean;moved:boolean;previous:string[];pane:Element}
-type CableDrag={from:string;reverse:boolean;old?:Wire;revision:number;scope:string;board:Canvas['drafts']['board'];connection?:Connection}
+type CableDrag={from:string;handle?:string|null;reverse:boolean;old?:Wire;revision:number;scope:string;board:Canvas['drafts']['board'];connection?:Connection}
 type Bounds=Point & Size & {id:string}
 const at=(e:{clientX:number;clientY:number})=>({x:e.clientX,y:e.clientY})
 const pane=(target:EventTarget|null)=>target instanceof Element && target.classList.contains('react-flow__pane')
+
+// A marquee inside the window selects members. Enclosing the entire frame
+// selects its title bar as a single movable object.
+export function marqueeIds(cards:Bounds[],frames:Canvas['frames'],left:number,top:number,right:number,bottom:number) {
+  const hits=new Set(cards.filter(c=>c.id!==draftId && (frames.has(c.id) ?
+    c.x>=left && c.x+c.width<=right && c.y>=top && c.y+c.height<=bottom :
+    c.x<=right && c.x+c.width>=left && c.y<=bottom && c.y+c.height>=top)).map(c=>c.id))
+  const children=new Set<string>()
+  for(const id of hits) for(const child of frames.get(id) ?? []) children.add(child)
+  for(const child of children) {
+    hits.delete(child)
+    for (const nested of frames.get(child) ?? []) children.add(nested)
+  }
+  return hits
+}
+
+function handleProblem(w:Canvas,d:CableDrag,source:string,target:string,hit:Element|null) {
+  const handle=hit?.closest('.react-flow__handle')?.getAttribute('data-handleid')
+  return portMismatch({source,target},w.frames,d.reverse?handle:d.handle,d.reverse?d.handle:handle)
+}
 
 // React Flow handles the viewport and native connections. Keep marquee membership
 // separate from its node selection (which otherwise moves and retargets cards).
@@ -36,9 +57,11 @@ export function useCanvasGestures(work:Canvas,local:(p:Point)=>Point,cards:Bound
     function hover(event:globalThis.PointerEvent) {
       const d=drag.current
       if(!d) return
-      const node=document.elementFromPoint(event.clientX,event.clientY)?.closest('.react-flow__node') ?? null
+      const hit=document.elementFromPoint(event.clientX,event.clientY)
+      const node=hit?.closest('.react-flow__node') ?? null
       const key=node?.getAttribute('data-id')
-      const reason=key?live.current.invalid(d.reverse?key:d.from,d.reverse?d.from:key,d.old):''
+      const from=d.reverse?key:d.from,to=d.reverse?d.from:key
+      const reason=from && to?handleProblem(live.current,d,from,to,hit) || live.current.invalid(from,to,d.old):''
       highlight(node,reason)
       live.current.say(reason)
     }
@@ -90,17 +113,17 @@ export function useCanvasGestures(work:Canvas,local:(p:Point)=>Point,cards:Bound
     const a=local(g.start),b=local(point)
     const left=Math.min(a.x,b.x),top=Math.min(a.y,b.y)
     const right=Math.max(a.x,b.x),bottom=Math.max(a.y,b.y)
-    const hits=cards.filter(c=>c.id!==draftId && c.x<=right && c.x+c.width>=left && c.y<=bottom && c.y+c.height>=top)
-    work.pick([...new Set([...g.previous,...hits.map(c=>c.id)])])
+    const hits=marqueeIds(cards,work.frames,left,top,right,bottom)
+    work.pick([...new Set([...g.previous,...hits])])
     draw(end?undefined:{left:Math.min(g.start.x,point.x)-rect.left,top:Math.min(g.start.y,point.y)-rect.top,
       width:Math.abs(point.x-g.start.x),height:Math.abs(point.y-g.start.y)})
   }
   const onReconnectStart:ReactFlowProps['onReconnectStart']=(_,edge)=>{reconnect.current=work.wires.find(l=>l.id===edge.id)}
-  const onConnectStart:OnConnectStart=(_,{nodeId,handleType})=>{
+  const onConnectStart:OnConnectStart=(_,{nodeId,handleType,handleId})=>{
     if(!nodeId) return
     manual()
     window.getSelection()?.removeAllRanges()
-    drag.current={from:nodeId,reverse:handleType==='target',old:reconnect.current,revision:work.graph?.revision ?? 0,
+    drag.current={from:nodeId,handle:handleId,reverse:handleType==='target',old:reconnect.current,revision:work.graph?.revision ?? 0,
       scope:work.scope,board:work.drafts.board}
     reconnect.current=undefined
   }
@@ -123,17 +146,21 @@ export function useCanvasGestures(work:Canvas,local:(p:Point)=>Point,cards:Bound
     const from=d.connection?.source ?? (d.reverse?key:d.from)
     const to=d.connection?.target ?? (d.reverse?d.from:key)
     if(from && to) {
+      const reason=handleProblem(w,d,from,to,hit)
+      if(reason) {w.say(reason);return}
       if (hit?.closest('.react-flow__handle') && !d.connection && !hit.closest(d.reverse?'.source':'.target')) {
         w.say('Choose the opposite handle or drop on the card.');return
       }
       void w.wire(from,to,d.old).catch(w.failed)
     } else if(!d.old && !d.reverse && pane(hit)) {
-      if (w.drafts.prompt(d.from)?.kind!=='chat' && !w.eligible(d.from)) { w.say('This card cannot supply context.');return }
+      if (d.handle==='pull') {w.say('Pull the input to a member of this frame.');return}
+      if (d.handle!=='out' && w.drafts.prompt(d.from)?.kind!=='chat' && !w.eligible(d.from)) { w.say('This card cannot supply context.');return }
       w.spawn(local(point),[d.from])
     }
   }
   return {box,down,move,lost:(e:PointerEvent)=>{if(gesture.current?.pointer===e.pointerId) cancel()},
     flow:{onConnectStart,onConnectEnd,onReconnectStart,onConnect:capture,
       onReconnect:(_:Edge,connection:Connection)=>capture(connection),
-      isValidConnection:({source,target}:Connection|Edge)=>!live.current.invalid(source,target,drag.current?.old)}}
+      isValidConnection:(link:Connection|Edge)=>!portMismatch(link,live.current.frames,link.sourceHandle,link.targetHandle) &&
+        !live.current.invalid(link.source,link.target,drag.current?.old)}}
 }

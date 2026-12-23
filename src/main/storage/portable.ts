@@ -5,8 +5,9 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { check } from '../../core/errors'
-import { bodyText, dependencyOrder, geometry, landmark, linkBody, materialKind, revisionNo, sourceRef, titleText, uid,
+import { bodyText, dependencyOrder, frameGeometry, geometry, landmark, linkBody, materialKind, revisionNo, sourceRef, titleText, uid,
   type GraphHead, type CardRevision } from '../../core/graph'
+import { contextDependencies } from '../../core/frameLinks'
 import { citation, memoryKind } from '../../core/library'
 import type { ExportOptions } from '../../core/archives'
 import type { View } from '../../core/contracts'
@@ -29,7 +30,8 @@ const record = z.strictObject({
     results:portableResult.optional(),at:revisionNo,edited:revisionNo,model:z.string().max(512),origin:z.enum(['import','local']) })).max(50000),
   view:z.custom<View>(v => typeof v === 'object' && !!v),
   materials:z.array(card).max(20000),
-  cards:z.record(uid,z.strictObject({ revision:z.int().positive(),box:geometry,members:z.array(uid).max(10000).optional(),collapsed:z.boolean().optional() })),
+  cards:z.record(uid,z.strictObject({ revision:z.int().positive(),box:frameGeometry,archived:z.literal(true).optional(),
+    members:z.array(uid).max(10000).optional(),collapsed:z.boolean().optional() })),
   links:z.array(linkBody.extend({ createdAt:revisionNo })).max(50000), labels:z.record(uid,landmark),
   hiddenMessages:z.array(uid).max(50000).optional(),
   memory:z.array(z.strictObject({ id:uid,revision:z.int().positive(),text:bodyText(8000),kind:memoryKind,
@@ -161,11 +163,14 @@ export function validatePortable(value:unknown):Portable {
     const cards = new Map(row.materials.map(c => [c.id+'/'+c.revision,c]))
     check(cards.size === row.materials.length,'importFailed')
     const kinds = new Map<string,string>()
+    const frames = new Map<string,string[]>()
     for (const [id,c] of Object.entries(row.cards)) {
       unique(id)
       const value = cards.get(id+'/'+c.revision)
       check(value,'importFailed')
       kinds.set(id,value.kind)
+      if (value.kind==='frame') frames.set(id,c.members ?? [])
+      else check(!c.members && geometry.safeParse(c.box).success,'importFailed')
     }
     const local = (id:string) => messages.has(id) || kinds.has(id)
     const ref = (r:{id:string;revision:number}) => r.revision ? cards.has(r.id+'/'+r.revision) : messages.has(r.id)
@@ -182,19 +187,26 @@ export function validatePortable(value:unknown):Portable {
       }
       if (row.cards[c.id]!.revision === c.revision) for (const r of c.sources) if (!r.fixed) deps.push([r.id,c.id])
     }
-    for (const [id,view] of Object.entries(row.cards)) for (const m of view.members ?? []) {
-      check(kinds.get(id)==='frame' && kinds.has(m),'importFailed')
-      members.push([id,m])
+    const routed=row.links.some(l=>l.kind==='context' && (frames.has(l.source) || frames.has(l.target)))
+    const owned=new Set<string>()
+    for (const [id,children] of frames) {
+      check(new Set(children).size===children.length,'importFailed')
+      for (const child of children) {
+        // Legacy groups could overlap, but the archives had no frame ports.
+        // A routed archive needs a unique owner to keep its ports unambiguous.
+        check(kinds.has(child) && (!routed || !owned.has(child)),'importFailed')
+        owned.add(child)
+        members.push([id,child])
+      }
     }
     const pairs = new Set<string>()
     for (const l of row.links) {
       const pair = [l.kind,l.source,l.target].join('/')
       check(!pairs.has(pair) && local(l.source) && local(l.target) && l.source!==l.target && l.kind!=='reviewer','importFailed')
-      if (l.fixed!==undefined) check(ref({ id:l.source,revision:l.fixed }),'importFailed')
+      if (l.fixed!==undefined) check(l.kind==='context' && !frames.has(l.source) && ref({ id:l.source,revision:l.fixed }),'importFailed')
       pairs.add(pair)
-      if (l.kind==='context') deps.push([l.source,l.target])
     }
-    dependencyOrder(deps); dependencyOrder(members)
+    dependencyOrder(deps.concat(contextDependencies(row.links,frames))); dependencyOrder(members)
     check(Object.keys(row.labels).every(local),'importFailed')
     for (const m of row.memory) {
       unique(m.id)

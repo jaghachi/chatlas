@@ -29,7 +29,7 @@ export function NodeEditor({ id, children }: { id:string; children:ReactNode }) 
   const [saving, lock] = useState(false)
   const [error, report] = useState('')
   const busy = saving || c.workspace.working || (main && !!c.workspace.snapshot?.live)
-  const members = kind === 'frame' ? c.picked.filter(key => c.graph?.cards[key]) : []
+  const members = kind === 'frame' ? c.picked.filter(key => c.graph?.cards[key] && !drafts.owners.has(key)) : []
   const linked = drafts.linked.has(id)
   const limit = kind === 'reviewer' ? 4000 : 200000
   const canSave = text.length <= limit && (kind === 'frame' ? !!title.trim() : !!text.trim())

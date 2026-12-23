@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { ContextInput, Message, Route, TurnRequest } from './contracts'
 import { check } from './errors'
+import { maxFrameSize } from './frames'
 
 export const uid = z.uuidv4()
 export const bodyText = (limit = 200000) => z.string().max(limit).refine(s =>
@@ -14,6 +15,10 @@ export type MaterialRef = z.infer<typeof materialRef>
 export const coordinate = z.number().min(-9_999_999).max(9_999_999)
 export const geometry = z.strictObject({ x: coordinate, y: coordinate,
   width: z.number().min(220).max(5000), height: z.number().min(120).max(5000) })
+// A frame may span many cards. Its kind is checked against the saved card
+// at commit time for moves, where the request only contains the card ID.
+export const frameGeometry = geometry.extend({
+  width: z.number().min(220).max(maxFrameSize), height: z.number().min(120).max(maxFrameSize) })
 export type Geometry = z.infer<typeof geometry>
 export const landmarks = ['Decision','Pivot','Open question','Ruled out','Insight'] as const
 export const landmark = z.enum(landmarks)
@@ -88,7 +93,8 @@ export interface SentInput {
 }
 export const graphEdit = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('create'), kind: z.enum(['note','text','instruction','link','reviewer','frame']),
-    title: titleText, body: bodyText().optional(), box: geometry, members: z.array(uid).max(10000).optional() }),
+    title: titleText, body: bodyText().optional(), box: frameGeometry, members: z.array(uid).max(10000).optional() })
+    .refine(edit => edit.kind === 'frame' || geometry.safeParse(edit.box).success),
   z.strictObject({ op: z.literal('revise'), id: uid, title: titleText, body: bodyText() }),
   z.strictObject({ op: z.literal('excerpt'), source: sourceRef, page: z.int().positive(), start: revisionNo, end: revisionNo,
     title: titleText, box: geometry }),
@@ -96,7 +102,7 @@ export const graphEdit = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('messageVisibility'), id: uid, hidden: z.boolean() }),
   z.strictObject({ op:z.literal('batch'),action:z.enum(['archive','restore','delete','duplicate']),
     ids:z.array(uid).min(1).max(10000),confirmed:z.literal(true).optional() }),
-  z.strictObject({ op: z.literal('arrange'), moves: z.array(z.strictObject({ id: uid, box: geometry })).min(1).max(10000) }),
+  z.strictObject({ op: z.literal('arrange'), moves: z.array(z.strictObject({ id: uid, box: frameGeometry })).min(1).max(10000) }),
   z.strictObject({ op: z.literal('compress'), id:uid,collapsed:z.boolean() }),
   z.strictObject({ op: z.literal('frame'), id: uid, members: z.array(uid).max(10000), collapsed: z.boolean() }),
   z.strictObject({ op: z.literal('wire'), id: uid.optional(), link: linkBody }),

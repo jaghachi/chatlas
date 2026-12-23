@@ -6,6 +6,8 @@ import { isPrompt, useDraftBoard, type LocalLink, type PromptDefaults } from './
 import { issues } from '../../../core/contracts'
 import { publicIssue } from '../../../core/errors'
 import { draftId, type Size } from './layout'
+import { checkFrameLink } from './frameRouting'
+import { framePorts } from '../../../core/frameLinks'
 
 export type Panel = 'Cards' | 'Inspect' | 'Connect' | 'Synthesize' | 'Refresh'
 type Mode = 'cut' | 'connect' | 'box'
@@ -23,11 +25,11 @@ export function usable(item: Item) {
 
 // A fixed historical card is resolved by the same owner as Preview. Keep it
 // only for the selected link and active draft inputs, never in the live graph.
-function useMaterialVersions(chat:string,graph:Graph|undefined,wires:Wire[],edge?:string,inspected?:string) {
+function useMaterialVersions(chat:string,graph:Graph|undefined,wires:Wire[],frames:ReadonlyMap<string,readonly string[]>,edge?:string,inspected?:string) {
   const [loaded,setLoaded]=useState<{key:string;cards:CardRevision[]}>()
   const refs=new Map<string,MaterialRef>()
   for(const wire of wires) {
-    if('order' in wire && edge!==wire.id && inspected!==wire.id) continue
+    if('order' in wire && edge!==wire.id && inspected!==wire.id && !(wire.enabled && frames.has(wire.target))) continue
     const revision='order' in wire ? wire.fixed : wire.ref?.fixed ? wire.ref.revision : undefined
     if(!revision || !graph?.cards[wire.source] || graph.cards[wire.source]!.revision===revision) continue
     refs.set(wire.source+'/'+revision,{id:wire.source,revision,fixed:true})
@@ -53,7 +55,7 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
   const items = useMemo(() => new Map<string, Item>([...(snapshot?.messages ?? []), ...(graph?.materials ?? [])]
     .map(m => [m.id,m])), [snapshot?.messages,graph?.materials])
   const drafts=useDraftBoard(workspace,scope,path,question,defaults,reveal,items)
-  const {main}=drafts
+  const {main,frames,wires}=drafts
   const current=drafts.active===draftId?main:drafts.inputs(drafts.active)
   const {selection,refs,change}=current
   const [edge,selectEdge]=useState<string>()
@@ -69,8 +71,7 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
   const [notice,say] = useState('')
   const viewpoint = useRef<(size: Size) => Point>(() => ({ x:0,y:0 }))
   const [jump,setJump] = useState<{ id:string;reveal?:boolean }>()
-  const wires=useMemo<Wire[]>(()=>[...graph?.links ?? [],...drafts.links],[graph?.links,drafts.links])
-  const versions=useMaterialVersions(chat,graph,wires,edge,panel==='Connect'?cable.old?.id:undefined)
+  const versions=useMaterialVersions(chat,graph,wires,frames,edge,panel==='Connect'?cable.old?.id:undefined)
   function endMode() { selectEdge(undefined);say('');setMode(undefined) }
   function clear() { pick(ids=>ids.length ? [] : ids);endMode() }
   useEffect(() => {
@@ -127,6 +128,7 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
   }
   function label(id:string) {
     if(id===draftId) return 'Current draft'
+    if(drafts.board.frames[id]) return 'Session frame '+(Object.keys(drafts.board.frames).indexOf(id)+1)
     const p=drafts.prompt(id)
     if(p && p.kind!=='chat') return 'New '+p.kind+' · '+(p.title.trim() || 'Untitled')
     return p ? 'Unsent prompt · '+(p.text.trim().slice(0,60) || 'Empty') : nameOf(items.get(id))
@@ -143,6 +145,8 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
   }
   function attach(item: Item, enabled: boolean, fixed?: number, instruction?: boolean) {
     if (!usable(item) || selection.disabled) return
+    const route=current.via.get(item.id)
+    if (!enabled && route) { void cut([route]).catch(failed);return }
     if ('kind' in item) {
       const next: MaterialRef = { ...refOf(item), ...(fixed ? { revision:fixed, fixed:true } : {}),
         ...(instruction && { instruction:true }) }
@@ -161,11 +165,12 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
   function included(id: string) {
     return refs.some(ref => ref.id === id) || selection.ids.has(id) || id === selection.promptId
   }
-  function follow({source,target,fixed}:Link) {
-    const item=items.get(target)
+  function follow(link:Wire) {
+    const item=items.get(link.target)
     const parent=item && 'role' in item ? (item.role==='assistant'?item.id:item.parentId):null
-    const input:MaterialRef|string=fixed?{id:source,revision:fixed,fixed:true}:source
-    newPrompt([target,input],parent)
+    const inputs=drafts.resolve(link)
+    if (!inputs.length) {say('Connect a source to the frame first.');return}
+    newPrompt([link.target,...inputs.map(s=>s.ref ?? s.source)],parent)
   }
   function reveal(id:string) {show();setJump({id,reveal:true})}
   function newPrompt(from:(string|MaterialRef)[]=[],parent:string|null=null) {
@@ -181,26 +186,21 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
     if([from,to].some(id=>id===draftId ? drafts.closed || drafts.primary.kind!=='chat' :
       isPrompt(id) && drafts.prompt(id)?.kind!=='chat')) return 'Save the card or switch to Chatbox before connecting.'
     const source=items.get(from),target=items.get(to)
-    if(!source && !drafts.prompt(from)) return 'Choose a valid source.'
-    if(source && !usable(source) && kind!=='reference') return 'This card cannot supply context.'
+    if(!source && !drafts.prompt(from) && !frames.has(from)) return 'Choose a valid source.'
+    if(source && !usable(source) && !frames.has(from) && kind!=='reference') return 'This card cannot supply context.'
     if(to===draftId || drafts.prompt(to)) {
       if(kind==='reviewer') return 'A watch needs a reviewer.'
-      return drafts.valid(from,to,old,kind)
+      const reason=drafts.valid(from,to,old)
+      if(reason || kind==='reference' || to===draftId || !frames.size && !isPrompt(from)) return reason
+      return checkFrameLink({source:from,target:to},frames,wires,items,old)
     }
-    if(!target || 'role' in target && (target.status!=='completed'||target.restricted)) return 'Choose an available target.'
-    if(!source) return 'An unsent prompt can only feed another draft.'
-    if(graph?.links.some(l=>l.source===from && l.target===to && l.kind===kind && l.id!==old?.id)) return 'This link already exists.'
+    if(!target && !frames.has(to) || target && 'role' in target && (target.status!=='completed'||target.restricted)) return 'Choose an available target.'
+    if(!source && !frames.has(from) && !frames.has(to)) return 'An unsent prompt can only feed a draft or frame.'
+    if(wires.some(l=>l.source===from && l.target===to && (l.kind===kind || !('order' in l)) && l.id!==old?.id)) return 'This link already exists.'
     if(kind==='reference') return ''
-    if(kind==='reviewer') return 'role' in source && 'kind' in target && target.kind==='reviewer' ? '' : 'Choose a message and reviewer.'
-    if(!usable(target)) return 'This target cannot receive context.'
-    const ancestors=new Set([from])
-    for(const id of ancestors) {
-      const item=items.get(id)
-      if(item && 'parentId' in item && item.parentId) ancestors.add(item.parentId)
-      if(item && 'kind' in item) for(const ref of item.sources) if(!ref.fixed) ancestors.add(ref.id)
-      for(const link of graph?.links ?? []) if(link.target===id && link.kind!=='reference' && link.id!==old?.id) ancestors.add(link.source)
-    }
-    return ancestors.has(to)?'This link would create a cycle.':''
+    if(kind==='reviewer') return source && 'role' in source && target && 'kind' in target && target.kind==='reviewer' ? '' : 'Choose a message and reviewer.'
+    if(target && !usable(target) && !frames.has(to)) return 'This target cannot receive context.'
+    return checkFrameLink({source:from,target:to},frames,wires,items,old)
   }
   async function wire(source:string,target:string,old?:Wire,patch?:WireChange) {
     const previous=old && 'order' in old ? old:undefined
@@ -211,15 +211,16 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
     const enabled=patch?.enabled ?? old?.enabled ?? true
     const fixed=patch && 'fixed' in patch ? patch.fixed : source===old?.source?
       previous?.fixed ?? (local?.ref?.fixed?local.ref.revision:undefined):undefined
-    if(target===draftId || drafts.prompt(target)) {
+    const {sourceHandle,targetHandle}=framePorts({source,target},frames)
+    if(!items.has(target) || !items.has(source)) {
       if(kind==='reviewer') return false
       const card=items.get(source)
-      const ref=card && 'kind' in card && (previous || patch && 'fixed' in patch) ?
+      const ref=card && 'kind' in card && !sourceHandle && (previous || fixed!==undefined && local?.target!==target || patch && 'fixed' in patch) ?
         {...refOf(card),...(fixed!==undefined && {fixed:true as const,revision:fixed}),
-          ...(patch?.instruction && card.kind==='instruction' && card.trusted && {instruction:true as const})}:undefined
+          ...(patch?.instruction && !targetHandle && card.kind==='instruction' && card.trusted && {instruction:true as const})}:undefined
       const next=previous && await editGraph({op:'cut',ids:[previous.id]})
       drafts.connect(source,target,local,{kind,enabled,...(ref && {ref})},next)
-      say(!eligible(source) ? 'Pending input · Fill the linked prompt before sending.' :
+      say(!sourceHandle && !eligible(source) ? 'Pending input · Fill the linked prompt before sending.' :
         selection.pinned.has(source) ? 'Pinned · Detaching the wire keeps the pin.' : '')
     } else {
       const next=await editGraph({op:'wire',id:previous?.id,link:{source,target,kind,enabled,
@@ -229,6 +230,12 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
       const id=next.links.find(l=>l.source===source && l.target===target && l.kind===kind)?.id
       selectEdge(id)
       say(kind==='context'?'Use Follow-up to apply this input. Recorded answers stay unchanged.':'')
+    }
+    if (kind==='context' && enabled) {
+      if (targetHandle==='in') say('Drag Pull input to a member to share this input.')
+      else if (targetHandle==='publish') say('Output set. Drag Output to a node outside the frame.')
+      else if (sourceHandle && !drafts.resolve({source,target}).length) say(sourceHandle==='pull' ?
+        'Connect an outside source to Input.' : 'Connect a member to Set output.')
     }
     setMode(undefined)
     return true
@@ -251,6 +258,12 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
     await drafts.history(back)
     selectEdge(undefined);pick([]);say(back?'Undone':'Redone')
   }
+  function toggleFrame(id:string) {
+    const frame=graph?.cards[id]
+    if(frame) void editGraph({op:'frame',id,members:frame.members ?? [],collapsed:!frame.collapsed}).catch(failed)
+    else drafts.toggleFrame(id)
+    pick([])
+  }
   async function deleteNode(id:string) {
     try {
       const item=items.get(id)
@@ -258,10 +271,10 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
       else if(item) {
         const saved=await editGraph({op:'batch',action:'delete',ids:[id],confirmed:true})
         drafts.batch([id],'delete',saved)
-      } else if(id===draftId || drafts.prompt(id)) drafts.discard(id)
+      } else if(id===draftId || drafts.prompt(id) || drafts.board.frames[id]) drafts.discard(id)
       else return
       clear()
-      say(item && 'role' in item ? 'Message removed from canvas' : 'Node deleted')
+      say(frames.has(id) ? 'Frame removed. Its members stay on the canvas.' : item && 'role' in item ? 'Message removed from canvas' : 'Node deleted')
     } catch(error) {failed(error)}
   }
   function created(next: Graph) {
@@ -282,7 +295,7 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
   return { graph, items, chat, scope, inspect, open, close, box, create, locate, jump, viewpoint, start, panel, setPanel, mode, setMode,
     picked,pick,toggle,synthesize,synthesisIds,operation,cable,connect,editEdge,attach,included,refs,change,notice,say,editable,
     undo:drafts.undo,redo:drafts.redo,history,cut,selection,created,editGraph,report,deleteNode,
-    drafts,main,spawn,newPrompt,reveal,wire,invalid,wires,versions,edge,selectEdge,clear,failed,eligible,label,follow,destructive,reviewOnly,workspace }
+    drafts,main,frames,toggleFrame,spawn,newPrompt,reveal,wire,invalid,wires,versions,edge,selectEdge,clear,failed,eligible,label,follow,destructive,reviewOnly,workspace }
 }
 
 export type Canvas = ReturnType<typeof useCanvas>

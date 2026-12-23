@@ -2,14 +2,75 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { ownership,recordSources,restricted,visibleDebate } from './policy'
 import { check } from '../../core/errors'
-import { checkRemoval, dependencyOrder, geometry, graphRequest, quotedMaterial, staleSources, type Activity, type CardRevision,
+import { checkRemoval, dependencyOrder, frameGeometry, geometry, graphRequest, quotedMaterial, staleSources, type Activity, type CardRevision,
   type MergeRemoval, type Geometry, type Graph, type GraphHead, type GraphRequest, type Link, type MaterialRef, type SentInput,
   type SourceRef, type TransferInput, transferInput, type SynthesisInput, type SynthesisReview } from '../../core/graph'
+import { contextDependencies } from '../../core/frameLinks'
+import { fitFrame, frameAround } from '../../core/frames'
 
 const empty = (): GraphHead => ({ cards: {}, links: [], labels: {} })
 type Head = { data: GraphHead; revision: number; cursor: number }
 type NewCard = Omit<CardRevision, 'id' | 'revision' | 'previous' | 'createdAt' | 'updatedAt' | 'author'>
 type Transaction = <T>(run: () => T) => T
+
+// Older snapshots used an independent card as a drag handle and allowed
+// overlapping membership. Keep the most recently created owner on read,
+// and wrap detached groups without moving their children or editing history.
+function fitFrames({cards}:GraphHead, legacy=false) {
+  const edges:[string,string][]=[]
+  const owned=new Set<string>()
+  for (const [id,view] of Object.entries(cards).reverse()) {
+    if (!view.members?.length) continue
+    if (legacy) view.members=view.members.filter(member=>!owned.has(member))
+    for (const member of view.members) {
+      check(cards[member],'history')
+      check(!owned.has(member),'duplicate')
+      owned.add(member)
+      edges.push([id,member])
+    }
+  }
+  // Visit nested frames before their parents, even for very deep groups.
+  for (const id of dependencyOrder(edges).reverse()) {
+    const view=cards[id]!
+    if (!view.members?.length) continue
+    const members=view.members.map(member=>cards[member]!.box)
+    const fitted=fitFrame(view.box,members)
+    view.box=legacy && fitted!==view.box ? frameAround(members) : fitted
+  }
+}
+
+function readHead(json:string):GraphHead {
+  const data:GraphHead=JSON.parse(json)
+  fitFrames(data,true)
+  return data
+}
+
+function setMembers(data:GraphHead,id:string,members:string[]) {
+  const view=data.cards[id]!
+  const selected=new Set(members)
+  check(selected.size===members.length,'duplicate')
+  if (view.members?.length===members.length && view.members.every(key=>selected.has(key))) return
+  const boxes=members.map(key=>{
+    check(data.cards[key],'history')
+    return data.cards[key]!.box
+  })
+  const previous=new Map<string,string>()
+  for (const [owner,card] of Object.entries(data.cards)) {
+    if (!card.members?.length) continue
+    for (const child of card.members) previous.set(child,owner)
+    if (owner!==id) card.members=card.members.filter(child=>!selected.has(child))
+  }
+  view.members=members
+  if (boxes.length) view.box=frameAround(boxes)
+  // Never silently turn a published result into an input (or a pull into
+  // an external output) when a member leaves or joins a frame.
+  function changed(child:string,owner:string) {
+    const before=previous.get(child)
+    const after=selected.has(child) ? id : before===id ? undefined : before
+    return before!==after && (owner===before || owner===after)
+  }
+  data.links=data.links.filter(l=>l.kind!=='context' || !changed(l.source,l.target) && !changed(l.target,l.source))
+}
 
 export class GraphStore {
   constructor(private readonly db: DatabaseSync, private readonly transaction: Transaction,
@@ -25,7 +86,7 @@ export class GraphStore {
       check(this.db.prepare('SELECT 1 FROM conversations WHERE id=?').get(id), 'history')
       return { data: empty(), revision: 0, cursor: 0 }
     }
-    return { data: JSON.parse(String(row.data)), revision: Number(row.revision), cursor: Number(row.cursor) }
+    return { data: readHead(String(row.data)), revision: Number(row.revision), cursor: Number(row.cursor) }
   }
 
   private readCard(chat: string, id: string, revision: number): CardRevision {
@@ -184,19 +245,16 @@ export class GraphStore {
     const kinds = new Map<string,string>(cards.map(c => [c.id, c.kind]))
     const nodes = new Set([...messages.map(m => String(m.id)), ...kinds.keys()])
     const consuming: [string,string][] = []
-    const membership: [string,string][] = []
+    const frames=new Map<string,string[]>()
+    fitFrames(data)
     for (const m of messages) if (m.parentId) consuming.push([String(m.parentId), String(m.id)])
     for (const c of cards) {
       const view = data.cards[c.id]!
-      check(geometry.safeParse(view.box).success)
+      const frame=c.kind==='frame'
+      check((frame ? frameGeometry : geometry).safeParse(view.box).success)
+      if (frame) frames.set(c.id,view.members ?? [])
+      else check(!view.members)
       for (const ref of c.sources) if (nodes.has(ref.id) && !ref.fixed) consuming.push([ref.id,c.id])
-      if (view.members) {
-        check(c.kind === 'frame' && new Set(view.members).size === view.members.length)
-        for (const member of view.members) {
-          check(nodes.has(member) && kinds.has(member), 'history')
-          membership.push([c.id,member])
-        }
-      }
     }
     for (const id of Object.keys(data.labels)) check(nodes.has(id), 'history')
     const pairs = new Set<string>()
@@ -207,18 +265,19 @@ export class GraphStore {
       check(!pairs.has(pair), 'duplicate')
       pairs.add(pair)
       if (kind === 'reference') continue
-      if (kind === 'reviewer') check(kinds.get(target) === 'reviewer' && !kinds.has(source), 'history')
+      if (kind === 'reviewer') {
+        check(kinds.get(target) === 'reviewer' && !kinds.has(source), 'history')
+        consuming.push([source,target])
+      }
       else {
-        check(!['frame','reviewer','agent','debate'].includes(kinds.get(source) ?? '') && kinds.get(target) !== 'frame', 'history')
+        check([source,target].every(id=>!['reviewer','agent','debate'].includes(kinds.get(id) ?? '')), 'history')
         if (link.fixed !== undefined) {
           if (kinds.has(source)) this.readCard(chat, source, link.fixed)
           else check(link.fixed === 0, 'history')
         }
       }
-      consuming.push([source,target])
     }
-    dependencyOrder(consuming)
-    dependencyOrder(membership)
+    dependencyOrder(consuming.concat(contextDependencies(data.links,frames)))
   }
 
   private put(chat: string, head: GraphHead, card: NewCard, box: Geometry, replace?: SourceRef) {
@@ -263,6 +322,7 @@ export class GraphStore {
       insert.run(chat,version.id,version.revision,version.updatedAt,JSON.stringify(version))
       recordSources(this.db,chat,version.id,version.sources)
     }
+    fitFrames(data,true)
     state.data = data
     this.commit(chat,state,'Import materials',Object.keys(data.cards))
   }
@@ -324,7 +384,7 @@ export class GraphStore {
           state.cursor += edit.op === 'undo' ? -1 : 1
           const row = this.db.prepare('SELECT data FROM graph_history WHERE conversationId=? AND step=?').get(chat, state.cursor)
           check(row, 'changed')
-          state.data = JSON.parse(String(row.data))
+          state.data = readHead(String(row.data))
           break
         }
         case 'create': {
@@ -333,7 +393,8 @@ export class GraphStore {
           if (kind === 'reviewer') check(body && body.length <= 4000,'draft')
           const id = this.put(chat,data,{ title, kind, body: body ?? '', sources: [],
             ...(kind === 'instruction' && { trusted: true as const }) }, box)
-          if (members) data.cards[id]!.members = members
+          if (kind==='frame') setMembers(data,id,members ?? [])
+          else check(!members)
           affected.push(id)
           break
         }
@@ -410,7 +471,7 @@ export class GraphStore {
         case 'frame': {
           const view = data.cards[edit.id]
           check(view, 'history')
-          view.members = edit.members
+          setMembers(data,edit.id,edit.members)
           view.collapsed = edit.collapsed
           affected.push(edit.id)
           break
@@ -429,10 +490,6 @@ export class GraphStore {
           for(const key of [edit.link.source,edit.link.target]) {
             const card=data.cards[key]
             check(!restricted(this.db,key) && (!card || !this.readCard(chat,key,card.revision).unavailable),'restricted')
-          }
-          if (edit.link.kind==='context' && data.cards[edit.link.target]) {
-            const target=this.readCard(chat,edit.link.target,data.cards[edit.link.target]!.revision)
-            check(!['reviewer','agent','debate','frame'].includes(target.kind),'history')
           }
           if (edit.link.kind!=='context') check(edit.link.fixed===undefined,'history')
           const link: Link = { ...edit.link, id: old?.id ?? randomUUID(), createdAt: old?.createdAt ?? Date.now() }
