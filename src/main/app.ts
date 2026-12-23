@@ -104,7 +104,7 @@ export function runDesktop(provider: Provider) {
     const dev = localDevURL()
     const url = dev?.href ?? pathToFileURL(join(renderer, 'index.html')).href
     const root=app.getPath('userData')
-    const desktopVault=new Vault(join(root,'client-credentials'),safeStorage)
+    const desktopVault=await Vault.open(join(root,'client-credentials'),safeStorage)
     const state=loadState(root)
     const publish=(channel:string,value?:unknown)=>{
       if (!window || window.isDestroyed()) return
@@ -113,7 +113,7 @@ export function runDesktop(provider: Provider) {
     }
     const reviews=new Reviews(()=>publish('reviews'),target=>shell.openExternal(target))
     if (state?.phase==='active' && state.mode==='hub') {
-      const client=new HubClient(root,state,desktopKey(desktopVault,state.workspace))
+      const client=new HubClient(root,state,await desktopKey(desktopVault,state.workspace))
       attached=new AttachedDesktop(client,event=>{
         if (typeof event==='boolean') publish('host',event)
         else if (event.kind==='change') publish('change',event.change)
@@ -124,7 +124,7 @@ export function runDesktop(provider: Provider) {
     } else {
       lease=await Lease.acquire(root)
       const store=lease.open('standalone')
-      const vault=new Vault(join(root,'credentials'),safeStorage)
+      const vault=await Vault.open(join(root,'credentials'),safeStorage)
       servicesHere=services(root,store,provider,vault,target=>shell.openExternal(target),()=>{
         turns?.revalidateSources()
         publish('tools')

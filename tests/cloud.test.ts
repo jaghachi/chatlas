@@ -32,10 +32,10 @@ test('model catalogs retain supported reasoning levels and explicit empty choice
 })
 
 const sessionOnly = {
-  isEncryptionAvailable: () => true,
+  isAsyncEncryptionAvailable: async () => true,
   getSelectedStorageBackend: () => 'basic_text',
-  encryptString(): never { throw new Error('Unsafe backend') },
-  decryptString(): never { throw new Error('Unsafe backend') }
+  async encryptStringAsync(): Promise<never> { throw new Error('Unsafe backend') },
+  async decryptStringAsync(): Promise<never> { throw new Error('Unsafe backend') }
 }
 const frame = (type: string, data: object) =>
   'event: ' + type + '\r\ndata: ' + JSON.stringify({ type, ...data }) + '\r\n\r\n'
@@ -223,7 +223,7 @@ test('ChatGPT plan reconciles output items and deltas when the completed respons
 
 test('actual serializers keep preview, input IDs and branches identical across connections', async t => {
   const { store, id, filename, reopen } = temporary(t)
-  const vault = new Vault(dirname(filename), sessionOnly, 'linux')
+  const vault = await Vault.open(dirname(filename), sessionOnly, 'linux')
   assert.equal(vault.mode, 'session')
   const key = randomUUID()
   const { oauth, state } = await planFixture()
@@ -272,7 +272,7 @@ test('actual serializers keep preview, input IDs and branches identical across c
   const cloud = new OpenAIConnections(store, vault, transport, accounts)
   const connections = new Connections(store, local, cloud)
   const turns = new Turns(store, connections, () => {})
-  const api = cloud.saveKey({ profileId: null, label: 'Work', key })
+  const api = await cloud.saveKey({ profileId: null, label: 'Work', key })
   assert.deepEqual((await connections.catalog(api.id)).models, ['gpt-5-mini'])
   assert.equal(lookups, 1)
   assert.equal(calls.length, 0)
@@ -387,7 +387,7 @@ test('actual serializers keep preview, input IDs and branches identical across c
     store.saveView(id, view)
   }
   const old = await turns.preview(req)
-  cloud.saveKey({ profileId: api.id, label: 'Updated', key })
+  await cloud.saveKey({ profileId: api.id, label: 'Updated', key })
   await connections.catalog(api.id)
   await assert.rejects(turns.start({ ...unconfirmed, stamp: old.stamp, confirmed: true }), { issue: 'changed' })
   assert.equal(calls.length, 14)
@@ -533,7 +533,7 @@ test('Hosted MCP continuations require a separate approval and match the exact a
 
 test('A local writer can use an API search and image endpoint without forwarding its transcript or image bytes',async t=>{
   const {store,id,filename}=temporary(t)
-  const vault=new Vault(dirname(filename),sessionOnly,'linux')
+  const vault=await Vault.open(dirname(filename),sessionOnly,'linux')
   const {oauth}=await planFixture()
   const traffic:string[]=[],reviews:string[]=[]
   const {ToolRouter}=await import('../src/main/tools/router')
@@ -561,7 +561,7 @@ test('A local writer can use an API search and image endpoint without forwarding
         {type:'url_citation',url:'https://source.example/report?signature=private-signed',title:'Signed'}])]))
   })
   const first=new OpenAIConnections(store,vault,transport,new Accounts(store,vault,oauth))
-  const profile=first.saveKey({profileId:null,label:'Image and web',key:apiToken})
+  const profile=await first.saveKey({profileId:null,label:'Image and web',key:apiToken})
   const listed=await first.catalog(profile.id)
   assert.deepEqual(listed.images,['gpt-image-2'])
   assert.deepEqual(listed.models,['gpt-5.4'])
@@ -644,7 +644,7 @@ test('A local writer can use an API search and image endpoint without forwarding
   assert.ok(!newResource.services.some(s=>s.id===files.id))
   assert.equal((await turns.preview(fileReq)).route.routing?.choices.find(c=>c.family==='files')?.state,'unavailable')
   const pending=await turns.preview(req)
-  cloud.saveKey({profileId:profile.id,label:profile.label,key:'new-credential-fixture'})
+  await cloud.saveKey({profileId:profile.id,label:profile.label,key:'new-credential-fixture'})
   await assert.rejects(turns.start({...req,stamp:pending.stamp,operationId:randomUUID()}),{issue:'changed'})
   assert.deepEqual(router.act({op:'read',chat:id}).accounts[0]?.value,{})
 })

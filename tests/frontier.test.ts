@@ -76,10 +76,9 @@ async function collect(source:AsyncIterable<StreamEvent>) {
   const text=items.filter(e=>e.kind==='text').map(e=>e.text).join('')
   return { text,end:ends[0]!,items }
 }
-function fixture(t:TestContext,vendor:Vendor) {
+async function fixture(t:TestContext,vendor:Vendor) {
   const env=temporary(t)
-  const vault=new Vault(dirname(env.filename),{ isEncryptionAvailable:()=>false,getSelectedStorageBackend:()=>'',
-    encryptString:()=>{ throw new Error() },decryptString:()=>{ throw new Error() } })
+  const vault=Vault.sessionOnly(dirname(env.filename))
   const sent:{ url:string;init:RequestInit }[]=[]
   const key='private-'+vendor+'-fixture'
   const config={ mode:'ok',delay:undefined as Promise<void>|undefined }
@@ -100,7 +99,7 @@ function fixture(t:TestContext,vendor:Vendor) {
   const remote=new DeveloperConnections(env.store,vault,transport)
   const save=(label:string,value=key)=>remote.save({ provider:vendor,profileId:null,label,key:value,quota:'Shared',
     ...(vendor==='claude' && { workspace:'wrkspc_12345678' }) })
-  const profile=save('First')
+  const profile=await save('First')
   const local:Provider={ models:async()=>[],inspect:async()=>route,async *stream(){ throw Error('No fallback') } }
   const routes=new Connections(env.store,local,remote)
   t.after(()=>remote.close())
@@ -109,7 +108,7 @@ function fixture(t:TestContext,vendor:Vendor) {
 
 for (const vendor of Object.keys(vendors) as Vendor[]) {
   test('P4-04–05 '+vendor+' credential and role boundaries, byte-split streams, malformed, truncated and repeated completion',async t=>{
-    const { profile,sent,config,key,routes,remote }=fixture(t,vendor)
+    const { profile,sent,config,key,routes,remote }=await fixture(t,vendor)
     const catalog=await routes.catalog(profile.id)
     assert.deepEqual(catalog.models,[model(vendor)])
     assert.equal(catalog.excluded?.length,1)
@@ -158,8 +157,8 @@ for (const vendor of Object.keys(vendors) as Vendor[]) {
   })
 
   test('P4-06–07 '+vendor+' shared quota, queued cancellation, cooldown, isolated histories and restart after removal',async t=>{
-    const { profile,sent,config,remote,save,routes,store,id,reopen }=fixture(t,vendor)
-    const second=save('Second','another-fixture-key')
+    const { profile,sent,config,remote,save,routes,store,id,reopen }=await fixture(t,vendor)
+    const second=await save('Second','another-fixture-key')
     await routes.catalog(profile.id)
     await routes.catalog(second.id)
     const firstRoute=await routes.resolve(profile.id,model(vendor)),nextRoute=await routes.resolve(second.id,model(vendor))
@@ -199,8 +198,19 @@ for (const vendor of Object.keys(vendors) as Vendor[]) {
   })
 }
 
+test('A pending developer key save cannot restore a removed profile or duplicate a concurrent label',async t=>{
+  const {profile,remote,save}=await fixture(t,'gemini')
+  const replacement=remote.save({provider:'gemini',profileId:profile.id,label:profile.label,key:'replacement-fixture'})
+  remote.remove(profile.id)
+  await assert.rejects(replacement,{issue:'changed'})
+  assert.deepEqual(remote.profiles(),[])
+  const pending=save('Second')
+  await assert.rejects(save('SECOND'),{issue:'duplicateLabel'})
+  assert.deepEqual(remote.profiles(),[await pending])
+})
+
 test('P2-05 and P4-06 forgetting a recalled decision while queued stops dispatch at the quota boundary',async t=>{
-  const {profile,config,sent,routes,store,id}=fixture(t,'gemini')
+  const {profile,config,sent,routes,store,id}=await fixture(t,'gemini')
   const projectId=store.library.change({op:'create',name:'Orchard'})
   store.library.change({op:'move',projectId,chats:[id]})
   store.library.change({op:'settings',projectId,recall:true,personal:false})
@@ -231,7 +241,7 @@ test('P2-05 and P4-06 forgetting a recalled decision while queued stops dispatch
 })
 
 for (const change of ['unpin','fold']) test('P1 and P4-06 '+change+' during a queued send rechecks the reviewed context independently of layout',async t=>{
-  const {profile,config,sent,routes,store,id}=fixture(t,'gemini')
+  const {profile,config,sent,routes,store,id}=await fixture(t,'gemini')
   const original=pending(id)
   store.commit({attempt:original,newPrompt:{text:'Sibling',parentId:null},selectionAtStart:null})
   store.save({...original,status:'completed',text:'SIBLING_PIN'})
@@ -260,7 +270,7 @@ for (const change of ['unpin','fold']) test('P1 and P4-06 '+change+' during a qu
 })
 
 for (const vendor of Object.keys(vendors) as Vendor[]) test('P4-04 '+vendor+' suppresses reflected credentials across separate stream events',async t=>{
-  const {profile,config,key,routes,store,id}=fixture(t,vendor)
+  const {profile,config,key,routes,store,id}=await fixture(t,vendor)
   await routes.catalog(profile.id)
   const updates:string[]=[]
   const turns=new Turns(store,routes,change=>updates.push(change.text))
@@ -276,7 +286,7 @@ for (const vendor of Object.keys(vendors) as Vendor[]) test('P4-04 '+vendor+' su
 })
 
 test('P4-06 catalog refresh invalidates waiting reviews while preserving an already dispatched answer',async t=>{
-  const {profile,config,sent,routes,remote}=fixture(t,'gemini')
+  const {profile,config,sent,routes,remote}=await fixture(t,'gemini')
   await routes.catalog(profile.id)
   const initial=await routes.resolve(profile.id,model('gemini'))
   const held=Promise.withResolvers<void>()

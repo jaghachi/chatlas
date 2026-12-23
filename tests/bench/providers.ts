@@ -16,8 +16,7 @@ test('account reorder and local model changes during typing',{timeout:120000},as
   const data=new Samples('providers')
   const {store,filename}=temporary(t)
   const unexpected=async()=>assert.fail('Unexpected OAuth request')
-  const vault=new Vault(dirname(filename),{isEncryptionAvailable:()=>false,getSelectedStorageBackend:()=>'basic_text',
-    encryptString:()=>assert.fail(),decryptString:()=>assert.fail()})
+  const vault=Vault.sessionOnly(dirname(filename))
   let hold=Promise.withResolvers<Response>()
   let queries=0
   const model='gpt-6.3-astra'
@@ -33,8 +32,8 @@ test('account reorder and local model changes during typing',{timeout:120000},as
   })
   const cloud=new OpenAIConnections(store,vault,responses,new Accounts(store,vault,new OAuth(unexpected,unexpected)))
   try {
-    const a=cloud.saveKey({profileId:null,label:'One',key:'fixture-key-one'})
-    const b=cloud.saveKey({profileId:null,label:'Two',key:'fixture-key-two'})
+    const a=await cloud.saveKey({profileId:null,label:'One',key:'fixture-key-one'})
+    const b=await cloud.saveKey({profileId:null,label:'Two',key:'fixture-key-two'})
     for(let i=0;i<30;i++) {
       hold=Promise.withResolvers<Response>()
       const start=performance.now()
@@ -42,8 +41,8 @@ test('account reorder and local model changes during typing',{timeout:120000},as
       await cloud.catalog(b.id)
       hold.resolve(listed(i%2?320000:48000))
       await pending
-      assert.equal(cloud.resolve(a.id,model).context,i%2?320000:48000)
-      assert.equal(cloud.resolve(b.id,model).context,96000)
+      assert.equal((await cloud.resolve(a.id,model)).context,i%2?320000:48000)
+      assert.equal((await cloud.resolve(b.id,model)).context,96000)
       data.since('twoCatalogs',start)
     }
     assert.equal(queries,60)

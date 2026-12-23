@@ -13,10 +13,7 @@ import { fixtureKey, studioStub } from './studioStub'
 
 async function fixture(t: TestContext) {
   const { store, id } = temporary(t)
-  const vault = new Vault('', {
-    isEncryptionAvailable: () => false, getSelectedStorageBackend: () => 'basic_text',
-    encryptString: () => { throw new Error() }, decryptString: () => { throw new Error() }
-  })
+  const vault = Vault.sessionOnly('')
   const studio = new Studio(store, vault)
   const service = await studioStub(t)
   const connections = new Connections(store, new Ollama(), undefined, studio)
@@ -227,6 +224,16 @@ test('Studio uses live per-load limits and reasoning controls, omits a default o
     assert.ok(refreshed.excluded?.some(item => item.id === 'Alpha'))
     await assert.rejects(studio.resolve(model), { issue: 'unsupported' })
   }
+})
+
+test('Studio forget stops a pending credential read before any authenticated request', async t => {
+  const { studio, config, service } = await fixture(t)
+  await studio.connect(config)
+  service.auth.length = 0
+  const pending = studio.catalog()
+  studio.forget()
+  assert.equal((await pending).issue, 'studioChanged')
+  assert.deepEqual(service.auth, [])
 })
 
 test('Studio discards a catalog received after replacing the connection', async t => {

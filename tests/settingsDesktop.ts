@@ -365,7 +365,7 @@ test('OAuth is preselected, Studio stays local to a chat through restart and swi
     assert.ok(protection.ok)
     mode = protection.value
     if (process.platform === 'win32') {
-      const available = await app.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable())
+      const available = await app.evaluate(({ safeStorage }) => safeStorage.isAsyncEncryptionAvailable())
       assert.equal(mode, available ? 'protected' : 'session')
     }
     assert.equal(await page.getByRole('radio', { name: 'ChatGPT OAuth' }).isChecked(), true)

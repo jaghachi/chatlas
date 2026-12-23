@@ -23,12 +23,13 @@ export class OllamaWeb {
     const ref=this.reference()
     return {connected:!!ref && this.vault.has(ref),mode:this.vault.mode}
   }
-  configure(action:Extract<SettingsAction,{op:'web'}>){
+  async configure(action:Extract<SettingsAction,{op:'web'}>){
     const prior=this.reference()
     const ref=randomUUID()
-    if(action.key)this.vault.put(ref,{kind:'web',profileId:owner,key:action.key})
+    if(action.key)await this.vault.put(ref,{kind:'web',profileId:owner,key:action.key})
     try{
       this.store.atomic(db=>{
+        check(db.prepare('SELECT 1 FROM conversations WHERE id=?').get(action.chat),'history')
         check(db.prepare('UPDATE tool_revision SET revision=revision+1 WHERE singleton=1 AND revision=?').run(action.revision).changes,'changed')
         if(action.key)db.prepare('INSERT OR REPLACE INTO service_rules VALUES(?,?)').run(owner,JSON.stringify(ref))
         else db.prepare('DELETE FROM service_rules WHERE owner=?').run(owner)
@@ -37,7 +38,7 @@ export class OllamaWeb {
       if(action.key)this.vault.remove(ref)
       throw error
     }
-    if(prior && this.vault.get(prior)?.kind==='web')this.vault.remove(prior)
+    if(prior && (await this.vault.get(prior))?.kind==='web')this.vault.remove(prior)
   }
   services():ServiceSpec[]{
     const ref=this.reference()
@@ -56,7 +57,8 @@ export class OllamaWeb {
         const url=family==='fetch'?webLink(value):undefined
         check(family==='search'||url,'toolSchema')
         current()
-        const secret=this.vault.get(ref)
+        const secret=await this.vault.get(ref)
+        current()
         check(secret?.kind==='web' && secret.profileId===owner && !value.includes(secret.key),'keyRequired')
         ctx.guard()
         const response=await request(this.transport,origin+path,{method:'POST',signal:ctx.signal,

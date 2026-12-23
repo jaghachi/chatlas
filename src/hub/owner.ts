@@ -81,8 +81,7 @@ export class Hub {
     // No desktop protection API in this runtime. A missing grant never
     // causes a credential read from an alternative or a plaintext store.
     const locked=()=>{ throw new Fault('hubLocked') }
-    const vault=new Vault(join(lease.root,'credentials'),{ isEncryptionAvailable:()=>false,
-      getSelectedStorageBackend:locked,encryptString:locked,decryptString:locked })
+    const vault=Vault.sessionOnly(join(lease.root,'credentials'))
     this.runtime=services(lease.root,store,provider,vault,locked,()=>{
       for (const c of this.clients.values()) if (c.editor) {
         c.editor.turns.revalidateSources()

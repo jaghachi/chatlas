@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { Accounts } from '../src/main/credentials/accounts'
@@ -19,20 +19,136 @@ function protection() {
   // Exercise the protected-storage boundary with opaque in-process handles.
   const handles = new Map<string, string>()
   return {
-    isEncryptionAvailable: () => true,
+    isAsyncEncryptionAvailable: async () => true,
     getSelectedStorageBackend: () => 'gnome_libsecret',
-    encryptString(value: string) {
+    async encryptStringAsync(value: string) {
       const handle = randomUUID()
       handles.set(handle, value)
       return Buffer.from(handle)
     },
-    decryptString(value: Buffer) { return handles.get(value.toString())! }
+    async decryptStringAsync(value: Buffer) { return { result: handles.get(value.toString())!, shouldReEncrypt: false } }
   }
 }
 
+function pauseEncryption(os: ReturnType<typeof protection>) {
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const encrypt = os.encryptStringAsync
+  os.encryptStringAsync = async value => {
+    os.encryptStringAsync = encrypt
+    started.resolve()
+    await release.promise
+    return encrypt(value)
+  }
+  return { started: started.promise, resume: release.resolve }
+}
+
+test('async storage failure at startup keeps keys in memory, later outages preserve protected files', async t => {
+  const directory = join(dirname(temporary(t).filename), 'credentials')
+  const os = protection()
+  const ref = randomUUID()
+  const credential = { kind: 'apiKey', profileId: randomUUID(), key: 'synthetic-original' } as const
+  const unavailable = async () => { throw Error('Backend offline') }
+  const session = await Vault.open(directory, { ...os, isAsyncEncryptionAvailable: unavailable })
+  assert.equal(session.mode, 'session')
+  await session.put(ref, credential)
+  assert.deepEqual(await session.get(ref), credential)
+  assert.equal(existsSync(directory), false)
+
+  const vault = await Vault.open(directory, os, 'linux')
+  assert.equal(vault.mode, 'protected')
+  await vault.put(ref, credential)
+  os.isAsyncEncryptionAvailable = unavailable
+  await assert.rejects(vault.get(ref), { issue: 'vault' })
+  await assert.rejects(vault.put(ref, { ...credential, key: 'replacement' }), { issue: 'vault' })
+  os.isAsyncEncryptionAvailable = async () => true
+  assert.deepEqual(await vault.get(ref), credential)
+})
+
+test('Electron key rotation preserves the saved credential and never restores a removed file', async t => {
+  const directory = join(dirname(temporary(t).filename), 'credentials')
+  const os = protection()
+  const ref = randomUUID()
+  const file = join(directory, ref + '.bin')
+  const credential = { kind: 'apiKey', profileId: randomUUID(), key: 'synthetic-original' } as const
+  const vault = await Vault.open(directory, os, 'linux')
+  await vault.put(ref, credential)
+  const original = readFileSync(file)
+  const decrypt = os.decryptStringAsync, encrypt = os.encryptStringAsync
+  os.decryptStringAsync = async value => ({ ...await decrypt(value), shouldReEncrypt: true })
+  os.encryptStringAsync = async () => { throw Error('Rotation unavailable') }
+  assert.deepEqual(await vault.get(ref), credential)
+  assert.deepEqual(readFileSync(file), original)
+  os.encryptStringAsync = encrypt
+  assert.deepEqual(await vault.get(ref), credential)
+  assert.notDeepEqual(readFileSync(file), original)
+  const pause = pauseEncryption(os)
+  const reading = vault.get(ref)
+  await pause.started
+  const queued = vault.put(ref, credential)
+  vault.remove(ref)
+  pause.resume()
+  await Promise.all([reading, queued].map(operation => assert.rejects(operation, { issue: 'vault' })))
+  assert.deepEqual(readdirSync(directory), [])
+})
+
+test('cancelling sign-in or removing a key during encryption cannot restore credentials', async t => {
+  const { store, filename } = temporary(t)
+  const directory = dirname(filename)
+  const os = protection()
+  const vault = await Vault.open(directory, os, 'linux')
+  const { oauth } = await planFixture()
+  const accounts = new Accounts(store, vault, oauth)
+  const cloud = new OpenAIConnections(store, vault, new Responses(async () => assert.fail()), accounts)
+  t.after(() => cloud.close())
+  const login = pauseEncryption(os)
+  const signingIn = cloud.signIn(null, false)
+  await login.started
+  cloud.cancelSignIn()
+  login.resume()
+  await assert.rejects(signingIn, { issue: 'signInCancelled' })
+  assert.deepEqual(store.registrations(), [])
+
+  const key = await cloud.saveKey({ profileId: null, label: 'Test', key: 'synthetic-original' })
+  const update = pauseEncryption(os)
+  const saving = cloud.saveKey({ profileId: key.id, label: 'Test', key: 'synthetic-replacement' })
+  await update.started
+  cloud.removeKey(key.id)
+  update.resume()
+  await assert.rejects(saving, { issue: 'changed' })
+  assert.deepEqual(cloud.profiles(), [])
+  assert.deepEqual(readdirSync(directory).filter(file => file.endsWith('.bin')), [])
+})
+
+test('refresh awaits its encrypted checkpoint and sign-out revokes the rotated grant', async t => {
+  const { store, filename } = temporary(t)
+  const os = protection()
+  const vault = await Vault.open(dirname(filename), os, 'linux')
+  const { oauth, state } = await planFixture()
+  const accounts = new Accounts(store, vault, oauth)
+  t.after(() => accounts.close())
+  state.lifetime = 30
+  const { profile: { id } } = await accounts.signIn(null, false)
+  const ref = store.credentialRef(id)!
+  state.refreshIdentity = true
+  state.bad = 'keys'
+  const checkpoint = pauseEncryption(os)
+  const accessing = accounts.access(id)
+  await checkpoint.started
+  const signingOut = accounts.signOut(id)
+  // The verification endpoint only becomes available once the write can finish.
+  state.bad = ''
+  checkpoint.resume()
+  await assert.rejects(accessing, { issue: 'signIn' })
+  assert.equal((await signingOut).revoked, true)
+  assert.equal(state.rotations, 1)
+  assert.equal(state.revocations, 1)
+  assert.equal(vault.has(ref), false)
+  assert.equal(store.credentialRef(id), null)
+})
+
 test('loopback state, PKCE, JWT, consent, issued client and account binding, replay and cancellation', async t => {
   const { store, filename } = temporary(t)
-  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const vault = await Vault.open(dirname(filename), protection(), 'linux')
   const { state, oauth } = await planFixture()
   const accounts = new Accounts(store, vault, oauth)
   t.after(() => accounts.close())
@@ -144,7 +260,7 @@ test('protected restart, single refresh, rotated revocation, expiry and sign-out
   const directory = join(dirname(tmp.filename), 'vault')
   const { state, oauth } = await planFixture()
   state.lifetime = 30
-  const before = new Accounts(tmp.store, new Vault(directory, os, 'linux'), oauth)
+  const before = new Accounts(tmp.store, await Vault.open(directory, os, 'linux'), oauth)
   const { profile: { id } } = await before.signIn(null, false)
   const host = tmp.store.hostId()
   const ref = tmp.store.credentialRef(id)!
@@ -155,7 +271,7 @@ test('protected restart, single refresh, rotated revocation, expiry and sign-out
   const store = tmp.reopen()
   assert.ok(!readFileSync(tmp.filename).includes(state.refresh))
   assert.ok(store.hostId() === host)
-  const vault = new Vault(directory, os, 'linux')
+  const vault = await Vault.open(directory, os, 'linux')
   const accounts = new Accounts(store, vault, oauth)
   t.after(() => accounts.close())
   state.bad = 'temporary'
@@ -165,7 +281,7 @@ test('protected restart, single refresh, rotated revocation, expiry and sign-out
   const result = await Promise.all([accounts.access(id), accounts.access(id)])
   assert.ok(result.every(token => token === state.access))
   assert.equal(state.rotations, 2)
-  const rotated = vault.get(ref)
+  const rotated = await vault.get(ref)
   assert.ok(rotated?.kind === 'oauth' && rotated.grant.refresh === state.refresh)
   assert.ok((await accounts.signOut(id)).revoked)
   assert.equal(state.revocations, 1)
@@ -191,7 +307,7 @@ test('an unverifiable refresh pauses the account and signing back in restores th
   const { state, oauth } = await planFixture()
   state.lifetime = 30
   state.refreshIdentity = true
-  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const vault = await Vault.open(dirname(filename), protection(), 'linux')
   const accounts = new Accounts(store, vault, oauth)
   let calls = 0
   const provider = new Responses(async (url, init) => {
@@ -226,7 +342,7 @@ test('an unverifiable refresh pauses the account and signing back in restores th
 test('an eight-hour clock jump blocks verification until sync, then recovers the pending account', async t => {
   const { store, filename } = temporary(t)
   const { state, oauth } = await planFixture()
-  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const vault = await Vault.open(dirname(filename), protection(), 'linux')
   const accounts = new Accounts(store, vault, oauth)
   t.after(() => accounts.close())
   const jump = 8 * 60 * 60_000
@@ -249,7 +365,7 @@ test('an eight-hour clock jump blocks verification until sync, then recovers the
 test('after a clock rollback, a paused pending identity must verify before the profile can send', async t => {
   const { store, filename } = temporary(t)
   const { state, oauth } = await planFixture()
-  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const vault = await Vault.open(dirname(filename), protection(), 'linux')
   const accounts = new Accounts(store, vault, oauth)
   t.after(() => accounts.close())
   state.lifetime = 30
@@ -260,17 +376,17 @@ test('after a clock rollback, a paused pending identity must verify before the p
   await assert.rejects(accounts.access(profile.id), { issue: 'cloudBusy' })
   // Recreate a checkpoint written eight hours ahead before Windows synced.
   const ref = store.credentialRef(profile.id)!
-  const saved = vault.get(ref)
+  const saved = await vault.get(ref)
   assert.ok(saved?.kind === 'oauth' && saved.grant.pending)
   saved.grant.pending.receivedAt += 8 * 60 * 60_000
   saved.grant.pending.tokens.expiresAt += 8 * 60 * 60_000
-  vault.put(ref, saved)
+  await vault.put(ref, saved)
   store.saveRegistration({ ...profile, available: false }, { ...store.registrations()[0]!, state: 'expired' }, ref)
   state.bad = ''
   await assert.rejects(accounts.access(profile.id), { issue: 'signInExpired' })
   assert.ok(await accounts.access(profile.id, true) === state.access)
   assert.equal(accounts.profiles()[0]?.planState, 'authorized')
-  const renewed = vault.get(ref)
+  const renewed = await vault.get(ref)
   assert.ok(renewed?.kind === 'oauth' && !renewed.grant.pending)
   assert.ok(renewed.grant.expiresAt <= Date.now() + 3600_000)
   assert.equal(state.rotations, 1)
@@ -283,7 +399,7 @@ test('a key outage after rotation resumes verification across restart without re
   const { state, oauth } = await planFixture()
   state.lifetime = 30
   state.refreshIdentity = true
-  const before = new Accounts(tmp.store, new Vault(directory, os, 'linux'), oauth)
+  const before = new Accounts(tmp.store, await Vault.open(directory, os, 'linux'), oauth)
   const { profile: { id } } = await before.signIn(null, false)
   state.bad = 'keys'
   await assert.rejects(before.access(id), { issue: 'cloudBusy' })
@@ -292,7 +408,7 @@ test('a key outage after rotation resumes verification across restart without re
   before.close()
   const store = tmp.reopen()
   assert.ok(!readFileSync(tmp.filename).includes(state.refresh))
-  const accounts = new Accounts(store, new Vault(directory, os, 'linux'), oauth)
+  const accounts = new Accounts(store, await Vault.open(directory, os, 'linux'), oauth)
   t.after(() => accounts.close())
   state.bad = ''
   assert.ok(await accounts.access(id) === state.access)
@@ -306,7 +422,7 @@ test('a key outage after rotation resumes verification across restart without re
 
 test('plan limits and unavailable grants never silently retry or change billing', async t => {
   const { store, filename } = temporary(t)
-  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const vault = await Vault.open(dirname(filename), protection(), 'linux')
   const { state, oauth } = await planFixture()
   const accounts = new Accounts(store, vault, oauth)
   let calls = 0
@@ -334,11 +450,11 @@ test('plan limits and unavailable grants never silently retry or change billing'
   state.enabled = true
   await cloud.signIn(id, true)
   const [model] = (await cloud.catalog(id)).models
-  const route = cloud.resolve(id, model!)
+  const route = await cloud.resolve(id, model!)
   route.routing={native:['search'],choices:[],revision:0}
   const signal = new AbortController().signal
   for await (const event of cloud.stream(route, [], signal)) assert.ok(event.kind === 'end' && event.failure === 'planLimit')
-  assert.throws(() => cloud.resolve(id, model!), { issue: 'planLimit' })
+  await assert.rejects(cloud.resolve(id, model!), { issue: 'planLimit' })
   assert.equal(calls, 2)
   assert.equal((await cloud.catalog(id)).issue, 'planUnsupported')
   await assert.rejects(accounts.access(id), { issue: 'planUnsupported' })
@@ -347,14 +463,14 @@ test('plan limits and unavailable grants never silently retry or change billing'
 
 test('P1 a damaged legacy registration stays isolated from working profiles and cannot sign in', async t => {
   const { store, filename } = temporary(t)
-  const vault = new Vault(dirname(filename), protection(), 'linux')
+  const vault = await Vault.open(dirname(filename), protection(), 'linux')
   const { oauth, state } = await planFixture()
   const accounts = new Accounts(store, vault, oauth)
   const responses = new Responses(async () => { throw new Error('No network') })
   const cloud = new CloudRoutes(new OpenAIConnections(store, vault, responses, accounts), new DeveloperConnections(store, vault))
   t.after(() => cloud.close())
-  const developer = cloud.developer.save({ provider:'gemini', profileId:null, label:'Project A', key:'test-key-synthetic' })
-  const key = cloud.saveKey({ label:'API A', profileId:null, key:'local-fake-key' })
+  const developer = await cloud.developer.save({ provider:'gemini', profileId:null, label:'Project A', key:'test-key-synthetic' })
+  const key = await cloud.saveKey({ label:'API A', profileId:null, key:'local-fake-key' })
   const good = randomUUID(), bad = randomUUID()
   const db = store.library.db
   const profile = db.prepare("INSERT INTO profiles VALUES (?,?,'openai',?,'oauth',?,?,?,0)")
@@ -363,12 +479,12 @@ test('P1 a damaged legacy registration stays isolated from working profiles and 
   profile.run(good,'Saved',API,'Using ChatGPT plan','Account 1',null)
   for (const id of [bad,good]) registration.run(id,randomUUID(),'synthetic')
   assert.deepEqual(cloud.profiles().map(({id}) => id),[key.id,good,developer.id])
-  assert.throws(() => accounts.checkPlan(bad), { issue:'profile' })
+  await assert.rejects(accounts.checkPlan(bad), { issue:'profile' })
   await assert.rejects(accounts.signIn(bad, true), { issue:'profile' })
   assert.equal(state.exchanges,0)
-  assert.throws(() => accounts.checkPlan(good), { issue:'signIn' })
+  await assert.rejects(accounts.checkPlan(good), { issue:'signIn' })
   assert.equal(store.registrations().length,2)
-  assert.throws(() => cloud.saveKey({ label:developer.label, profileId:null, key:'local-test-key' }),{issue:'duplicateLabel'})
+  await assert.rejects(cloud.saveKey({ label:developer.label, profileId:null, key:'local-test-key' }),{issue:'duplicateLabel'})
   db.prepare("UPDATE profiles SET credentialRef='malformed' WHERE id=?").run(good)
   assert.equal(cloud.profiles().find(p=>p.id===good)?.available,false)
   const connections = new Connections(store,{ models:async()=>[],inspect:async()=>route,async *stream(){ throw Error() } },cloud)

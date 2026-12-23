@@ -27,7 +27,7 @@ export interface Provider {
 export interface RemoteConnections {
   profiles(): Profile[]
   catalog(id: string): Promise<Catalog>
-  resolve(id: string, model: string): Route
+  resolve(id: string, model: string): Route | Promise<Route>
   functions?(id:string,route?:Route):boolean
   restoreService?(id:string,at:number):void
   image?(id:string,model:string,prompt:string,signal:AbortSignal,guard:()=>void):Promise<import('./results').ResultPart>

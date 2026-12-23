@@ -5,6 +5,7 @@ import { identity, publicId } from '../bridge/local'
 import { check } from '../core/errors'
 import type { ExecutionHost } from '../core/contracts'
 import type { Vault } from './credentials/vault'
+import type { SQLiteStore } from './storage'
 import { ownerRow } from './workspace'
 
 export function enroll(db:DatabaseSync,publicKey:string,role:'editor'|'observer',expires:number,projectId?:string) {
@@ -21,29 +22,37 @@ export function enroll(db:DatabaseSync,publicKey:string,role:'editor'|'observer'
     .run(id,publicKey,role,projectId ?? null,expires)
   return id
 }
-export function desktopKey(vault:Vault,id:string):KeyObject {
+export async function desktopKey(vault:Vault,id:string):Promise<KeyObject> {
   check(vault.mode==='protected','vault')
-  const secret=vault.get(id)
+  const secret=await vault.get(id)
   check(secret?.kind==='desktop' && secret.profileId===id,'hubUnavailable')
   return identity(secret.key)
 }
-export function approve(db:DatabaseSync,vault:Vault,defaults?:ExecutionHost['defaults']) {
+export async function approve(store:SQLiteStore,vault:Vault,defaults?:ExecutionHost['defaults']) {
   check(vault.mode==='protected','vault')
-  const { workspace }=ownerRow(db)
+  const { workspace }=ownerRow(store.library.db)
   const key=generateKeyPairSync('ed25519').privateKey
-  const old=vault.has(workspace) ? publicId(desktopKey(vault,workspace)) : undefined
-  vault.put(workspace,{ kind:'desktop',profileId:workspace,key:key.export({ type:'pkcs8',format:'der' }).toString('base64url') })
-  if (old) db.prepare('UPDATE hub_clients SET enabled=0,revision=revision+1 WHERE publicKey=?').run(old)
-  enroll(db,publicId(key),'editor',Date.now()+30*86400_000)
-  db.prepare('UPDATE owner_state SET settings=?').run(defaults ? JSON.stringify(defaults) : null)
+  const old=vault.has(workspace) ? publicId(await desktopKey(vault,workspace)) : undefined
+  await vault.put(workspace,{ kind:'desktop',profileId:workspace,key:key.export({ type:'pkcs8',format:'der' }).toString('base64url') })
+  // Finish asynchronous key storage before opening a synchronous SQLite transaction.
+  store.atomic(db=>{
+    if (old) db.prepare('UPDATE hub_clients SET enabled=0,revision=revision+1 WHERE publicKey=?').run(old)
+    enroll(db,publicId(key),'editor',Date.now()+30*86400_000)
+    db.prepare('UPDATE owner_state SET settings=?').run(defaults ? JSON.stringify(defaults) : null)
+  })
 }
-export function execution(db:DatabaseSync,mode:ExecutionHost['mode'],vault?:Vault):ExecutionHost {
+export async function desktopExecution(db:DatabaseSync,vault:Vault) {
   const { workspace }=ownerRow(db)
-  let approved=mode==='hub'
-  if (vault) try {
+  let approved=false
+  if (vault.has(workspace)) try {
+    const id=publicId(await desktopKey(vault,workspace))
     approved=!!db.prepare("SELECT 1 FROM hub_clients WHERE publicKey=? AND role='editor' AND enabled=1 AND expires>?")
-      .get(publicId(desktopKey(vault,workspace)),Date.now())
+      .get(id,Date.now())
   } catch { approved=false }
+  return execution(db,'standalone',approved)
+}
+export function execution(db:DatabaseSync,mode:ExecutionHost['mode'],approved=mode==='hub'):ExecutionHost {
+  const { workspace }=ownerRow(db)
   const settings=db.prepare('SELECT settings FROM owner_state').get()?.settings
   return { mode,workspace,approved,label:mode==='hub' ? hostname().slice(0,80) : 'This device',
     ...(settings && { defaults:JSON.parse(String(settings)) }) }

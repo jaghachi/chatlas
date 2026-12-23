@@ -141,7 +141,7 @@ export class OAuth {
     }
   }
 
-  async refresh(grant: Grant, signal: AbortSignal, save: (grant: Grant) => void): Promise<Grant> {
+  async refresh(grant: Grant, signal: AbortSignal, save: (grant: Grant) => Promise<void> | void): Promise<Grant> {
     check(grant.refresh, 'signInExpired')
     const { pending, ...previous } = grant
     let tokens = pending?.tokens ?? await this.exchange({
@@ -150,7 +150,7 @@ export class OAuth {
     if (tokens.idToken) {
       // Refresh consumes the old token. Persist its replacement in the vault
       // before fetching keys so an outage or restart only repeats verification.
-      if (!pending) save({ ...previous, pending: { tokens, receivedAt: Date.now() } })
+      if (!pending) await save({ ...previous, pending: { tokens, receivedAt: Date.now() } })
       const verified = await this.verify(tokens.idToken, grant.clientId, grant.nonce, signal, true)
       check(verified.subject === grant.subject, 'signInAccount')
       // A rollback after a local-time checkpoint must not prolong the grant.

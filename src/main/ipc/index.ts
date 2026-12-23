@@ -19,7 +19,7 @@ import { trustedFrame, validate } from './validate'
 
 import { editorOperations } from '../operations'
 import type { Vault } from '../credentials/vault'
-import { approve,execution } from '../approvals'
+import { approve,desktopExecution } from '../approvals'
 import { modelName } from '../guards'
 import { lmIdentifier } from '../providers/localMetadata'
 
@@ -62,7 +62,7 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   })
   const { registry,clear }=editorOperations(store,connections,turns,gateway,debates)
   const handle=registry.handle
-  const info=()=>execution(store.library.db,'standalone',desktopVault)
+  const info=()=>desktopExecution(store.library.db,desktopVault)
   handle('execution',info)
   handle('browser',action=>{check(router.browser,'toolUnavailable');return router.browser.act(action)})
   handle('toolSettings',action=>router.act(action))
@@ -87,14 +87,20 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
     if(profile)turns.cancelProfile(profile)
     return codex.connect(cwd)
   })
+  let authorizing=false
   handle('authorizeDesktop',async({ confirmed,profileId,model })=>{
     check(confirmed && (!model || (profileId && (profileId==='ollama' ? modelName(model) : lmIdentifier(model)))))
-    const answer=await dialog.showMessageBox(window,{ type:'question',buttons:['Cancel','Authorize this desktop'],
-      defaultId:0,cancelId:0,message:'Authorize this desktop as a hub editor for 30 days?',
-      detail:'This device can read and edit the whole workspace and use host inference. Owner settings, keys and approvals stay local. '+
-        (profileId ? 'Save the default '+profileId+' '+(model ?? '')+'.' : 'No provider defaults will transfer.') })
-    if (answer.response===1) store.atomic(db=>approve(db,desktopVault,profileId ? { profileId,model }:undefined))
-    return info()
+    check(!authorizing,'changed')
+    authorizing=true
+    try {
+      const answer=await dialog.showMessageBox(window,{ type:'question',buttons:['Cancel','Authorize this desktop'],
+        defaultId:0,cancelId:0,message:'Authorize this desktop as a hub editor for 30 days?',
+        detail:'This device can read and edit the whole workspace and use host inference. Owner settings, keys and approvals stay local. '+
+          (profileId ? 'Save the default '+profileId+' '+(model ?? '')+'.' : 'No provider defaults will transfer.') })
+      check(!window.isDestroyed() && window.webContents.getURL()===trustedURL,'changed')
+      if (answer.response===1) await approve(store,desktopVault,profileId ? { profileId,model }:undefined)
+      return await info()
+    } finally { authorizing=false }
   })
   handle('applyImport', ({ stamp,confirmed }) => archives.apply(stamp,confirmed))
   handle('discardArchive', () => archives.cancel())
@@ -172,9 +178,9 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
     await promptFiles.save(refs,filePath)
     return true
   })
-  handle('saveDeveloper', input=>{
+  handle('saveDeveloper', async input=>{
     router.disconnect()
-    const profile=cloud.developer.save(input)
+    const profile=await cloud.developer.save(input)
     turns.cancelProfile(profile.id)
     return profile
   })
@@ -202,9 +208,9 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   handle('forgetStudio', () => {router.disconnect();return studio.forget()})
   handle('switchStudio', async ({ model, active }) => store.recordCatalog(await studio.switchModel(model, active)))
   handle('studioProgress', () => studio.progress())
-  handle('saveKey', input => {
+  handle('saveKey', async input => {
     router.disconnect()
-    const profile = cloud.saveKey(input)
+    const profile = await cloud.saveKey(input)
     turns.cancelProfile(profile.id)
     return profile
   })

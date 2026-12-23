@@ -7,10 +7,17 @@ import type { Grant } from './oauth'
 const reference = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 
 interface Protection {
-  isEncryptionAvailable(): boolean
+  isAsyncEncryptionAvailable(): Promise<boolean>
   getSelectedStorageBackend(): string
-  encryptString(value: string): Buffer
-  decryptString(value: Buffer): string
+  encryptStringAsync(value: string): Promise<Buffer>
+  decryptStringAsync(value: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }>
+}
+
+async function usable(os: Protection, platform: NodeJS.Platform) {
+  try {
+    return await os.isAsyncEncryptionAvailable() && (platform !== 'linux' ||
+      ['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6'].includes(os.getSelectedStorageBackend()))
+  } catch { return false }
 }
 
 type Credential = {kind:'web';profileId:'ollama-web';key:string}
@@ -24,18 +31,20 @@ type Credential = {kind:'web';profileId:'ollama-web';key:string}
 // The archive contains neither the credential nor an encrypted copy of it.
 export class Vault {
   private readonly session = new Map<string, Credential>()
+  private readonly pending = new Map<string, { tail: Promise<void> }>()
   readonly mode: 'protected' | 'session'
 
-  constructor(private readonly directory: string, private readonly os: Protection,
-              private readonly platform = process.platform) {
-    this.mode = this.usable() ? 'protected' : 'session'
+  private constructor(private readonly directory: string, private readonly os?: Protection,
+                      private readonly platform = process.platform) {
+    this.mode = os ? 'protected' : 'session'
   }
 
-  private usable() {
-    try {
-      return this.os.isEncryptionAvailable() && (this.platform !== 'linux' ||
-        ['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6'].includes(this.os.getSelectedStorageBackend()))
-    } catch { return false }
+  static sessionOnly(directory: string) {
+    return new Vault(directory)
+  }
+
+  static async open(directory: string, os: Protection, platform = process.platform) {
+    return await usable(os, platform) ? new Vault(directory, os, platform) : Vault.sessionOnly(directory)
   }
 
   private filename(ref: string) {
@@ -48,26 +57,60 @@ export class Vault {
     return this.mode === 'session' ? this.session.has(ref) : existsSync(this.filename(ref))
   }
 
-  get(ref: string): Credential | undefined {
-    if (this.mode === 'session') return this.session.get(ref)
-    if (!this.has(ref)) return undefined
+  // Serialize access to one credential. Removal invalidates both the active
+  // operation and any queued work, even if Electron hasn't finished encrypting.
+  private async run<T>(ref: string, work: (os: Protection, current: () => void) => Promise<T>) {
+    const queue = this.pending.get(ref) ?? { tail: Promise.resolve() }
+    const previous = queue.tail
+    const done = Promise.withResolvers<void>()
+    queue.tail = done.promise
+    this.pending.set(ref, queue)
+    const current = () => check(this.pending.get(ref) === queue, 'vault')
     try {
-      check(this.usable(), 'vault')
-      const saved = JSON.parse(this.os.decryptString(readFileSync(this.filename(ref))))
-      check(saved.ref === ref && saved.credential?.profileId, 'vault')
-      return saved.credential
+      await previous
+      current()
+      check(this.os && await usable(this.os, this.platform), 'vault')
+      current()
+      return await work(this.os, current)
     } catch { throw new Fault('vault') }
+    finally {
+      done.resolve()
+      if (this.pending.get(ref) === queue && queue.tail === done.promise) this.pending.delete(ref)
+    }
   }
 
-  put(ref: string, credential: Credential) {
-    if (this.mode === 'session') {
+  async get(ref: string): Promise<Credential | undefined> {
+    if (!this.os) return this.session.get(ref)
+    if (!this.pending.has(ref) && !this.has(ref)) return undefined
+    return this.run(ref, async (os, current) => {
+      if (!this.has(ref)) return undefined
+      const { result, shouldReEncrypt } = await os.decryptStringAsync(readFileSync(this.filename(ref)))
+      current()
+      const saved = JSON.parse(result)
+      check(saved.ref === ref && saved.credential?.profileId, 'vault')
+      if (shouldReEncrypt) {
+        // A failed key rotation leaves the original encrypted file usable.
+        try { await this.write(ref, result, os, current) } catch { /* retry on the next read */ }
+        current()
+      }
+      return saved.credential
+    })
+  }
+
+  async put(ref: string, credential: Credential) {
+    check(reference.test(ref), 'vault')
+    if (!this.os) {
       this.session.set(ref, credential)
       return
     }
+    return this.run(ref, (os, current) => this.write(ref, JSON.stringify({ ref, credential }), os, current))
+  }
+
+  private async write(ref: string, value: string, os: Protection, current: () => void) {
+    const encrypted = await os.encryptStringAsync(value)
+    current()
     const temporary = this.filename(randomUUID())
     try {
-      check(this.usable(), 'vault')
-      const encrypted = this.os.encryptString(JSON.stringify({ ref, credential }))
       mkdirSync(this.directory, { mode: 0o700, recursive: true })
       writeFileSync(temporary, encrypted, { mode: 0o600, flag: 'wx', flush: true })
       renameSync(temporary, this.filename(ref))
@@ -78,6 +121,7 @@ export class Vault {
   }
 
   remove(ref: string) {
+    this.pending.delete(ref)
     this.session.delete(ref)
     try { rmSync(this.filename(ref), { force: true }) }
     catch { throw new Fault('vault') }

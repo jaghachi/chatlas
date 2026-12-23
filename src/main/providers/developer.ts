@@ -44,6 +44,7 @@ async function accept(response:Response,quotas:Quotas,group:string,discovery=fal
 export class DeveloperConnections implements RemoteConnections {
   private readonly catalogs=new Map<string,Listing>()
   private readonly quotas=new Quotas()
+  private closed=false
   constructor(private readonly store:SQLiteStore,private readonly vault:Vault,private readonly transport:Transport=fetch) {}
   functions(id:string,route?:Route) {
     const listing=this.catalogs.get(id)
@@ -65,9 +66,10 @@ export class DeveloperConnections implements RemoteConnections {
     check(profile,'profile')
     return profile
   }
-  private credentials(profile:DeveloperProfile) {
+  private async credentials(profile:DeveloperProfile) {
     const ref=this.store.credentialRef(profile.id)
-    const value=ref && this.vault.get(ref)
+    const value=ref && await this.vault.get(ref)
+    check(!this.closed && this.store.credentialRef(profile.id)===ref,'changed')
     check(value && value.kind==='developer' && value.profileId===profile.id && value.provider===profile.provider,'keyRequired')
     return value
   }
@@ -77,17 +79,23 @@ export class DeveloperConnections implements RemoteConnections {
     previous?.access.abort()
     this.catalogs.delete(id)
   }
-  save(input:DeveloperKey) {
+  async save(input:DeveloperKey) {
     check(developerKey.safeParse(input).success,'keyFormat')
     const { profileId,provider,label,quota,workspace,key }=input
     if (profileId) check(this.profile(profileId).provider===provider,'profile')
-    check(!this.store.profiles().some(p=>p.id!==profileId && p.label.toLowerCase()===label.toLowerCase()),'duplicateLabel')
+    const checkLabel=()=>check(!this.store.profiles().some(p=>p.id!==profileId &&
+      p.label.toLowerCase()===label.toLowerCase()),'duplicateLabel')
+    checkLabel()
     const id=profileId ?? randomUUID()
     const ref=randomUUID(),old=this.store.credentialRef(id)
     const profile:DeveloperProfile={ id,label,provider,destination:protocols[provider].origin,authorization:'apiKey',
       usage,account:quota ?? null,available:true }
-    this.vault.put(ref,{ kind:'developer',profileId:id,provider,key,workspace })
-    try { this.store.saveProfile(profile,ref) } catch (error) { this.vault.remove(ref);throw error }
+    await this.vault.put(ref,{ kind:'developer',profileId:id,provider,key,workspace })
+    try {
+      check(!this.closed && this.store.credentialRef(id)===old,'changed')
+      checkLabel()
+      this.store.saveProfile(profile,ref)
+    } catch (error) { this.vault.remove(ref);throw error }
     this.invalidate(id)
     if (old) this.vault.remove(old)
     return profile
@@ -115,7 +123,7 @@ export class DeveloperConnections implements RemoteConnections {
     const seen=new Set<string>(),ids=new Set<string>()
     let cursor:string|undefined
     try {
-      const { key,workspace }=this.credentials(profile)
+      const { key,workspace }=await this.credentials(profile)
       for (let page=0;page<50;page++) {
         const response=await request(this.transport,protocol.origin+protocol.list(cursor),
           { method:'GET',headers:protocol.headers(key,workspace),signal:listing.controller.signal },20000)
@@ -171,7 +179,7 @@ export class DeveloperConnections implements RemoteConnections {
     const active=AbortSignal.any([signal,listing.controller.signal,listing.access.signal,AbortSignal.timeout(600000)])
     const release=await this.quotas.acquire(group,active)
     try{
-      const {key,workspace}=this.credentials(profile)
+      const {key,workspace}=await this.credentials(profile)
       const {headers}=protocols[profile.provider]
       const current=()=>{
         guard()
@@ -219,9 +227,10 @@ export class DeveloperConnections implements RemoteConnections {
     }
     try {
       if (waiting) yield { kind:'text',text:'',queued:false }
+      check(!approval.aborted,'changed')
+      const { key,workspace }=await this.credentials(profile)
       check(!approval.aborted && this.resolve(id,route.model).digest===route.digest &&
         route.profile.destination===profile.destination && route.profile.provider===profile.provider,'changed')
-      const { key,workspace }=this.credentials(profile)
       const protocol=protocols[profile.provider]
       const {path,body,headers:extra}=protocol.payload(route,input,tools)
       const active=AbortSignal.any([signal,listing.access.signal])
@@ -253,7 +262,10 @@ export class DeveloperConnections implements RemoteConnections {
       throw new Fault(issue)
     } finally { release() }
   }
-  close() { for (const id of this.catalogs.keys()) this.invalidate(id) }
+  close() {
+    this.closed=true
+    for (const id of this.catalogs.keys()) this.invalidate(id)
+  }
 }
 
 // The resolver owns membership. An ID is never selected by guessing an

@@ -347,8 +347,7 @@ test('Ollama online services require an explicit selection, independent key and 
   const {Vault}=await import('../src/main/credentials/vault')
   const {id,store}=temporary(t)
   const key='ollama-test-fixture'
-  const vault=new Vault('',{isEncryptionAvailable:()=>false,getSelectedStorageBackend:()=>'',
-    encryptString:()=>{throw Error()},decryptString:()=>{throw Error()}})
+  const vault=Vault.sessionOnly('')
   const urls:string[]=[]
   const web=new OllamaWeb(store,vault,async(url,init)=>{
     urls.push(url)
@@ -380,7 +379,7 @@ test('Ollama online services require an explicit selection, independent key and 
     await t.waitFor(()=>assert.equal(turns.busy,false))
     return store.read(id).messages.find(m=>m.id===answer.answerId)!
   }
-  const prefs=router.act({op:'web',chat:id,revision:0,key})
+  const prefs=await router.act({op:'web',chat:id,revision:0,key})
   assert.equal(prefs.web?.connected,true)
   assert.ok(!JSON.stringify(prefs).includes(key))
   assert.equal((await send(request(id))).text,'Offline')
@@ -391,7 +390,7 @@ test('Ollama online services require an explicit selection, independent key and 
   allow=true
   assert.equal((await send(req)).results?.sources.length,1)
   const stamp=(await turns.preview(req)).stamp
-  router.act({op:'web',chat:id,revision:prefs.revision,key:null})
+  await router.act({op:'web',chat:id,revision:prefs.revision,key:null})
   await assert.rejects(turns.start({...req,stamp,operationId:randomUUID()}),{issue:'changed'})
   assert.deepEqual(urls,['https://ollama.com/api/web_search'])
   assert.equal(web.status().connected,false)

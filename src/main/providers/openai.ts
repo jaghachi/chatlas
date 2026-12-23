@@ -25,6 +25,7 @@ const apiProfile = {
 export class OpenAIConnections implements RemoteConnections {
   functions() { return true }
   private readonly catalogs = new Map<string, Listing>()
+  private closed = false
 
   constructor(private readonly store: SQLiteStore, readonly vault: Vault,
               private readonly responses: Responses, private readonly accounts: Accounts) {}
@@ -51,15 +52,21 @@ export class OpenAIConnections implements RemoteConnections {
     this.catalogs.delete(id)
   }
 
-  saveKey({ profileId, label, key }: KeyInput) {
+  async saveKey({ profileId, label, key }: KeyInput) {
     if (profileId) check(this.profile(profileId).authorization === 'apiKey', 'profile')
-    check(!this.store.profiles().some(p => p.id !== profileId && p.label.toLowerCase() === label.toLowerCase()), 'duplicateLabel')
+    const checkLabel = () => check(!this.store.profiles().some(p => p.id !== profileId &&
+      p.label.toLowerCase() === label.toLowerCase()), 'duplicateLabel')
+    checkLabel()
     const id = profileId ?? randomUUID()
     const old = this.store.credentialRef(id)
     const profile = { ...apiProfile, id, label, available: true }
     const ref = randomUUID()
-    this.vault.put(ref, { kind: 'apiKey', profileId: id, key })
-    try { this.store.saveProfile(profile, ref) }
+    await this.vault.put(ref, { kind: 'apiKey', profileId: id, key })
+    try {
+      check(!this.closed && this.store.credentialRef(id) === old, 'changed')
+      checkLabel()
+      this.store.saveProfile(profile, ref)
+    }
     catch (error) { this.vault.remove(ref); throw error }
     this.invalidate(id)
     if (old) this.vault.remove(old)
@@ -93,7 +100,8 @@ export class OpenAIConnections implements RemoteConnections {
   private async token(profile: Profile, forCatalog = false) {
     if (profile.authorization === 'oauth') return this.accounts.access(profile.id, forCatalog)
     const ref = this.store.credentialRef(profile.id)
-    const saved = ref && this.vault.get(ref)
+    const saved = ref && await this.vault.get(ref)
+    check(!this.closed && this.store.credentialRef(profile.id) === ref, 'changed')
     check(saved && saved.kind === 'apiKey' && saved.profileId === profile.id && saved.key, 'keyRequired')
     return saved.key
   }
@@ -109,6 +117,7 @@ export class OpenAIConnections implements RemoteConnections {
     let result: Omit<Catalog, 'profile' | 'issue'> = { models: [] }
     try {
       token = await this.token(profile, true)
+      check(this.catalogs.get(id) === listing, 'changed')
       const { choices, excluded, returned,images } = await this.responses.discover(token, listing.controller.signal, plan)
       if (excluded.some(row => row.malformed)) issue = 'malformedCatalog'
       else if (!choices.length) issue = 'catalog'
@@ -122,7 +131,10 @@ export class OpenAIConnections implements RemoteConnections {
       if (issue === 'cloudModel') issue = 'cloudError'
     }
     check(this.catalogs.get(id) === listing, 'changed')
-    if (plan && token) this.accounts.observed(id, token, issue)
+    if (plan && token) {
+      await this.accounts.observed(id, token, issue)
+      check(this.catalogs.get(id) === listing, 'changed')
+    }
     const catalog = this.store.recordCatalog({ ...result, profile: this.profile(id), issue })
     listing.catalog = catalog
     this.store.setAvailability(id, !!catalog.models.length && catalog.profile.available)
@@ -146,6 +158,7 @@ export class OpenAIConnections implements RemoteConnections {
     }
     checkCurrent()
     const token=await this.token(profile)
+    checkCurrent()
     try{
       return await this.responses.image(profile,model,prompt,token,AbortSignal.any([signal,listing.controller.signal]),checkCurrent)
     }catch(error){
@@ -156,9 +169,9 @@ export class OpenAIConnections implements RemoteConnections {
 
   // Both preview and commit are network-free. Only an explicit connection
   // selection/refresh loads a catalog. A replacement invalidates every review.
-  resolve(id: string, model: string): Route {
+  async resolve(id: string, model: string): Promise<Route> {
     const profile = this.profile(id)
-    if (profile.authorization === 'oauth') this.accounts.checkPlan(id)
+    if (profile.authorization === 'oauth') await this.accounts.checkPlan(id)
     else check(profile.available, 'keyRequired')
     const listing = this.catalogs.get(id)
     const catalog = listing?.catalog
@@ -192,7 +205,7 @@ export class OpenAIConnections implements RemoteConnections {
 
   async *stream(route: Route, input: readonly Input[], signal: AbortSignal,round?:ToolRound,guard?:()=>void): AsyncGenerator<StreamEvent> {
     const { id } = route.profile
-    const current = this.resolve(id, route.model)
+    const current = await this.resolve(id, route.model)
     check(current.digest === route.digest && current.capabilities, 'changed')
     const plan = route.profile.authorization === 'oauth'
     const token = await this.token(route.profile)
@@ -204,7 +217,7 @@ export class OpenAIConnections implements RemoteConnections {
       const verify=()=>{guard?.();check(this.catalogs.get(id)?.digest===route.digest,'changed')}
       for await (const event of this.responses.stream(token,route.model,input,signal,plan,settings,round,route.routing,verify,route.profile.label)) {
         if (event.kind === 'end' && event.failure) {
-          if (plan) this.accounts.observed(id, token, event.failure)
+          if (plan) await this.accounts.observed(id, token, event.failure)
           this.rejected(route, event.failure)
         }
         yield event
@@ -212,7 +225,7 @@ export class OpenAIConnections implements RemoteConnections {
     } catch (error) {
       if (!signal.aborted) {
         const issue = publicIssue(error, 'disconnected')
-        if (plan) this.accounts.observed(id, token, issue)
+        if (plan) await this.accounts.observed(id, token, issue)
         this.rejected(route, issue)
       }
       throw error
@@ -220,6 +233,7 @@ export class OpenAIConnections implements RemoteConnections {
   }
 
   close() {
+    this.closed = true
     this.accounts.close()
     for (const id of this.catalogs.keys()) this.invalidate(id)
   }

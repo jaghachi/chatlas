@@ -58,24 +58,26 @@ export class Accounts {
     })
   }
 
-  checkPlan(id: string) {
+  async checkPlan(id: string) {
     const registration = this.registration(id)
     const state = this.profile(registration).planState
     if (state !== 'authorized') throw new Fault(issueFor[state])
     check(this.login?.id !== id, 'signInBusy')
     // Verify the local binding before commit. Only dispatch or an explicitly
     // requested catalog lookup is allowed to perform a network refresh.
-    const grant = this.read(registration)
+    const grant = await this.read(registration)
+    check(!this.leaving.has(id) && this.login?.id !== id && !this.lifetime.signal.aborted, 'signInBusy')
     check(grant, 'signIn')
     check(grant.scopes.includes(PLAN_SCOPE), 'noPlan')
     check(grant.refresh || grant.expiresAt > Date.now(), 'signInExpired')
   }
 
-  private read(registration: Registration) {
+  private async read(registration: Registration) {
     const ref = this.store.credentialRef(registration.profileId)
     if (!ref) return
-    const saved = this.vault.get(ref)
-    if (!saved) return
+    const saved = await this.vault.get(ref)
+    this.lifetime.signal.throwIfAborted()
+    if (!saved || this.store.credentialRef(registration.profileId) !== ref) return
     check(saved.kind === 'oauth' && saved.profileId === registration.profileId &&
       saved.grant.clientId === registration.clientId && identity(saved.grant.subject) === registration.subjectHash &&
       saved.grant.hostId === this.store.hostId(), 'signInAccount')
@@ -101,7 +103,8 @@ export class Accounts {
     try {
       if (id) await this.renewals.get(id)?.catch(() => {})
       controller.signal.throwIfAborted()
-      const previous = registration && this.read(registration)
+      const previous = registration && await this.read(registration)
+      controller.signal.throwIfAborted()
       const grant = await this.oauth.login({ hostId: this.store.hostId(), clientId: registration?.clientId,
         idToken: previous?.idToken, enablePlan }, controller.signal)
       controller.signal.throwIfAborted()
@@ -124,8 +127,12 @@ export class Accounts {
         state: enabled ? 'authorized' : 'noPlan', welcomed: Number(enabled || welcomed) }
       const old = this.store.credentialRef(profileId)
       const ref = randomUUID()
-      this.vault.put(ref, { kind: 'oauth', profileId, grant })
-      try { this.store.saveRegistration(profile, newRegistration, ref) }
+      await this.vault.put(ref, { kind: 'oauth', profileId, grant })
+      try {
+        controller.signal.throwIfAborted()
+        check(this.store.credentialRef(profileId) === old, 'signInAccount')
+        this.store.saveRegistration(profile, newRegistration, ref)
+      }
       catch (error) { this.vault.remove(ref); throw error }
       if (old) this.vault.remove(old)
       return { profile, welcome: enabled && !welcomed }
@@ -149,15 +156,16 @@ export class Accounts {
 
   private async rotate(registration: Registration, previous: Grant) {
     const id = registration.profileId
-    const save = (grant: Grant) => {
+    const save = async (grant: Grant) => {
       this.lifetime.signal.throwIfAborted()
       const ref = this.store.credentialRef(id)
-      check(ref && this.read(registration)?.refresh === previous.refresh, 'signInAccount')
-      this.vault.put(ref, { kind: 'oauth', profileId: id, grant })
+      check(ref && (await this.read(registration))?.refresh === previous.refresh, 'signInAccount')
+      await this.vault.put(ref, { kind: 'oauth', profileId: id, grant })
+      this.lifetime.signal.throwIfAborted()
     }
     try {
       const grant = await this.oauth.refresh(previous, this.lifetime.signal, save)
-      save(grant)
+      await save(grant)
       if (!grant.scopes.includes(PLAN_SCOPE)) this.state(registration, 'noPlan')
       else if (registration.state === 'expired') this.state(registration, 'authorized')
       return grant
@@ -171,9 +179,24 @@ export class Accounts {
         if (issue === 'planConfiguration') this.state(registration, 'unsupported')
       }
       throw error
-    } finally {
-      this.renewals.delete(id)
     }
+  }
+
+  private async currentGrant(registration: Registration, recheck: boolean) {
+    const grant = await this.read(registration)
+    check(!this.leaving.has(registration.profileId) && !this.lifetime.signal.aborted, 'signIn')
+    if (recheck) check(grant?.pending?.tokens.idToken, 'signInExpired')
+    check(grant, 'signIn')
+    check(grant.scopes.includes(PLAN_SCOPE), 'noPlan')
+    const now = Date.now()
+    if (now >= grant.expiresAt && !grant.refresh) {
+      this.state(registration, 'expired', true)
+      throw new Fault('signInExpired')
+    }
+    if (grant.pending || (grant.refresh && now >= grant.expiresAt - 60_000 && now >= grant.earliestRefresh)) {
+      return this.rotate(registration, grant)
+    }
+    return grant
   }
 
   async access(id: string, forCatalog = false) {
@@ -184,34 +207,27 @@ export class Accounts {
     // correction. A paused session cannot dispatch or reuse the old token.
     const recheck = forCatalog && state === 'expired'
     if (state !== 'authorized' && !(forCatalog && state === 'limited') && !recheck) throw new Fault(issueFor[state])
-    let grant = this.read(registration)
-    if (recheck) check(grant?.pending?.tokens.idToken, 'signInExpired')
-    check(grant, 'signIn')
-    check(grant.scopes.includes(PLAN_SCOPE), 'noPlan')
-    const now = Date.now()
-    if (now >= grant.expiresAt && !grant.refresh) {
-      this.state(registration, 'expired', true)
-      throw new Fault('signInExpired')
-    }
-    if (grant.pending || (grant.refresh && now >= grant.expiresAt - 60_000 && now >= grant.earliestRefresh)) {
-      let rotating = this.renewals.get(id)
-      if (!rotating) {
-        rotating = this.rotate(registration, grant)
-        this.renewals.set(id, rotating)
-      }
-      grant = await rotating
-    }
+    // Share the read as well as the exchange so two overlapping decryptions
+    // cannot both try to spend the same single-use refresh token.
+    const request = this.renewals.get(id) ?? this.currentGrant(registration, recheck)
+    this.renewals.set(id, request)
+    let grant: Grant
+    try { grant = await request }
+    finally { if (this.renewals.get(id) === request) this.renewals.delete(id) }
     check(!this.leaving.has(id) && !this.lifetime.signal.aborted, 'signIn')
     check(grant.scopes.includes(PLAN_SCOPE), 'noPlan')
     check(grant.expiresAt > Date.now(), 'cloudBusy')
     return grant.access
   }
 
-  observed(id: string, access: string, issue: Issue | null) {
-    if (this.lifetime.signal.aborted || this.leaving.has(id)) return
+  async observed(id: string, access: string, issue: Issue | null) {
+    const stale = () => this.lifetime.signal.aborted || this.leaving.has(id) || this.login?.id === id
+    if (stale()) return
+    if (this.renewals.has(id)) await this.renewals.get(id)?.catch(() => {})
+    if (stale()) return
     const registration = this.registration(id)
-    const grant = this.read(registration)
-    if (grant?.access !== access || grant.pending) return
+    const grant = await this.read(registration)
+    if (stale() || this.renewals.has(id) || grant?.access !== access || grant.pending) return
     if (!issue && registration.state === 'limited') this.state(registration, 'authorized')
     if (issue === 'planLimit') this.state(registration, 'limited')
     if (issue === 'noPlan') this.state(registration, 'noPlan')
@@ -233,7 +249,7 @@ export class Accounts {
       this.lifetime.signal.throwIfAborted()
       let revoked = false
       try {
-        const grant = this.read(registration)
+        const grant = await this.read(registration)
         if (grant) revoked = await this.oauth.revoke(grant, this.lifetime.signal)
       } finally {
         if (!this.lifetime.signal.aborted) this.state(registration, 'disconnected', true)

@@ -22,8 +22,8 @@ const outage = () => new Response('private-info', { status: 503 })
 const unexpected = async () => assert.fail('Unexpected authorization request')
 
 test('CW-01 the same slug on two independent connections keeps its own window when responses arrive in reverse order', async t => {
-  const { id, cloud, server } = fixture(t)
-  const second = cloud.saveKey({ profileId: null, label: 'Another account', key: 'fixture-key-two' })
+  const { id, cloud, server } = await fixture(t)
+  const second = await cloud.saveKey({ profileId: null, label: 'Another account', key: 'fixture-key-two' })
   const first = Promise.withResolvers<Response>()
   server.respond = async (url, options) => {
     assert.equal(url, API + '/models')
@@ -37,8 +37,8 @@ test('CW-01 the same slug on two independent connections keeps its own window wh
   await cloud.catalog(second.id)
   first.resolve(Response.json({ data: [{ id: model, context_window: 320000 }] }))
   await slow
-  assert.equal(cloud.resolve(second.id, model).context, 96000)
-  assert.equal(cloud.resolve(id, model).context, 320000)
+  assert.equal((await cloud.resolve(second.id, model)).context, 96000)
+  assert.equal((await cloud.resolve(id, model)).context, 320000)
 })
 
 test('a partial local refresh keeps healthy instances usable without replacing the last complete catalog', t => {
@@ -54,7 +54,7 @@ test('a partial local refresh keeps healthy instances usable without replacing t
 })
 
 test('a listing endpoint error or reflected credential cannot remove or contaminate a catalog', async t => {
-  const { cloud, id, server } = fixture(t)
+  const { cloud, id, server } = await fixture(t)
   await cloud.catalog(id)
   for (const response of [new Response(null, { status: 404 }),
     Response.json({ data: [{ id: model, display_name: 'fixture-key-one' }] })]) {
@@ -66,12 +66,9 @@ test('a listing endpoint error or reflected credential cannot remove or contamin
   }
 })
 
-function fixture(t: TestContext, oauth = new OAuth(unexpected, unexpected)) {
+async function fixture(t: TestContext, oauth = new OAuth(unexpected, unexpected)) {
   const db = temporary(t)
-  const vault = new Vault(dirname(db.filename), {
-    isEncryptionAvailable: () => false, getSelectedStorageBackend: () => 'basic_text',
-    encryptString: () => assert.fail(), decryptString: () => assert.fail()
-  })
+  const vault = Vault.sessionOnly(dirname(db.filename))
   const server = { respond: (async () => live()) as Transport }
   const responses = new Responses((url, init) => server.respond(url, init))
   const connect = (store: typeof db.store) => {
@@ -80,12 +77,12 @@ function fixture(t: TestContext, oauth = new OAuth(unexpected, unexpected)) {
     return cloud
   }
   const cloud = connect(db.store)
-  const { id } = cloud.saveKey({ profileId: null, label: 'First API profile', key: 'fixture-key-one' })
+  const { id } = await cloud.saveKey({ profileId: null, label: 'First API profile', key: 'fixture-key-one' })
   return { cloud, id, server, filename: db.filename, reopen: () => { cloud.close(); return connect(db.reopen()) } }
 }
 
 test('a live catalog with missing effort metadata uses recent evidence before the registry without renewing it', async t => {
-  const { cloud, server, id } = fixture(t)
+  const { cloud, server, id } = await fixture(t)
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
   server.respond = async () => Response.json({ data: [{ id: model, context_window: 600000,
@@ -103,12 +100,12 @@ test('a live catalog with missing effort metadata uses recent evidence before th
   assert.deepEqual(c.efforts, ['future', 'high'])
   assert.equal(c.defaultEffort, 'future')
   assert.ok(!c.fallback?.includes('efforts'))
-  const fresh = cloud.resolve(id, model)
+  const fresh = await cloud.resolve(id, model)
   assert.equal(configuredRoute(fresh, { effort: 'future' }).context, 700000)
-  const second = cloud.saveKey({ profileId: null, label: 'Separate key', key: 'isolated-key' })
+  const second = await cloud.saveKey({ profileId: null, label: 'Separate key', key: 'isolated-key' })
   assert.equal(reasoningSource((await cloud.catalog(second.id)).capabilities![model]!), 'registry')
   now = original.refreshedAt! + catalogLifetime
-  assert.equal(cloud.resolve(id, model).efforts, undefined)
+  assert.equal((await cloud.resolve(id, model)).efforts, undefined)
   const expired = (await cloud.catalog(id)).capabilities![model]!
   assert.equal(reasoningSource(expired), 'registry')
   assert.ok(!expired.efforts!.includes('future'))
@@ -120,7 +117,7 @@ test('a live catalog with missing effort metadata uses recent evidence before th
 
 test('OAuth Codex rejection is scoped, never replayed or billed to the configured API key, and survives outage', async t => {
   const { oauth } = await planFixture()
-  const { cloud, server, id } = fixture(t, oauth)
+  const { cloud, server, id } = await fixture(t, oauth)
   const slug = 'codex-next'
   const plan = (await cloud.signIn(null, false)).profile.id
   const calls: string[] = []
@@ -136,18 +133,18 @@ test('OAuth Codex rejection is scoped, never replayed or billed to the configure
   }
   const catalog = await cloud.catalog(plan)
   assert.deepEqual(catalog.models, [slug, 'other'])
-  const target = configuredRoute(cloud.resolve(plan, slug), { effort: 'future' })
+  const target = configuredRoute(await cloud.resolve(plan, slug), { effort: 'future' })
   assert.equal(target.profile.authorization, 'oauth')
   await assert.rejects(cloud.stream(target, [{ role: 'user', content: 'test' }],
     new AbortController().signal).next(), { issue: 'reasoningRejected' })
   assert.deepEqual(calls, [API + '/models', API + '/responses'])
   assert.equal(delivered[0]?.model, slug)
   assert.deepEqual(delivered[0]?.reasoning, { effort: 'future' })
-  assert.equal(cloud.resolve(plan, slug).capabilities?.reasoningSource, 'rejected')
-  assert.deepEqual(cloud.resolve(plan, slug).efforts, [])
-  assert.deepEqual(cloud.resolve(plan, 'other').efforts, ['future', 'high'])
-  assert.equal(configuredRoute(cloud.resolve(plan, slug)).tuning, undefined)
-  assert.throws(() => cloud.resolve(id, slug), { issue: 'cloudModel' })
+  assert.equal((await cloud.resolve(plan, slug)).capabilities?.reasoningSource, 'rejected')
+  assert.deepEqual((await cloud.resolve(plan, slug)).efforts, [])
+  assert.deepEqual((await cloud.resolve(plan, 'other')).efforts, ['future', 'high'])
+  assert.equal(configuredRoute(await cloud.resolve(plan, slug)).tuning, undefined)
+  await assert.rejects(cloud.resolve(id, slug), { issue: 'cloudModel' })
   server.respond = async () => outage()
   const cached = await cloud.catalog(plan)
   assert.ok(cached.cached)
@@ -181,7 +178,7 @@ test('local detail cache requires the same model digest, provider and inference 
 })
 
 test('model pagination deduplicates across pages and rejects incomplete or looping pages', async t => {
-  const { cloud, server, id } = fixture(t)
+  const { cloud, server, id } = await fixture(t)
   const urls: string[] = []
   const first = { data: [{ id: model }], has_more: true, last_id: 'a/b:1' }
   server.respond = async url => {
@@ -205,7 +202,7 @@ test('model pagination deduplicates across pages and rejects incomplete or loopi
 
 test('a malformed sibling cannot mask a new model or restore a hidden model, even during a later outage', async t => {
   const { oauth } = await planFixture()
-  const { cloud, server } = fixture(t, oauth)
+  const { cloud, server } = await fixture(t, oauth)
   const id = (await cloud.signIn(null, false)).profile.id
   const visible = (slug: string) => ({ slug, visibility: 'list', supported_reasoning_levels: ['low', 'high'] })
   server.respond = async () => Response.json({ models: [visible('codex-a'), visible('b'), visible('c')] })
@@ -216,17 +213,17 @@ test('a malformed sibling cannot mask a new model or restore a hidden model, eve
   const partial = await cloud.catalog(id)
   assert.equal(partial.issue, 'malformedCatalog')
   assert.deepEqual(partial.models, ['codex-new', 'b'])
-  assert.throws(() => cloud.resolve(id, 'codex-a'), { issue: 'cloudModel' })
+  await assert.rejects(cloud.resolve(id, 'codex-a'), { issue: 'cloudModel' })
   server.respond = async () => outage()
   const cached = await cloud.catalog(id)
   assert.ok(cached.cached)
   assert.equal(cached.refreshedAt, original.refreshedAt)
   assert.deepEqual(cached.models, ['b', 'c'])
-  assert.deepEqual(cloud.resolve(id, 'b').efforts, [])
+  assert.deepEqual((await cloud.resolve(id, 'b')).efforts, [])
 })
 
 test('catalog survives reopening, outage, malformed metadata and a bounded timeout without extending freshness', async t => {
-  const f = fixture(t)
+  const f = await fixture(t)
   const good = await f.cloud.catalog(f.id)
   assert.ok(good.refreshedAt)
   const cloud = f.reopen()
@@ -236,7 +233,7 @@ test('catalog survives reopening, outage, malformed metadata and a bounded timeo
     assert.equal(cached.issue, response.ok ? 'malformedCatalog' : 'cloudBusy')
     assert.equal(cached.cached, true)
     assert.equal(cached.refreshedAt, good.refreshedAt)
-    assert.equal(cloud.resolve(f.id, model).context, 700000)
+    assert.equal((await cloud.resolve(f.id, model)).context, 700000)
     assert.ok(!/private-|fixture-key/.test(JSON.stringify(cached)))
   }
   // Drive the transport's actual timeout signal without a 20-second sleep.
@@ -256,14 +253,14 @@ test('catalog survives reopening, outage, malformed metadata and a bounded timeo
   assert.ok(timedOut && timeout.cached)
   assert.equal(timeout.issue, 'cloudOffline')
   t.mock.method(Date, 'now', () => good.refreshedAt! + catalogLifetime + 1)
-  assert.throws(() => cloud.resolve(f.id, model), { issue: 'expiredCatalog' })
+  await assert.rejects(cloud.resolve(f.id, model), { issue: 'expiredCatalog' })
   const expired = await cloud.catalog(f.id)
   assert.deepEqual(expired.models, [])
-  assert.throws(() => cloud.resolve(f.id, model), { issue: 'cloudModel' })
+  await assert.rejects(cloud.resolve(f.id, model), { issue: 'cloudModel' })
 })
 
 test('corrupt persisted metadata is ignored and the next valid discovery repairs it', async t => {
-  const { cloud, server, filename, id } = fixture(t)
+  const { cloud, server, filename, id } = await fixture(t)
   await cloud.catalog(id)
   const db = new DatabaseSync(filename)
   try {
@@ -280,7 +277,7 @@ test('corrupt persisted metadata is ignored and the next valid discovery repairs
 })
 
 test('a slow catalog response cannot replace a newer selection or its saved reasoning levels', async t => {
-  const { cloud, server, id } = fixture(t)
+  const { cloud, server, id } = await fixture(t)
   const started = Promise.withResolvers<void>()
   const pending = Promise.withResolvers<Response>()
   server.respond = async () => { started.resolve(); return pending.promise }
@@ -292,16 +289,16 @@ test('a slow catalog response cannot replace a newer selection or its saved reas
   assert.deepEqual((await cloud.catalog(id)).models, ['Nouveau:2'])
   pending.resolve(live())
   await assert.rejects(slow, { issue: 'changed' })
-  assert.deepEqual(cloud.resolve(id, 'Nouveau:2').efforts, ['high+', 'deep:v2'])
+  assert.deepEqual((await cloud.resolve(id, 'Nouveau:2')).efforts, ['high+', 'deep:v2'])
   server.respond = async () => outage()
   assert.deepEqual((await cloud.catalog(id)).models, ['Nouveau:2'])
 })
 
 test('API key replacement isolates cached limits and invalidates in-flight lookups', async t => {
-  const { cloud, server, id } = fixture(t)
+  const { cloud, server, id } = await fixture(t)
   const first = await cloud.catalog(id)
   assert.ok(first.scope)
-  const second = cloud.saveKey({ profileId: null, label: 'Other profile', key: 'fixture-key-two' })
+  const second = await cloud.saveKey({ profileId: null, label: 'Other profile', key: 'fixture-key-two' })
   server.respond = async () => outage()
   assert.deepEqual((await cloud.catalog(second.id)).models, [])
   assert.equal((await cloud.catalog(id)).cached, true)
@@ -310,19 +307,19 @@ test('API key replacement isolates cached limits and invalidates in-flight looku
   server.respond = async () => { started.resolve(); return pending.promise }
   const refresh = cloud.catalog(id)
   await started.promise
-  cloud.saveKey({ profileId: id, label: 'First API profile', key: 'fixture-replacement' })
+  await cloud.saveKey({ profileId: id, label: 'First API profile', key: 'fixture-replacement' })
   pending.resolve(live())
   await assert.rejects(refresh, { issue: 'changed' })
   server.respond = async () => outage()
   const changed = await cloud.catalog(id)
   assert.notEqual(changed.scope, first.scope)
   assert.deepEqual(changed.models, [])
-  assert.throws(() => cloud.resolve(id, model), { issue: 'cloudModel' })
+  await assert.rejects(cloud.resolve(id, model), { issue: 'cloudModel' })
 })
 
 test('OAuth cache stays bound to one registration and never survives revoked access', async t => {
   const { state, oauth } = await planFixture()
-  const { cloud, server, id } = fixture(t, oauth)
+  const { cloud, server, id } = await fixture(t, oauth)
   await cloud.catalog(id)
   const first = (await cloud.signIn(null, false)).profile.id
   state.client = 'oaiapp_fixture2'
@@ -335,17 +332,17 @@ test('OAuth cache stays bound to one registration and never survives revoked acc
   server.respond = async () => outage()
   assert.deepEqual((await cloud.catalog(second)).models, [])
   assert.equal((await cloud.catalog(first)).cached, true)
-  assert.equal(cloud.resolve(first, model).context, 272000)
-  assert.equal(cloud.resolve(id, model).context, 700000)
+  assert.equal((await cloud.resolve(first, model)).context, 272000)
+  assert.equal((await cloud.resolve(id, model)).context, 700000)
   server.respond = async () => Response.json({ error: { code: 'token_revoked' } }, { status: 401 })
   const revoked = await cloud.catalog(first)
   assert.equal(revoked.issue, 'signInExpired')
   assert.deepEqual(revoked.models, [])
-  assert.throws(() => cloud.resolve(first, model), { issue: 'signInExpired' })
+  await assert.rejects(cloud.resolve(first, model), { issue: 'signInExpired' })
 })
 
 test('valid removal, empty results and access denials supersede previous models even during later outages', async t => {
-  const { cloud, server, id } = fixture(t)
+  const { cloud, server, id } = await fixture(t)
   for (const [response, issue] of [
     [Response.json({ data: [{ id: 'gpt-4o' }] }), null],
     [Response.json({ data: [] }), 'catalog'],
@@ -361,7 +358,7 @@ test('valid removal, empty results and access denials supersede previous models 
     assert.ok(!current.cached && !current.models.includes(model))
     server.respond = async () => outage()
     assert.ok(!(await cloud.catalog(id)).models.includes(model))
-    assert.throws(() => cloud.resolve(id, model), { issue: 'cloudModel' })
+    await assert.rejects(cloud.resolve(id, model), { issue: 'cloudModel' })
   }
 })
 

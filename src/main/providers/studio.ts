@@ -41,13 +41,15 @@ export class Studio implements StudioConnection {
     return profile(port, Boolean(ref && this.vault.has(ref)))
   }
 
-  private credentials(port?: number) {
+  private async credentials(port?: number) {
+    const revision = this.revision
     const ref = this.store.credentialRef('unsloth')
-    const credential = ref && this.vault.get(ref)
+    const credential = ref && await this.vault.get(ref)
+    check(revision === this.revision && ref === this.store.credentialRef('unsloth'), 'studioChanged')
     check(ref && credential && credential.kind === 'studio' && credential.profileId === 'unsloth' &&
       (port === undefined || port === credential.port) &&
       this.profile().destination === profile(credential.port).destination, 'studioKey')
-    return { port: credential.port, key: credential.key, ref }
+    return { port: credential.port, key: credential.key, ref, revision }
   }
 
   private async exclusive<T>(work: () => Promise<T>) {
@@ -64,12 +66,12 @@ export class Studio implements StudioConnection {
 
   connect({ port, key }: { port: number; key?: string }) {
     return this.exclusive(async () => {
-      const session = key ? { port, key } : this.credentials(port)
+      const session = key ? { port, key, revision: this.revision } : await this.credentials(port)
       const result = await this.browse(session)
       if (key) {
         const old = this.store.credentialRef('unsloth')
         const ref = randomUUID()
-        this.vault.put(ref, { kind: 'studio', profileId: 'unsloth', port, key })
+        await this.vault.put(ref, { kind: 'studio', profileId: 'unsloth', port, key })
         try { this.store.saveProfile(result.profile, ref) }
         catch (error) { this.vault.remove(ref); throw error }
         if (old) this.vault.remove(old)
@@ -90,9 +92,11 @@ export class Studio implements StudioConnection {
     this.labels = {}
   }
 
-  private async browse(session: StudioSession): Promise<Catalog> {
+  private async browse(session: StudioSession & { revision: number }): Promise<Catalog> {
     await studioHealth(session.port)
+    check(session.revision === this.revision, 'studioChanged')
     const { models, excluded, malformed } = await studioDownloads(session)
+    check(session.revision === this.revision, 'studioChanged')
     const { active, loading, capabilities, supported } = await studioStatus(session)
     if (active && !models.has(active.id)) models.set(active.id, active)
     if (active && !supported) {
@@ -120,7 +124,7 @@ export class Studio implements StudioConnection {
     const revision = this.revision
     try {
       check(!this.changing, 'studioBusy')
-      const result = await this.browse(this.credentials())
+      const result = await this.browse(await this.credentials())
       check(revision === this.revision, 'studioChanged')
       this.labels = result.names ?? {}
       return result
@@ -145,14 +149,14 @@ export class Studio implements StudioConnection {
 
   async progress() {
     if (!this.loading) return null
-    const session = this.credentials()
+    const session = await this.credentials()
     await studioHealth(session.port)
-    return this.loading ? this.sample(session) : null
+    return this.loading && session.revision === this.revision ? this.sample(session) : null
   }
 
   switchModel(model: string, expected: string | null) {
     return this.exclusive(async () => {
-      const session = this.credentials()
+      const session = await this.credentials()
       await studioHealth(session.port)
       // Re-resolve the opaque ID in a fresh downloaded catalog. No renderer
       // value can become a path, model URL, shell command or load option.
@@ -188,11 +192,12 @@ export class Studio implements StudioConnection {
   // backend. Verify both status and local ownership at each send boundary.
   private async inspect(model: string) {
     check(!this.changing, 'studioBusy')
-    const session = this.credentials()
+    const session = await this.credentials()
     await studioHealth(session.port)
+    check(session.revision === this.revision, 'studioChanged')
     const { active, loading, capabilities, supported, gate } = await studioStatus(session)
     check(!this.changing && !loading, 'studioBusy')
-    check(this.store.credentialRef('unsloth') === session.ref && active?.id === model, 'studioChanged')
+    check(session.revision === this.revision && this.store.credentialRef('unsloth') === session.ref && active?.id === model, 'studioChanged')
     check(supported, 'unsupported')
     const route: Route = {
       profile: profile(session.port, true), model, modelLabel: this.labels[model] ?? active.label,

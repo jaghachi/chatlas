@@ -8,7 +8,7 @@ import { invocation,type Caller,type Tool } from '../../core/tools'
 import type { Ask } from '../../core/reviews'
 import { check,Fault } from '../../core/errors'
 import { combineServices,familyNames,nativeOffer,providerKey,resolveTools,runSettings,settingsTarget,
-  type Service,type SettingsAction,type RoutingEngine,type RoutingPlan,type ServiceSession,type Selection } from '../../core/routing'
+  type Service,type SettingsAction,type Preferences,type RoutingEngine,type RoutingPlan,type ServiceSession,type Selection } from '../../core/routing'
 import type { RuntimeStatus } from '../../core/runtime'
 import { digest } from '../runtime/policy'
 import type { SQLiteStore } from '../storage'
@@ -86,12 +86,17 @@ export class ToolRouter implements RoutingEngine {
     return available
   }
   services(chat:string){return [...new Map(this.directory(chat).map(s=>[s.service.id,s.service])).values()]}
+  act(action:Exclude<SettingsAction,{op:'web'}>):Preferences
+  act(action:SettingsAction):Preferences|Promise<Preferences>
   act(action:SettingsAction){
     if(action.op==='web'){
       check(this.web,'toolUnavailable')
       this.settings.project(action.chat)
-      this.web.configure(action)
+      return this.web.configure(action).then(()=>this.applySettings(action))
     }
+    return this.applySettings(action)
+  }
+  private applySettings(action:SettingsAction){
     const result=this.settings.change(action.op==='web'?{op:'read',chat:action.chat}:action,this.status(),this.services(action.chat))
     if(action.op==='resources')result.services=this.services(action.chat)
     if(this.web)result.web=this.web.status()

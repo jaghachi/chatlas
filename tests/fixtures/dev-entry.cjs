@@ -25,7 +25,15 @@ app.once('browser-window-created', (_, win) => {
       assert.equal(win.webContents.getURL(), new URL(process.env.ELECTRON_RENDERER_URL).href)
       const { available, ...state } = await win.webContents.executeJavaScript(`
         (async () => {
-          while (!document.querySelector('.first-provider')) await new Promise(requestAnimationFrame)
+          // Electron may suspend animation frames when the test window is covered.
+          if (!document.querySelector('.first-provider')) await new Promise(resolve => {
+            const observer = new MutationObserver(() => {
+              if (!document.querySelector('.first-provider')) return
+              observer.disconnect()
+              resolve()
+            })
+            observer.observe(document.body, { childList: true, subtree: true })
+          })
           const screenMs=Date.now()-Number(${JSON.stringify(process.env.CHATLAS_DEV_STARTED)})
           const api = window.chatlas
           if (${legacy}) {
@@ -47,7 +55,8 @@ app.once('browser-window-created', (_, win) => {
         const files = readdirSync(directory)
         assert.equal(files.length, 1)
         const encrypted = readFileSync(join(directory, files[0]))
-        const { credential, ref } = JSON.parse(safeStorage.decryptString(encrypted))
+        const { result } = await safeStorage.decryptStringAsync(encrypted)
+        const { credential, ref } = JSON.parse(result)
         assert.equal(credential.profileId, state.profileId)
         assert.equal(credential.key, 'synthetic-fixture')
         state.credentialRef = ref
