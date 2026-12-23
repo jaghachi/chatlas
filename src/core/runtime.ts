@@ -1,0 +1,63 @@
+import { measureContext } from './conversations'
+import type { Catalog, ContextBudget, ContextInput, Route, Tuning, TurnRequest } from './contracts'
+import type { Attempt } from './repository'
+import type { StreamEvent } from './connections'
+import { check } from './errors'
+
+// Codex accepts user input items. Preserve the role boundaries of reviewed
+// history and data without leaking any Chatlas IDs to the service.
+export function runtimeText(items:readonly ContextInput[]) {
+  if(items.length===1 && items[0]!.role==='user')return items[0]!.content
+  return 'Chatlas context, in order. Answer the final user message.\n'+
+    JSON.stringify(items.map(({role,content})=>({role,content})))
+}
+
+// Count the entire intended window, including retained context. Escaping a
+// quote-heavy source can cost more than counting its original messages.
+export function runtimeEstimate(items:readonly ContextInput[],budget:ContextBudget) {
+  return Math.max(measureContext(items,budget),measureContext([{role:'user',content:runtimeText(items)}],budget))
+}
+
+export type RuntimeSelection = {kind:'codex'; scope:string; discovery:string}
+export interface RuntimeStatus {
+  state:'idle'|'ready'|'missing'|'incompatible'|'signin'|'empty'|'blocked'|'offline'|'hub'|'project'
+  workspace?:string
+  version?:string
+  catalog?:Catalog
+  discovery?:string
+  primary?:string
+}
+export type RuntimeAction='status'|'choose'|'recheck'|'disconnect'
+export interface RuntimePreview {
+  mode:'fresh'|'resume'|'fork'
+  workspace:string
+  policy:string
+  retained:number
+  threadId?:string
+  lastTurnId?:string
+  supplied:string
+}
+export interface RuntimeBinding {
+  threadId:string;turnId:string;conversationId:string;attemptId:string;promptId:string;answerId:string;branch:string|null
+}
+export type RuntimeEvent=StreamEvent | {kind:'thread';binding:RuntimeBinding} | {kind:'activity';label:string}
+export interface RuntimePlan {
+  request:TurnRequest
+  messages:ContextInput[]
+  grant:string
+}
+export interface AgentRuntime {
+  resolve(request:TurnRequest):Route
+  plan(input:RuntimePlan):RuntimePreview
+  stream(input:RuntimePlan,preview:RuntimePreview,attempt:Attempt,signal:AbortSignal,guard:()=>void):AsyncIterable<RuntimeEvent>
+  close():void
+}
+
+// A composer choice is never a connection fallback. The owner resolves the
+// opaque account+project key again, independently of the ordinary catalogs.
+export function runtimeRequest(base:TurnRequest,status:RuntimeStatus,model:string,tuning:Tuning):TurnRequest {
+  const {catalog,discovery}=status
+  check(status.state==='ready' && catalog?.scope && discovery,'runtimeUnavailable')
+  const {agent:_agent,...request}=base
+  return {...request,profileId:catalog.profile.id,model,tuning,runtime:{kind:'codex',scope:catalog.scope,discovery}}
+}

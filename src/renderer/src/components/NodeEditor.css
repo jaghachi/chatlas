@@ -1,0 +1,56 @@
+.node-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 11px;
+  border-bottom: var(--line);
+  cursor: grab;
+  touch-action: none;
+}
+.node-types { display: flex; align-items: center; gap: 2px; flex: 1; flex-wrap: wrap; }
+.node-types button { padding: 4px 6px; min-height: 28px; font-size: 12px; }
+.node-types button[aria-pressed=true] { background: var(--tint); color: var(--accent); font-weight: 600; }
+.node-heading + .draft-scroll { border-radius: 0 0 20px 20px; }
+.node-heading + .draft-scroll .draft-heading {
+  min-height: 0;
+  width: 100%;
+  padding: 9px 15px 0;
+  border-bottom: none;
+}
+.node-heading + .draft-scroll .draft-heading h2 { font-size: 13px; }
+.node-heading + .draft-scroll .draft-heading .context-toggle { min-height: 26px; padding-block: 3px; }
+.node-heading + .draft-scroll .welcome { padding-top: 12px; }
+.node-heading + .draft-scroll .branch-art { width: 84px; }
+.node-form { display: flex; flex-direction: column; gap: 11px; padding: 15px; flex: 1; }
+.node-form :is(input,textarea) {
+  width: 100%;
+  background: var(--raised);
+  color: var(--text);
+  border: var(--line);
+  border-radius: 8px;
+  padding: 9px 11px;
+}
+.node-form input { font-weight: 550; }
+.node-form input::placeholder { color: var(--muted); font-weight: 400; }
+.node-form textarea { flex: 1 0 102px; resize: none; }
+.node-form :is(input,textarea):focus { outline: 1px solid var(--accent); }
+.node-save, .node-form p { font-size: 12px; color: var(--secondary); }
+.node-save { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.node-form .primary { padding: 6px 13px; }
+.node-form [role=alert] { color: var(--danger); }
+.file-input {
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  border: 1px dashed var(--dot); border-radius: 12px; padding: 20px; gap: 7px; flex: 1;
+}
+.file-input > svg { color: var(--accent); width: 26px; height: 26px; }
+.file-input button { margin-top: 6px; }
+@container (width < 510px) {
+  .node-heading { gap: 3px; padding-inline: 9px; }
+  .node-types button { padding-inline: 5px; }
+}
+@container (width < 470px) {
+  .node-types { display: grid; grid-template-columns: repeat(4, 1fr); }
+  .node-types button { padding: 2px 4px; min-height: 24px; }
+  .node-heading { padding-block: 7px; }
+}

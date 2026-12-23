@@ -15,14 +15,14 @@ export async function linkCards(page:Page,source:string,target:string) {
 }
 
 export async function rewire(page:Page,id:string,source:string) {
-  await page.locator('.react-flow__edge[data-id="'+id+'"] .react-flow__edge-path').dispatchEvent('click')
+  await page.locator('.react-flow__edge[data-id="'+id+'"]').press('Enter')
+  await button(page,'Inspect wire').press('Enter')
   await page.getByLabel('Link source').selectOption(source)
   await button(page,'Update link').press('Enter')
   await page.locator('.materials').waitFor({state:'detached'})
 }
 
-export async function sliceEdges(page:Page,edges:string[],cancel:boolean,during?:()=>void) {
-  await button(page,'Canvas cards').click()
+export async function sliceEdges(page:Page,edges:string[],cancel:boolean,during?:()=>void,preview?:()=>Promise<void>) {
   await button(page,'Cut links').click()
   await page.locator('.selection-surface').waitFor()
   await settleCanvas(page)
@@ -40,6 +40,7 @@ export async function sliceEdges(page:Page,edges:string[],cancel:boolean,during?
     await page.mouse.move(p.x+p.dx,p.y+p.dy,{steps:3})
     during?.()
   }
+  if(preview) await preview()
   if(cancel) await page.keyboard.press('Escape')
   await page.mouse.up()
   await page.locator('.selection-surface').waitFor({state:'detached'})

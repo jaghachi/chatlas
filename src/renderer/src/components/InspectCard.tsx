@@ -89,8 +89,9 @@ function Sources({ canvas:c, card }: { canvas:Canvas; card:CardRevision }) {
     {card.recipe && <p>{card.recipe.operation} · Template {card.template} · {card.route ?
       card.route.profile.label + ' · ' + card.route.model : 'Local excerpts'}</p>}
     {card.original && <details><summary>Original result</summary><pre>{card.original}</pre></details>}
+    {card.sourceLabels && <p>Reviewed sources · {card.sourceLabels.join(' · ')}</p>}
     {card.sources.length > 0 && <div className="source-list">{card.sources.map(ref =>
-      <div key={ref.id}><span>{nameOf(c.items.get(ref.id))} · {ref.revision ? 'Used v' + ref.revision : 'Message'}
+      <div key={ref.id}><span>{card.retiredSources?.includes(ref.id)?'Removed by this merge':nameOf(c.items.get(ref.id))} · {ref.revision ? 'Used v' + ref.revision : 'Message'}
         {ref.fixed && ' · Fixed'}</span>
         {c.items.has(ref.id) && <>{!!ref.revision && <button onClick={() => void read(ref)}>Open used revision</button>}
           <button onClick={() => c.open(ref.id)}>Open source</button></>}</div>)}</div>}

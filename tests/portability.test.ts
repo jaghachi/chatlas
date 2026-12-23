@@ -126,6 +126,7 @@ test('P2-03 portable graph round trip remaps IDs, strips privileges and checks e
   store.graph.edit({ conversationId:id,expected:2,edit:{ op:'excerpt',source:refOf(doc),start:0,end:3,page:2,title:'Second',box } })
   store.graph.edit({ conversationId:id,expected:3,edit:{ op:'wire',link:{ source:note.id,target:route.answerId,kind:'context',enabled:true,order:0 } } })
   store.graph.edit({ conversationId:id,expected:4,edit:{ op:'label',id:route.answerId,label:'Decision' } })
+  store.graph.edit({ conversationId:id,expected:5,edit:{ op:'messageVisibility',id:route.answerId,hidden:true } })
   store.library.memory({ op:'remember',conversationId:id,scope:'project',kind:'decision',text:'Proposed on import',sources:[],accepted:true })
   store.saveView(id,{ collapsed:[route.promptId],pinned:[route.promptId],positions:{ [route.answerId]:{ x:100,y:80 } },viewport:null })
   const path = filename+'.json'
@@ -137,6 +138,9 @@ test('P2-03 portable graph round trip remaps IDs, strips privileges and checks e
   assert.doesNotMatch(text,/PRIVATE_ACCOUNT|OTHER_PROJECT_MARKER|credentialRef|trusted":true/)
   assert.ok(!text.includes(id) && !text.includes(note.id))
   const malformed = JSON.parse(text)
+  malformed.chats[0].hiddenMessages = [malformed.chats[0].materials[0].id]
+  assert.throws(() => validatePortable(malformed),{ issue:'importFailed' })
+  delete malformed.chats[0].hiddenMessages
   malformed.chats[0].messages[0].parent = malformed.chats[0].messages[0].id
   assert.throws(() => validatePortable(malformed),{ issue:'importFailed' })
   const fresh = temporary(t)
@@ -151,6 +155,7 @@ test('P2-03 portable graph round trip remaps IDs, strips privileges and checks e
   assert.equal(chat.selectedId,result.messages[1]!.id)
   assert.deepEqual(result.view.pinned,[result.messages[0]!.id])
   assert.equal(graph.labels[chat.selectedId!],'Decision')
+  assert.deepEqual(graph.hiddenMessages,[chat.selectedId])
   assert.equal(graph.links[0]!.target,chat.selectedId)
   assert.equal(graph.materials.find(m => m.kind==='excerpt')!.anchor!.page,2)
   const imported = graph.materials.find(m => m.kind==='instruction')!

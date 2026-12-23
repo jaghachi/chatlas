@@ -84,6 +84,16 @@ function assemble(context: Context, budget: ContextBudget, cutoff: number, limit
     }
   }
   for (const item of context.evidence) if (item.role !== 'system') append(item, null)
+  if (context.order?.length) {
+    // Preserve an explicit mixed-source order, then number the final plan.
+    // Summaries occupy the position of their first contributing source.
+    const ranks = new Map(context.order.map((id,i)=>[id,i]))
+    const rows = messages.map((item,i)=>({item,parent:parents[i]!,
+      rank:ranks.get(item.source?.id ?? item.draftSource ?? item.id ?? item.summaryOf?.[0] ?? '') ?? -1}))
+    messages.length=parents.length=pins.length=selected.length=0
+    numbers.clear()
+    for (const { item,parent } of rows.sort((a,b)=>a.rank-b.rank)) append(item,parent)
+  }
   append(inputs.at(-1)!, parentId)
   // Providers receive only roles and text. Describe sharing without copying
   // message content or database IDs into the system instructions.
@@ -133,7 +143,10 @@ export function planContext(context: Context, budget: ContextBudget) {
 export function recallQuery(request:TurnRequest,context:Context,prepared:ContextInput[],budget:ContextBudget):RecallQuery {
   const recent = context.history.filter(m => !context.offPath.has(m.id)).slice(-3)
   const query = [context.inputs.at(-1)?.content.slice(0,1600),...recent.reverse().map(m => m.text.slice(-650))].join(' ')
-  return { conversationId:request.conversationId,options:request.recall,query,
+  // A floating root starts with explicitly attached inputs and existing
+  // conversation pins. The ordinary draft keeps its project recall policy.
+  const options=request.recall ?? (request.placement?{disabled:true}:undefined)
+  return { conversationId:request.conversationId,options,query,
     represented:[...context.history.map(m => m.id),...(request.materials ?? []).map(ref => ref.id)],
     room:inputBudget(budget) - measureContext(prepared,budget) }
 }

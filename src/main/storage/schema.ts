@@ -146,4 +146,11 @@ export function migrate(db: DatabaseSync, target = schemaVersion) {
   if (target >= 8 && version < 8) initializeAgents(db)
   if (target >= 9 && version < 9) db.exec(debateSchema)
   if (target >= 10 && version < 10) initializeOwner(db)
+  if (target >= 11 && version < 11) db.exec(`
+    CREATE TABLE runtime_runs (
+      attemptId TEXT PRIMARY KEY REFERENCES attempts(attemptId) ON DELETE CASCADE,
+      threadId TEXT NOT NULL, turnId TEXT NOT NULL, branch TEXT
+    ) STRICT;
+    PRAGMA user_version=11;
+  `)
 }

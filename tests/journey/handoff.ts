@@ -13,6 +13,7 @@ import { enroll } from '../../src/main/approvals'
 import { GraphStore } from '../../src/main/storage/graph'
 import { verifyDatabase } from '../../src/main/storage/migrations'
 import { foreground,until } from '../foreground'
+import { settleCanvas } from '../gestures'
 import { localLease,storagePlan } from '../hubFixture'
 import type { Branches,LocalService } from './branches'
 import type { visual } from './visual'
@@ -26,9 +27,12 @@ export type Outcome=Awaited<ReturnType<typeof discussion>>
 
 export async function projectFile(s:Branches,notes:Notes,label:string) {
   const {session:{page,app},sample:{root}}=s
-  const plan=await call(page,'planExport',{projectId:s.orchard,chats:[s.id,notes.notes],materials:true,memory:true})
   const file=join(root,label+'.json')
   await app.evaluate(({dialog},path)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:path})},file)
+  // The exported view includes the camera. Finish the measured layout before
+  // reviewing it. A change after review must still fail the single write.
+  await settleCanvas(page)
+  const plan=await call(page,'planExport',{projectId:s.orchard,chats:[s.id,notes.notes],materials:true,memory:true})
   assert.ok(await call(page,'writeExport',{stamp:plan.stamp,confirmed:true}))
   const data=readFileSync(file,'utf8')
   assert.equal(Buffer.byteLength(data),plan.bytes)
@@ -47,6 +51,9 @@ export async function handoff(t:TestContext,s:Branches,notes:Notes,canvas:Canvas
   const paired=await pair(s,'Hub reader',{})
   const profile=await call(page,'saveKey',{profileId:null,label:'Unused isolated test',key:fixture.markers.credential})
   assert.ok(!JSON.stringify(profile).includes(fixture.markers.credential))
+  // The discussion observes the SQLite commit before the renderer receives it.
+  const answer=s.session.rows().at(-1)!.id
+  await page.locator('.tree-card.current[data-status="completed"][data-message-id="'+answer+'"]').waitFor()
   const exported=await projectFile(s,notes,'before-handoff')
   assert.ok(exported.includes(fixture.markers.projectDecision))
   assert.ok(exported.includes(fixture.graph.editedTextMarker))

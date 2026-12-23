@@ -10,7 +10,7 @@ import { transferInput } from '../../core/graph'
 import { replayInput } from '../../core/graph'
 import { builtinProfileId, type Method, type Requests } from '../../core/contracts'
 import { z } from 'zod'
-import { uid, titleText, bodyText, geometry, revisionNo, sourceRef, synthesisInput, graphRequest, readRevision, historyQuery, materialRef } from '../../core/graph'
+import { mergeRemoval, draftSource, placement, promptKey, uid, titleText, bodyText, geometry, revisionNo, sourceRef, synthesisInput, graphRequest, readRevision, historyQuery, materialRef } from '../../core/graph'
 import { check } from '../../core/errors'
 import { cloudModelName, modelName, object, studioPort } from '../guards'
 import { lmIdentifier } from '../providers/localMetadata'
@@ -63,6 +63,7 @@ function validateIds(ids: unknown) {
 export function validate<K extends Method>(method: K, value: unknown): asserts value is Requests[K]['input'] {
   switch (method) {
     case 'execution': return check(value===undefined)
+    case 'runtime': return check(z.enum(['status','choose','recheck','disconnect']).safeParse(value).success)
     case 'authorizeDesktop': return check(z.strictObject({ confirmed:z.literal(true),
       profileId:z.enum(['ollama','lmstudio']).optional(),model:z.string().min(1).max(512).optional() }).safeParse(value).success)
     case 'planRefresh': return check(replayInput.safeParse(value).success)
@@ -100,6 +101,8 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'stopComparison': return check(compareStop.safeParse(value).success)
     case 'promptFile': return check(value===undefined)
     case 'importStyles': return check(importStyles.safeParse(value).success)
+    case 'exportSelection': return check(z.strictObject({conversationId:uid,
+      entries:z.array(z.union([sourceRef,draftSource])).min(1).max(10000)}).safeParse(value).success)
     case 'exportStyles': return check(exportStyles.safeParse(value).success)
     case 'saveDeveloper': return check(developerKey.safeParse(value).success)
     case 'resolveIdentity': return check(z.strictObject({ conversationId:uid,agent:agentUse,profileId:bodyText(128),model:z.string().max(512) }).safeParse(value).success)
@@ -117,7 +120,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       if ((value as Requests['synthesis']['input']).method === 'model') validateModel(value as Record<string,unknown>)
       break
     case 'generateCard': return check(z.strictObject({ stamp: uid, confirmed:z.literal(true) }).safeParse(value).success)
-    case 'saveCard': return check(z.strictObject({ stamp:uid, title:titleText, text:bodyText(), box:geometry }).safeParse(value).success)
+    case 'saveCard': return check(z.strictObject({ stamp:uid, title:titleText, text:bodyText(), box:geometry,remove:mergeRemoval.optional() }).safeParse(value).success)
     case 'readDocument': return check(z.strictObject({ conversationId:uid, expected:revisionNo, box:geometry,
       replace:sourceRef.optional() }).safeParse(value).success)
     case 'cardProgress':
@@ -268,10 +271,15 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       const registered = typeof value === 'object' && value && 'profileId' in value && !builtinProfileId(value.profileId)
       record(value, ['conversationId','targetId','action','text','model','profileId',
         ...(method === 'start' ? ['operationId','stamp', ...(registered ? ['confirmed'] : [])] : [])],
-        ['contextIds','summaryIds','tuning','materials','recall','agent',...(method === 'start' ? ['shared'] : [])])
+        ['contextIds','summaryIds','tuning','materials','recall','agent','runtime','placement','sourceOrder','draftSources',...(method === 'start' ? ['shared'] : [])])
       if ('shared' in value) check(value.shared === true)
+      if ('runtime' in value) check(!('agent' in value) && z.strictObject({kind:z.literal('codex'),
+        scope:z.string().regex(/^[a-f0-9]{64}$/),discovery:uid}).safeParse(value.runtime).success,'runtimeUnavailable')
       if ('agent' in value) check(agentUse.safeParse(value.agent).success)
       if ('recall' in value) check(recallOptions.safeParse(value.recall).success)
+      if ('placement' in value) check(placement.safeParse(value.placement).success && value.action==='continue')
+      if ('draftSources' in value) check(draftSource.array().max(512).safeParse(value.draftSources).success,'draft')
+      if ('sourceOrder' in value) check(z.union([uid,promptKey]).array().max(50000).safeParse(value.sourceOrder).success)
       if ('materials' in value) check(materialRef.array().max(512).safeParse(value.materials).success)
       if ('contextIds' in value) validateIds(value.contextIds)
       if ('summaryIds' in value) validateIds(value.summaryIds)

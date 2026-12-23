@@ -113,6 +113,7 @@ export interface Capabilities {
 }
 
 export interface Route {
+  runtime?:import('./runtime').RuntimeBinding
   capabilities?: Capabilities
   catalogAt?: number
   maxInput?: number
@@ -192,6 +193,10 @@ export interface Archive {
 }
 
 export interface TurnRequest {
+  runtime?:import('./runtime').RuntimeSelection
+  placement?:Point & { id:string; width:number; height:number }
+  draftSources?:{ id:string; text:string }[]
+  sourceOrder?:string[]
   agent?:import('./agents').AgentUse
   recall?:RecallOptions
   materials?: MaterialRef[]
@@ -213,6 +218,7 @@ export interface Input {
 }
 
 export interface ContextInput extends Input {
+  draftSource?:string
   evidence?:Evidence
   source?: MaterialRef
   id: string | null
@@ -222,6 +228,7 @@ export interface ContextInput extends Input {
 }
 
 export interface Preview {
+  runtime?:import('./runtime').RuntimePreview
   agent?:import('./agents').Execution
   tools?:import('./tools').Tool[]
   recall?:RecallPlan
@@ -247,6 +254,7 @@ export interface AttemptRef {
 }
 
 export interface Change extends AttemptRef {
+  activity?:string
   restricted?:true
   queued?:boolean
   catalogAt?: number
@@ -330,6 +338,8 @@ export type Requests = {
   stopComparison: { input: { stamp:string;index:0|1 }; output: void }
   promptFile: { input: undefined; output: PromptStage|null }
   importStyles: { input: ImportStyles; output: { imported:number;duplicates:number } }
+  runtime:{input:import('./runtime').RuntimeAction;output:import('./runtime').RuntimeStatus}
+  exportSelection: { input:{ conversationId:string; entries:(SourceRef | {id:string;text:string})[] };output:boolean }
   exportStyles: { input: VersionRef[]; output: boolean }
   saveDeveloper: { input: DeveloperKey; output: Profile }
   resolveIdentity: { input: { conversationId:string;agent:AgentUse;profileId:string;model:string }; output: Identity }
@@ -345,7 +355,7 @@ export type Requests = {
   synthesis: { input: SynthesisInput; output: SynthesisReview }
   generateCard: { input: { stamp: string; confirmed: true }; output: SynthesisReview }
   cardProgress: { input: string; output: number }
-  saveCard: { input: { stamp: string; title: string; text: string; box: Geometry }; output: Graph }
+  saveCard: { input: { stamp: string; title: string; text: string; box: Geometry; remove?:import('./graph').MergeRemoval }; output: Graph }
   cancelCard: { input: string; output: void }
   readDocument: { input: { conversationId: string; expected: number; box: Geometry; replace?: SourceRef }; output: Graph | null }
   graph: { input: GraphRequest; output: Graph }
@@ -417,6 +427,15 @@ export const issues = {
   unavailable: 'This revision is unavailable or was removed. Choose a current source.',
   importFailed: 'Choose a safe ChatGPT ZIP, conversations JSON or Chatlas data archive. Maximum 64 MiB per part, 256 MiB total.',
   tuning: 'These model settings are unavailable. Reset them or select another model.',
+  runtimeSignin:'Sign in to the Codex CLI with ChatGPT, then recheck Codex.',
+  runtimeUnavailable:'Codex is unavailable or the account, model or project changed. Recheck Codex and review the input.',
+  runtimePolicy:'Codex could not verify the project and read-only policy. Check the Codex configuration.',
+  runtimeProtocol:'Codex returned an inconsistent response. Recheck the local runtime before starting a new run.',
+  runtimeTimeout:'Codex stopped responding. Review any partial output before starting a new run.',
+  runtimeRerouted:'Codex reported a different model. Chatlas stopped the run. Review the partial output before trying again.',
+  runtimeFailed:'Codex did not finish this turn. Review the partial response and check the runtime.',
+  runtimeSummary:'Use local excerpts or shorten this selection before running Codex. Automatic model summaries would require a separate request.',
+  runtimeBusy:'Another Codex run is active. Finish or stop it before starting another.',
   invalid: 'This request is invalid. Reopen the conversation and try again.',
   history: 'This branch has an invalid or missing parent. Select a different branch.',
   unfinished: 'Only a complete reply can be continued. Retry the prompt instead.',

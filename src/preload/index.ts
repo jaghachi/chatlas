@@ -7,6 +7,7 @@ function operation<K extends Method>(method: K) {
 
 const bridge: ChatlasBridge = {
   execution:operation('execution'),
+  runtime:operation('runtime'),
   authorizeDesktop:operation('authorizeDesktop'),
   planRefresh: operation('planRefresh'),
   runRefresh: operation('runRefresh'),
@@ -43,6 +44,7 @@ const bridge: ChatlasBridge = {
   stopComparison: operation('stopComparison'),
   promptFile: operation('promptFile'),
   importStyles: operation('importStyles'),
+  exportSelection: operation('exportSelection'),
   exportStyles: operation('exportStyles'),
   saveDeveloper: operation('saveDeveloper'),
   resolveIdentity: operation('resolveIdentity'),

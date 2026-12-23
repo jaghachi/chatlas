@@ -28,6 +28,7 @@ const record = z.strictObject({
   materials:z.array(card).max(20000),
   cards:z.record(uid,z.strictObject({ revision:z.int().positive(),box:geometry,members:z.array(uid).max(10000).optional(),collapsed:z.boolean().optional() })),
   links:z.array(linkBody.extend({ createdAt:revisionNo })).max(50000), labels:z.record(uid,landmark),
+  hiddenMessages:z.array(uid).max(50000).optional(),
   memory:z.array(z.strictObject({ id:uid,revision:z.int().positive(),text:bodyText(8000),kind:memoryKind,
     sources:z.array(citation).max(64),effectiveAt:revisionNo })).max(10000)
 })
@@ -82,6 +83,8 @@ export function projectExport(store:SQLiteStore,options:ExportOptions) {
         key(conversation.selectedId):null,messages:selected,view:mapView(cleanView,key),
       materials:[],cards:{},links:[],labels:{},memory:[] }
     const graph = store.graphState(chat)
+    const hidden = graph.hiddenMessages?.filter(id => allowed.has(id)).map(key)
+    if (hidden?.length) row.hiddenMessages = hidden
     const materials = graph.materials.filter(c => options.materials && !c.unavailable && !c.origin &&
       !c.debate && !['agent','reviewer','tool','debate'].includes(c.kind))
     manifest.excluded += graph.materials.length-materials.length
@@ -135,6 +138,8 @@ export function validatePortable(value:unknown):Portable {
       messages.set(m.id,m.role)
     }
     check(!row.selected || messages.has(row.selected),'importFailed')
+    if (row.hiddenMessages) check(new Set(row.hiddenMessages).size === row.hiddenMessages.length &&
+      row.hiddenMessages.every(id => messages.has(id)),'importFailed')
     validate('saveView',{ conversationId:row.key, view:row.view })
     mapView(row.view,id => { check(messages.has(id),'importFailed'); return id })
     const cards = new Map(row.materials.map(c => [c.id+'/'+c.revision,c]))
@@ -197,13 +202,15 @@ export function restorePortable(store:SQLiteStore,db:DatabaseSync,plan:Plan,row:
   const map = (value:string) => { const id = ids.get(value); check(id,'importFailed'); return id }
   const ref = <T extends { id:string }>(value:T) => ({ ...value,id:map(value.id) })
   const data:GraphHead = { labels:remap(row.labels,map),
+    ...(row.hiddenMessages?.length && { hiddenMessages:row.hiddenMessages.map(map) }),
     cards:Object.fromEntries(Object.entries(row.cards).map(([id,v]) => [map(id),{ ...v,members:v.members?.map(map) }])),
     links:row.links.map(l => ({ ...l,id:randomUUID(),source:map(l.source),target:map(l.target) })) }
   const versions = row.materials.map(({ asset:_,anchor,...c }):CardRevision => ({
     ...c,id:map(c.id),author:'Imported',sources:c.sources.map(ref),
     ...(anchor && { anchor:{ ...anchor,source:ref(anchor.source) } })
   }))
-  if (versions.length || data.links.length || Object.keys(data.labels).length) store.graph.restoreNew(plan.id,data,versions)
+  if (versions.length || data.links.length || Object.keys(data.labels).length || data.hiddenMessages?.length)
+    store.graph.restoreNew(plan.id,data,versions)
   store.saveView(plan.id,mapView(row.view,map))
   db.prepare('UPDATE conversations SET selectedId=? WHERE id=?').run(row.selected ? map(row.selected):null,plan.id)
   for (const item of row.memory) {

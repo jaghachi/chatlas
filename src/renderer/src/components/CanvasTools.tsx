@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, Crosshair, GitFork, Maximize, Minus, Plus, Undo2, UnfoldVertical } from 'lucide-react'
+import { StickyNote, Scissors, MessageSquarePlus, ChevronDown, Crosshair, GitFork, Maximize, Minus, Plus, Undo2, UnfoldVertical } from 'lucide-react'
 
 interface Props {
+  cut:()=>void
+  prompt:()=>void
+  note:()=>void
   selected: boolean
   organize: (branch: boolean) => void
   undo?: () => void
@@ -12,7 +15,7 @@ interface Props {
   zoomOut: () => void
 }
 
-export function CanvasTools({ selected, organize, undo, expand, center, fit, zoomIn, zoomOut }: Props) {
+export function CanvasTools({ cut,prompt,note,selected, organize, undo, expand, center, fit, zoomIn, zoomOut }: Props) {
   const [menu, setMenu] = useState(false)
   const holder = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -36,6 +39,9 @@ export function CanvasTools({ selected, organize, undo, expand, center, fit, zoo
     organize(branch)
   }
   return <div className="canvas-tools">
+    <button className="icon" title="New prompt · Alt + right-click" aria-label="New prompt" onClick={prompt}><MessageSquarePlus/></button>
+    <button className="icon" title="New note" aria-label="New note" onClick={note}><StickyNote/></button>
+    <button className="icon" title="Cut links" aria-label="Cut links" onClick={cut}><Scissors/></button>
     <div ref={holder} className="arrange" onBlur={e => {
       if (!e.currentTarget.contains(e.relatedTarget)) setMenu(false)
     }}>

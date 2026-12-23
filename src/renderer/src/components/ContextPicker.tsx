@@ -84,7 +84,7 @@ export function contextRows(messages: Message[], selection: Selection) {
   return rows
 }
 
-function ContextPicker({ messages, selection }: { messages: Message[]; selection: Selection }) {
+export function ContextPicker({ messages, selection }: { messages: Message[]; selection: Selection }) {
   const rows = useMemo(() => contextRows(messages, selection), [messages, selection])
   const ai = selection.summaryMode === 'model'
   return <section className="context-picker" aria-label="Choose context">

@@ -3,7 +3,7 @@ import { type AttemptRef, type Catalog, type Change, type Conversation, type Iss
   type Profile, type Result, type Snapshot, type TurnRequest, type View, builtinProfileId, isLocal, isOpen } from '../../core/contracts'
 import { Fault, publicIssue } from '../../core/errors'
 import { catalogLifetime, catalogReasoning, excludeModel, rejectReasoning } from '../../core/capabilities'
-import type { Graph, GraphEdit } from '../../core/graph'
+import { patchPositions,type Graph, type GraphEdit,type PositionPatch } from '../../core/graph'
 import { usePreferences } from './preferences'
 
 export function unwrap<T>(result: Result<T>): T {
@@ -314,11 +314,11 @@ export function useWorkspace() {
       }
       // AI summaries always stop for source approval or final review, even
       // when entered from Send, Enter, Retry or a node shortcut.
-      if (mode === 'preview' || (!reviewed && (hasSummary || data.recall?.review || (remote && data.agent)))) {
+      if (mode === 'preview' || (!reviewed && (hasSummary || data.recall?.review || (remote && data.agent) || data.runtime))) {
         setPreview({ request, data })
         return false
       }
-      await api.start({ ...request, operationId: crypto.randomUUID(), stamp: data.stamp,
+      const attempt=await api.start({ ...request, operationId: crypto.randomUUID(), stamp: data.stamp,
         ...(data.recall?.review && reviewed && { shared:true as const }), ...(!builtinProfileId(request.profileId) ? { confirmed: true } : {}) }).then(unwrap)
       // A user can leave and reopen this conversation during start's second
       // model check, before the new message exists. Refresh the displayed
@@ -331,7 +331,7 @@ export function useWorkspace() {
         const { conversations } = unwrap(await api.list(undefined))
         setConversations(conversations)
       }
-      return true
+      return attempt
     } catch (error) {
       if (current.current?.id === request.conversationId && current.current.navigation === nav.current) {
         report(error)
@@ -344,13 +344,19 @@ export function useWorkspace() {
     }
   }, [connected,report, show, snapshot?.view.pinned, fetchModels])
 
-  const applyGraph = useCallback((id: string, graph: Graph) => {
+  const applyGraph = useCallback((id: string, graph: Graph,positions?:PositionPatch) => {
     setSnapshot(previous => previous?.conversation.id === id && (previous.graph?.revision ?? -1) <= graph.revision
-      ? { ...previous, graph } : previous)
+      ? { ...previous, graph,...(positions && {view:patchPositions(previous.view,positions)}) } : previous)
   }, [])
-  const editGraph = useCallback(async (edit: GraphEdit) => {
-    const graph = unwrap(await api.graph({ conversationId: chatId, expected: snapshot?.graph?.revision ?? 0, edit }))
-    applyGraph(chatId,graph)
+  const moveMessages=useCallback(async(positions:PositionPatch)=>{
+    if(!snapshot) throw new Fault('changed')
+    const view=patchPositions(snapshot.view,positions)
+    unwrap(await api.saveView({conversationId:chatId,view}))
+    setSnapshot(previous=>previous?.conversation.id===chatId?{...previous,view:patchPositions(previous.view,positions)}:previous)
+  },[api,chatId,snapshot?.view])
+  const editGraph = useCallback(async (edit: GraphEdit,positions?:PositionPatch) => {
+    const graph = unwrap(await api.graph({ conversationId: chatId, expected: snapshot?.graph?.revision ?? 0, edit,...(positions && {positions}) }))
+    applyGraph(chatId,graph,positions)
     return graph
   }, [api, chatId, snapshot?.graph?.revision, applyGraph])
 
@@ -377,7 +383,7 @@ export function useWorkspace() {
     setConversations(conversations)
     if (current.current) await open(current.current.id)
   }
-  return { host,setHost,connected,reload, editGraph, applyGraph, report, snapshot, conversations, catalog, issue, setIssue, manageUsage, prefs, override,
+  return { host,setHost,connected,reload, editGraph, moveMessages, applyGraph, report, snapshot, conversations, catalog, issue, setIssue, manageUsage, prefs, override,
     saveCanvas: (canvas: typeof prefs.canvas) => { if (!save({ canvas })) setIssue('storage') },
     profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, acceptCatalog,
     fetchModels, refreshingIds, refreshing: refreshingIds.has(profileId), switching, switchStudio, loadProgress,

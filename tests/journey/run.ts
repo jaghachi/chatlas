@@ -9,6 +9,7 @@ import { visual } from './visual'
 import { offline } from './offline'
 import { handoff } from './handoff'
 import { fixture } from './fixture'
+import { nativeJourney } from './native'
 
 test(fixture.fixture+' · continuous source workflow',{timeout:600000},async t=>{
   const service=await stub(t)
@@ -27,3 +28,5 @@ test(fixture.fixture+' · continuous source workflow',{timeout:600000},async t=>
     assert.equal(studio.requests.length,2)
   } finally {if(state.session.db.isOpen) await state.session.close()}
 })
+
+test('Canvas and Codex · direct prompts, explicit permission and reopen',{timeout:60000},nativeJourney)

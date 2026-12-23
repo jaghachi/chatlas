@@ -8,7 +8,13 @@
   border-radius: 11px; z-index: 6;
 }
 .canvas-tools .icon { color: var(--secondary); }
-.react-flow .react-flow__handle { border: 0; opacity: 0; width: 1px; height: 1px; min-width: 0; min-height: 0; pointer-events: none; }
+.graph .react-flow .react-flow__handle {
+  z-index: 5; pointer-events: all; background: var(--accent); border: 2px solid var(--raised);
+  width: 15px; height: 15px; box-shadow: 0 0 0 1px var(--accent); cursor: crosshair;
+}
+.graph .react-flow .react-flow__handle-top { background: var(--raised); border: 3px solid var(--accent); top: -1px; }
+.graph .react-flow .react-flow__handle-bottom { bottom: -1px; }
+.graph .react-flow .react-flow__handle:hover { box-shadow: 0 0 0 6px var(--tint), 0 0 0 1px var(--accent); }
 .react-flow .canvas-map {
   position: absolute; bottom: 18px; left: 18px; z-index: 5; overflow: hidden;
   box-shadow: var(--shadow); border: var(--line); border-radius: 11px; background: var(--raised);
@@ -56,7 +62,7 @@
 .tree-card, .draft-node { width: var(--card-width); height: var(--card-height, auto); max-height: var(--card-limit); }
 .tree-card .message-actions, .tree-card .byline { flex: none; }
 .tree-card.ancestor { border-color: color-mix(in srgb, var(--accent) 65%, var(--dot)); }
-.tree-card.current {
+.graph[data-picked=false] .tree-card.current {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent), 0 0 0 5px var(--tint), 0 4px 16px #00171910;
 }

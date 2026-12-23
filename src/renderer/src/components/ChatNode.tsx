@@ -7,6 +7,8 @@ import { isOpen, type Message } from '../../../core/contracts'
 import { MessageText, statusLabels } from './MessageText'
 import { PinButton, selectable, setChecked, type Selection } from './ContextPicker'
 import { Handles, MoveGrip, type CardControls } from './CardControls'
+import { MaterialContent } from './MaterialNode'
+import { NodeTrash } from './NodeTrash'
 import './ChatNode.css'
 
 export type NodeActions = {
@@ -38,6 +40,7 @@ export type CardNode = Node<CardControls & {
 export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
   const { count, collapsed, toggle, choose } = data
   const { messages, path, selectedId, selection, busy, answer, edit, focusInput } = useContext(MessageContent)!
+  const canvas = useContext(MaterialContent)!
   const m = messages.get(id)
   if (!m) return null
   const active = path.has(id), current = selectedId === id
@@ -74,6 +77,9 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
           onChange={e => setChecked(selection, [m], e.target.checked)}/>
         {prompt ? 'Prompt' : selection.pinned.has(id) ? 'Pinned' : selection.summaries.has(id) ? 'Summary' : 'Context'}
       </label>
+      <NodeTrash label={'Remove message ' + m.ordinal + ' from canvas'} action="Remove"
+        description="This message stays in the conversation history. Replies and context selections stay intact. You can restore the node from Cards."
+        disabled={open || canvas.workspace.working} onDelete={() => canvas.deleteNode(id)}/>
     </div>
     <MessageText message={m}/>
     {g?.attemptId && <ToolActivity attempt={g.attemptId}/>}

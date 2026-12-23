@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { GripVertical, RotateCcw } from 'lucide-react'
 import type { CardSize, Point, View } from '../../../core/contracts'
 import { branchIds, draftId, type Size, type TreeShape } from './layout'
@@ -71,8 +71,8 @@ function calculate(gesture: Gesture, dx: number, dy: number, parentId: string | 
 }
 
 function target(element: EventTarget) {
-  if (!(element instanceof Element) || element.closest('button, input, textarea, select, label')) return
-  const handle = element.closest<HTMLElement>('.move-grip, .card-target, .draft-heading, .resize-handle')
+  if (!(element instanceof Element) || element.closest('button,input,textarea,select,label,a,pre,.message-text,.react-flow__handle,summary,[contenteditable=true]')) return
+  const handle = element.closest<HTMLElement>('.move-grip, .card-target, .draft-heading, .resize-handle, .tree-card, .material-card, .draft-node')
   const id = handle?.closest<HTMLElement>('.react-flow__node')?.dataset.id
   if (handle && id) return { id, handle, edge: handle.dataset.resize ?? '' }
 }
@@ -83,10 +83,30 @@ function target(element: EventTarget) {
 export function useCardGestures(geometry: Geometry, zoom: () => number, commit: (patch: Partial<View>) => void) {
   const active = useRef<Gesture | null>(null)
   const suppress = useRef(false)
+  const capture = useRef<HTMLElement | null>(null)
   const [live, setLive] = useState<Partial<View> | null>(null)
+  useEffect(()=>{
+    const abandon=()=>{
+      const gesture=active.current
+      if(!gesture)return
+      active.current=null
+      suppress.current=true
+      const node=capture.current
+      capture.current=null
+      if(node?.hasPointerCapture(gesture.pointer))node.releasePointerCapture(gesture.pointer)
+      setLive(null)
+    }
+    function escape(event:globalThis.KeyboardEvent){if(event.key==='Escape')abandon()}
+    window.addEventListener('blur',abandon)
+    window.addEventListener('keydown',escape)
+    return ()=>{
+      window.removeEventListener('blur',abandon)
+      window.removeEventListener('keydown',escape)
+    }
+  },[])
   function begin(id: string, edge: string, branch: boolean) {
     const positions = new Map<string, Point>()
-    const ids = edge ? [id] : geometry.group?.(id) ?? (branch ? branchIds(geometry.tree, id) : [id])
+    const ids = edge ? [id] : branch && geometry.tree.cards.some(n=>n.id===id) ? branchIds(geometry.tree,id) : geometry.group?.(id) ?? [id]
     for (const key of ids) {
       const point = geometry.positions.get(key)
       if (point) positions.set(key, point)
@@ -100,13 +120,14 @@ export function useCardGestures(geometry: Geometry, zoom: () => number, commit: 
     if (!hit) return
     event.preventDefault()
     hit.handle.setPointerCapture(event.pointerId)
+    capture.current=hit.handle
     active.current = { ...begin(hit.id, hit.edge, event.shiftKey), pointer: event.pointerId,
       start: { x: event.clientX, y: event.clientY }, moved: false }
   }
   function move(event: PointerEvent, finish = false) {
     const gesture = active.current
     if (!gesture || event.pointerId !== gesture.pointer) return
-    if (finish) active.current = null
+    if (finish) {active.current = null;capture.current=null}
     const dx = event.clientX - gesture.start.x, dy = event.clientY - gesture.start.y
     if (!gesture.moved && Math.hypot(dx, dy) < 3) return
     gesture.moved = true
@@ -118,7 +139,7 @@ export function useCardGestures(geometry: Geometry, zoom: () => number, commit: 
     } else setLive(patch)
   }
   function cancel(event: PointerEvent) {
-    if (active.current?.pointer === event.pointerId) { active.current = null; setLive(null) }
+    if (active.current?.pointer === event.pointerId) { active.current = null;capture.current=null;setLive(null) }
   }
   function onKeyDownCapture(event: KeyboardEvent) {
     const hit = target(event.target)

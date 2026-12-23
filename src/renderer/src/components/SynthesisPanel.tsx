@@ -10,11 +10,13 @@ import { nameOf, usable, type Canvas } from './useCanvas'
 
 export function SynthesisPanel({ canvas:c, org, workspace:w }: { canvas:Canvas; org:Organization; workspace:Workspace }) {
   const api = window.chatlas
+  const [ids,setIds] = useState(c.synthesisIds)
   const [operation,setOp] = useState(c.operation)
   const [method,setMethod] = useState<SynthesisInput['method']>(operation === 'Review now' ? 'model' : 'extract')
   const [model,setModel] = useState(org.model)
   const [prompt,setPrompt] = useState('')
   const [review,setReview] = useState<SynthesisReview>()
+  const [confirmed,confirm]=useState(false)
   const [title,setTitle] = useState('')
   const [text,setText] = useState('')
   const [error,setError] = useState('')
@@ -40,28 +42,43 @@ export function SynthesisPanel({ canvas:c, org, workspace:w }: { canvas:Canvas; 
     return () => clearInterval(timer)
   },[state,review])
   function move(i: number, n: number) {
-    const next = [...c.picked]
+    const next = [...ids]
     next.splice(n,0,...next.splice(i,1))
-    c.pick(next)
+    setIds(next)
   }
   function clear() {
+    confirm(false)
     if (stamp.current) void api.cancelCard(stamp.current)
     stamp.current = ''
     setReview(undefined); setError(''); setRetry(false); setParts(0); setText('')
   }
+  const removing=c.destructive!==undefined
+  const deletable=ids.filter(id=>c.graph?.cards[id] || c.drafts.prompt(id))
+  const cards=deletable.filter(id=>c.graph?.cards[id])
+  const drafts=ids.flatMap((id,index)=>{
+    const item=c.drafts.prompt(id)
+    return item?[{id,text:item.text,index}]:[]
+  })
+  const sources=ids.filter(c.eligible)
   async function run(step: 'Planning'|'Generating'|'Saving') {
     if (state) return
     setState(step); setError('')
     try {
       if (step === 'Saving' && review) {
-        const graph = unwrap(await api.saveCard({ stamp:review.stamp, title:title.trim(), text, box:c.box() }))
+        if (removing && (!confirmed || !deletable.length || c.destructive!==(c.graph?.revision ?? 0) ||
+          JSON.stringify(review.input.drafts ?? [])!==JSON.stringify(drafts))) {setError(issues.changed);return}
+        const graph = unwrap(await api.saveCard({ stamp:review.stamp, title:title.trim(), text, box:c.box(),
+          ...(removing && {remove:{ids:cards,...(drafts.length && {draftIds:drafts.map(d=>d.id)}),
+            expected:c.destructive!,confirmed:true as const}}) }))
+        if(removing) {c.drafts.batch(deletable,'delete',graph);c.pick([])}
         stamp.current = ''
         c.created(graph)
         return
       }
       const result = step === 'Generating' && review ? unwrap(await api.generateCard({ stamp:review.stamp,confirmed:true })) :
         unwrap(await api.synthesis({
-          conversationId:c.chat, sources:c.picked.map(id => refOf(c.items.get(id)!)), operation,
+          conversationId:c.chat, sources:ids.flatMap(id => c.items.has(id)?[refOf(c.items.get(id)!)]:[]), operation,
+          ...(drafts.length && {drafts}),
           ...(operation === 'Review now' && c.inspect && c.graph?.materials.find(m => m.id === c.inspect)?.kind === 'reviewer' &&
             { reviewer:refOf(c.items.get(c.inspect)!) }),
           ...(operation === 'Custom prompt' && { custom:prompt }), profileId:w.profileId, model:model || 'offline',
@@ -80,9 +97,11 @@ export function SynthesisPanel({ canvas:c, org, workspace:w }: { canvas:Canvas; 
       if (step === 'Generating') setRetry(true)
     } finally { setState('') }
   }
-  const sources = c.picked.map(id => c.items.get(id)).filter(i => !!i && usable(i))
   const cost = (content:string) => inputCost({ role:'user',content })
-  const total = sources.reduce((sum,item) => sum + (item ? cost('body' in item ? item.body : item.text) : 0),0)
+  const total=sources.reduce((sum,id)=>{
+    const item=c.items.get(id)
+    return sum+cost(item?('body' in item?item.body:item.text):c.drafts.prompt(id)!.text)
+  },0)
   const profile = review?.route?.profile ?? w.profile
   const batches = review?.batches.length ?? 0
   return <><div className="work-body">
@@ -95,20 +114,21 @@ export function SynthesisPanel({ canvas:c, org, workspace:w }: { canvas:Canvas; 
           {w.catalog?.models.map(m => <option key={m}>{m}</option>)}</select>}</div>
       {operation === 'Custom prompt' && <textarea aria-label="Custom prompt" value={prompt} onChange={e => setPrompt(e.target.value)} maxLength={4000}/>}
       <div className="time-buttons"><strong>{sources.length} sources · ~{total.toLocaleString()} input tokens</strong>
-        <select aria-label="Add source" value={extra} onChange={e => { c.toggle(e.target.value); setExtra('') }}>
+        <select aria-label="Add source" value={extra} onChange={e => { setIds([...ids,e.target.value]); setExtra('') }}>
           <option value="" disabled>Add source…</option>
-          {[...c.items].filter(([id,item]) => usable(item) && !c.picked.includes(id)).map(([id,item]) =>
+          {[...c.items].filter(([id,item]) => usable(item) && !ids.includes(id)).map(([id,item]) =>
             <option key={id} value={id}>{nameOf(item)}</option>)}</select></div>
-      <p>Only listed sources enter this job, in the order shown. Originals stay on the canvas. Decisions remain proposals.</p>
-      <div className="source-list">{c.picked.map((id,i) => {
+      <p>Only listed sources enter this job, in the order shown. {removing?'Review the originals before removal. Protected messages stay.':'Originals stay on the canvas.'} Decisions remain proposals.</p>
+      {!!drafts.length && <p>Unsent prompts supply their current text. Only the reviewed result and source labels are saved for these inputs.</p>}
+      <div className="source-list">{ids.map((id,i) => {
         const item = c.items.get(id)
-        return <div key={id}><details><summary>{nameOf(item)}{item && 'parentId' in item &&
+        return <div key={id}><details><summary>{c.label(id)}{item && 'parentId' in item &&
           ' · ' + (item.parentId ? 'After #' + (c.items.get(item.parentId) as { ordinal:number })?.ordinal : 'Root')}
           {c.selection.pinned.has(id) && ' · Pinned'}</summary>
-          {item && <pre>{'body' in item ? item.body : item.text}</pre>}</details>
+          <pre>{item?('body' in item ? item.body : item.text):c.drafts.prompt(id)?.text}</pre></details>
           <button aria-label={'Move source ' + (i+1) + ' up'} disabled={!i} onClick={() => move(i,i-1)}><ArrowUp/></button>
-          <button aria-label={'Move source ' + (i+1) + ' down'} disabled={i === c.picked.length-1} onClick={() => move(i,i+1)}><ArrowDown/></button>
-          <button aria-label={'Exclude source ' + (i+1)} onClick={() => c.toggle(id)}><X/></button></div>
+          <button aria-label={'Move source ' + (i+1) + ' down'} disabled={i === ids.length-1} onClick={() => move(i,i+1)}><ArrowDown/></button>
+          <button aria-label={'Exclude source ' + (i+1)} onClick={() => setIds(ids.filter(key=>key!==id))}><X/></button></div>
       })}</div>
       {method === 'extract' && <p>Local excerpts retain up to 540 characters per source. Choose model generation for analysis.</p>}
     </> : <>
@@ -124,6 +144,12 @@ export function SynthesisPanel({ canvas:c, org, workspace:w }: { canvas:Canvas; 
       {review.result && <>
         <input aria-label="Summary title" value={title} onChange={e => setTitle(e.target.value)} maxLength={160}/>
         <textarea aria-label="Reviewed summary" rows={9} value={text} onChange={e => setText(e.target.value)} maxLength={200000}/>
+        {removing && <div className="merge-removal">
+          <strong>Remove after saving</strong>
+          {deletable.map(id=><p key={id}>{c.label(id)}</p>)}
+          <p>{ids.length-deletable.length} protected messages stay. Undo restores the originals and removes the merged card.</p>
+          <label><input type="checkbox" checked={confirmed} onChange={e=>confirm(e.target.checked)}/>Confirm removal of these {deletable.length} originals</label>
+        </div>}
         <p>Estimated input · {total.toLocaleString()} before → {cost(text).toLocaleString()} after, plus framing and applicable pins.
           Review decisions and missing details. Saving makes no request.</p>
       </>}
@@ -132,12 +158,12 @@ export function SynthesisPanel({ canvas:c, org, workspace:w }: { canvas:Canvas; 
   </div>
   <footer><span role="status">{state || c.notice}{state === 'Generating' && ' · ' + parts + ' / ' + batches}</span>
     {review && state !== 'Generating' && <button disabled={!!state} onClick={clear}>Change sources</button>}
-    {!review ? <button className="primary" disabled={!sources.length || sources.length !== c.picked.length || !!state ||
+    {!review ? <button className="primary" disabled={!sources.length || (removing && !deletable.length) || sources.length !== ids.length || !!state ||
       (operation === 'Custom prompt' && !prompt.trim()) || (method === 'model' && (!model || !w.catalog?.models.includes(model)))}
       onClick={() => void run('Planning')}>Review inputs</button> :
       state === 'Generating' ? <button onClick={clear}>Stop</button> :
-      review.result ? <button className="primary" disabled={!text.trim() || !title.trim() || !!state || text.length > 200000}
-        onClick={() => void run('Saving')}>Save as summary node</button> :
+      review.result ? <button className="primary" disabled={!text.trim() || !title.trim() || !!state || text.length > 200000 || removing && !confirmed}
+        onClick={() => void run('Saving')}>{removing?'Save and remove originals':'Save as summary node'}</button> :
       <button className="primary" disabled={!!state} onClick={() => void run('Generating')}>
         {retry ? 'Retry remaining work' : 'Approve and generate'}</button>}
   </footer></>

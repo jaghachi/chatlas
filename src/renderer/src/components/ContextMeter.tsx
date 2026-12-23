@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
+import { MaterialContent } from './MaterialNode'
 import { ListCollapse, Pin, Sparkles } from 'lucide-react'
 import type { Catalog, ContextBudget, Result, Snapshot, TurnRequest, Tuning } from '../../../core/contracts'
 import { buildContext, inputCost, measuredPrefix } from '../../../core/conversations'
 import { inputBudget, framing } from '../../../core/capabilities'
+import { runtimeEstimate } from '../../../core/runtime'
 import { quotedMaterial } from '../../../core/graph'
 import type { RecallPlan } from '../../../core/library'
 import { planContext,recallQuery,withEvidence } from '../../../core/contextPlan'
@@ -33,6 +35,7 @@ export function ContextMeter({ snapshot, request, budget, review, disabled, reca
   review: () => void; disabled: boolean
 }) {
   const { messages, view, live } = snapshot
+  const materials=useContext(MaterialContent)?.versions ?? snapshot.graph?.materials
   const [local,setLocal] = useState<{ key:string; plan:RecallPlan }>()
   const recallKey = !live && budget && (recallActive || request.recall?.include?.length) && !request.recall?.disabled ?
     JSON.stringify([request,view.pinned,view.autoSummary,view.summaryMode,snapshot.graph?.revision,budget,recallActive]) : ''
@@ -42,7 +45,7 @@ export function ContextMeter({ snapshot, request, budget, review, disabled, reca
     // Debounce this local-only lookup. There is no provider access here.
     const timer = setTimeout(() => {
       try {
-        const evidence = request.materials?.map(ref => quotedMaterial(snapshot.graph!.materials.find(m => m.id===ref.id &&
+        const evidence = request.materials?.map(ref => quotedMaterial(materials?.find(m => m.id===ref.id &&
           m.revision===ref.revision)!,ref))
         const context = buildContext(messages,request,view,true,evidence)
         const { messages:prepared } = planContext(context,budget)
@@ -52,14 +55,14 @@ export function ContextMeter({ snapshot, request, budget, review, disabled, reca
       } catch { /* The send-time checks show any validation failure. */ }
     },180)
     return () => { active=false; clearTimeout(timer) }
-  },[recallKey])
+  },[recallKey,materials])
   const recalled = local?.key === recallKey ? local.plan : undefined
   const available = budget ? inputBudget(budget) : 0
   const plan = useMemo(() => {
     if (!budget || available <= 0 || live) return
     try {
       const evidence = request.materials?.map(ref => {
-        const card = snapshot.graph?.materials.find(c => c.id === ref.id && c.revision === ref.revision)
+        const card = materials?.find(c => c.id === ref.id && c.revision === ref.revision)
         if (!card) throw new Error('Revision changed')
         return quotedMaterial(card, ref)
       })
@@ -79,12 +82,18 @@ export function ContextMeter({ snapshot, request, budget, review, disabled, reca
         parts[group] += inputCost(m) - framing.message
         parts['Formatting and safety'] += framing.message
       })
-      return { ...plan, ai, estimate: measured.estimate + (recalled?.included.reduce((n,m) => n+m.estimate,0) ?? 0), parts, prefix }
+      const estimate = measured.estimate + (recalled?.included.reduce((n,m) => n+m.estimate,0) ?? 0)
+      if(request.runtime) {
+        const total=runtimeEstimate(combined,budget)
+        parts['Formatting and safety']+=Math.max(0,total-estimate)
+        return {...plan,ai,estimate:total,parts,prefix}
+      }
+      return { ...plan, ai, estimate, parts, prefix }
     } catch {
       // A partial draft may be invalid. Send always verifies independently.
       return
     }
-  }, [messages, view, request, budget, available, live, snapshot.graph,recalled])
+  }, [messages, view, request, budget, available, live, materials,recalled])
   if (!plan || !budget) return <div className="context-meter">
     {live ? 'Reply in progress…' : budget === undefined ? 'Checking context limit…' :
       budget && available <= 0 ? 'Reply limit exceeds the context window. Lower it in model settings.' : 'Context estimate unavailable'}

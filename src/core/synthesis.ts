@@ -5,7 +5,7 @@ import { inputBudget } from './capabilities'
 import { measureContext } from './conversations'
 import { check } from './errors'
 import { generate, summaryChunks, summaryInstruction } from './modelSummaries'
-import { type Geometry, type Graph, type SourceRef, type SynthesisInput, type SynthesisReview } from './graph'
+import { checkRemoval, type Geometry, type Graph, type MergeRemoval, type SourceRef, type SynthesisInput, type SynthesisReview } from './graph'
 
 const templates: Record<SynthesisInput['operation'],string> = {
   'Summarize into new node': summaryInstruction,
@@ -22,13 +22,14 @@ const templates: Record<SynthesisInput['operation'],string> = {
 interface Source { label: string; text: string }
 export interface SynthesisStore {
   policy(chat:string):string
+  revisionAt?(chat:string):number
   source(chat: string, ref: SourceRef): Source
   reviewCriteria(input:SynthesisInput):string
-  save(review: SynthesisReview, title: string, body: string, box: Geometry, digest: string): Graph
+  save(review: SynthesisReview, title: string, body: string, box: Geometry, digest: string, remove?:MergeRemoval): Graph
 }
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const asRows = (sources: Source[]) => sources.map(s => ({ ...s, role:'user' }))
-type Job = { review: SynthesisReview; key: string; controller?: AbortController; parts: string[]; guard?: () => void }
+type Job = { revision?:number; review: SynthesisReview; key: string; controller?: AbortController; parts: string[]; guard?: () => void }
 
 // One instance per trusted caller. Generation and saving are deliberately
 // separate so an edited result can be saved offline without another request.
@@ -48,11 +49,27 @@ export class Synthesis {
       check(size <= 8_000_000, 'budget')
       originals.push(source)
     }
+    if (input.drafts) {
+      check(!input.reviewer && !input.replace && input.operation!=='Review now' && input.operation!=='Compress branch','history')
+      const keys=new Set<string>()
+      let previous=-1
+      for (const {id,text,index} of input.drafts) {
+        check(index>previous && index<=originals.length && !keys.has(id),'duplicate')
+        check(text.trim() && text.length<=200000 && text.isWellFormed() && !text.includes('\0'),'draft')
+        size+=text.length
+        check(size<=8_000_000,'budget')
+        previous=index
+        keys.add(id)
+        originals.splice(index,0,{label:'Unsent prompt '+(index+1),text})
+      }
+    }
+    check(originals.length>0,'draft')
     return originals
   }
 
   async preview(input: SynthesisInput,guard?:() => void) {
     const policy = this.store.policy(input.conversationId)
+    const revision = this.store.revisionAt?.(input.conversationId)
     const checkScope = () => {
       guard?.()
       check(this.store.policy(input.conversationId)===policy,'changed')
@@ -76,7 +93,7 @@ export class Synthesis {
     const stamp = randomUUID()
     const review: SynthesisReview = { stamp, input, originals, instructions: directive, route, batches,
       result, expires: now + 10 * 60_000 }
-    this.jobs.set(stamp,{ review, key, parts: [], guard:checkScope })
+    this.jobs.set(stamp,{ revision,review, key, parts: [], guard:checkScope })
     return structuredClone(review)
   }
 
@@ -132,11 +149,12 @@ export class Synthesis {
 
   progress(stamp: string) { return this.current(stamp).parts.length }
 
-  save(stamp: string, title: string, text: string, box: Geometry) {
+  save(stamp: string, title: string, text: string, box: Geometry,remove?:MergeRemoval) {
     const job = this.current(stamp)
     check(job.review.result && !job.controller, 'consent')
     check(text.length <= 200000 && !!text.trim() && text.isWellFormed() && !text.includes('\0'),'draft')
-    const result = this.store.save(job.review,title,text,box,job.key)
+    if (remove) checkRemoval(job.review.input,remove,job.revision)
+    const result = this.store.save(job.review,title,text,box,job.key,remove)
     this.jobs.delete(stamp)
     return result
   }

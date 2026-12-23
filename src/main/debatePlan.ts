@@ -70,7 +70,13 @@ export class DebatePlans {
         add({ label:'#'+m.ordinal+' · '+m.role,text:m.text,source:refOf(m) })
       }
     }
-    for (const source of input.sources) {
+    for (const [index,source] of input.sources.entries()) {
+      if ('text' in source) {
+        // Matching the launch consent seals this exact quote in the run.
+        // No message, material or durable lookup for the unsent editor exists.
+        add({ source:{id:source.id,prompt:true},label:'Unsent prompt '+(index+1),text:source.text })
+        continue
+      }
       if (!source.revision && source.id===origin && !branch) {
         const role=db.prepare('SELECT role FROM messages WHERE conversationId=? AND id=?').get(chat,origin)?.role
         if (role==='user' && this.store.graph.source(chat,source,data).text===question) continue
@@ -159,7 +165,7 @@ export class DebatePlans {
     return entry
   }
   references(setup:Setup) {
-    const refs:SourceRef[]=setup.context.filter(c=>!c.memory).map(c=>({ ...c.source,fixed:true }))
+    const refs:SourceRef[]=setup.context.flatMap(c=>!c.memory && 'revision' in c.source?[{ ...c.source,fixed:true as const }]:[])
     const { origin }=setup.input
     if (origin && !refs.some(r=>r.id===origin)) refs.push({ id:origin,revision:0 })
     return refs
@@ -173,7 +179,7 @@ export class DebatePlans {
         const db=this.store.library.db
         check(db.prepare("SELECT 1 FROM memory WHERE id=? AND revision=? AND status='accepted'")
           .get(item.memory.id,item.memory.revision) && !restricted(db,item.memory.id),'restricted')
-      } else this.store.graph.source(chat,{ ...item.source,fixed:true })
+      } else if ('revision' in item.source) this.store.graph.source(chat,{ ...item.source,fixed:true })
     }
   }
 }

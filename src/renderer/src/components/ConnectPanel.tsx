@@ -2,52 +2,58 @@ import { useState } from 'react'
 import { inputCost } from '../../../core/conversations'
 import type { Link } from '../../../core/graph'
 import { draftId } from './layout'
-import { nameOf, usable, type Canvas } from './useCanvas'
+import { nameOf, type Canvas } from './useCanvas'
 
 export function ConnectPanel({ canvas:c }: { canvas:Canvas }) {
   const { old } = c.cable
+  const local=old && !('order' in old)?old:undefined
+  const saved=old && 'order' in old?old:undefined
   const [source,from] = useState(c.cable.source ?? c.picked[0] ?? '')
-  const [target,to] = useState(c.cable.target ?? c.picked[1] ?? draftId)
+  const [target,to] = useState(c.cable.target ?? c.picked[1] ?? c.drafts.active)
   const [kind,setKind] = useState<Link['kind']>(old?.kind ?? (c.graph?.materials.find(m => m.id === target)?.kind === 'reviewer' ? 'reviewer' : 'context'))
-  const [order,setOrder] = useState(old?.order ?? c.graph?.links.length ?? 0)
-  const [fixed,fix] = useState(old?.fixed)
+  const [order,setOrder] = useState(saved?.order ?? c.graph?.links.length ?? 0)
+  const [fixed,fix] = useState(saved?.fixed ?? (local?.ref?.fixed ? local.ref.revision:undefined))
   const [enabled,enable] = useState(old?.enabled ?? true)
-  const [instruction,trust] = useState(false)
+  const [instruction,trust] = useState(!!local?.ref?.instruction)
   const item = c.items.get(source)
-  const destination = c.items.get(target)
-  const draft = target === draftId
+  const draft = target === draftId || !!c.drafts.prompt(target)
+  const version = fixed ? c.versions.find(m=>m.id===source && m.revision===fixed) : item
+  const text = version ? 'body' in version ? version.body : version.text : c.drafts.prompt(source)?.text
   const pinned = c.selection.pinned.has(source)
-  const existing = draft && c.included(source)
-  const prompt = source === c.selection.promptId
-  const cost = !item || kind !== 'context' || !enabled ? 0 : inputCost({ role:'user',content:'body' in item ? item.body : item.text })
+  const existing = draft ? c.drafts.links.find(l=>l.source===source && l.target===target) : undefined
+  const cutting = old ?? existing
+  const prompt = target===draftId && source===c.main.selection.promptId
+  const problem = source && target ? c.invalid(source,target,old,kind) : ''
+  const cost = !text || kind !== 'context' || !enabled ? 0 : inputCost({ role:'user',content:text })
   const options = [...c.items.values()].filter(m => !('status' in m) || m.status === 'completed')
     .map(m => <option key={m.id} value={m.id}>{nameOf(m)}</option>)
+  const prompts=c.drafts.board.prompts.filter(p=>!p.sending && !p.archived)
+    .map(p=><option key={p.id} value={p.id}>{c.label(p.id)}</option>)
   function apply() {
-    if (!item) return
-    if (draft) { c.attach(item,true,fixed,instruction); c.close(); return }
-    void c.editGraph({ op:'wire', id:old?.id, link:{ source,target,kind,enabled,order,
-      ...(fixed !== undefined && kind === 'context' ? { fixed } : {}) } }).then(c.close).catch(c.report)
+    void c.wire(source,target,old,{kind,enabled,order,fixed,instruction}).then(ok=>{ if(ok)c.close() }).catch(c.report)
   }
   return <><div className="work-body">
     <label>Source<select aria-label="Link source" value={source} onChange={e => { from(e.target.value); fix(undefined); trust(false) }}>
-      <option value="" disabled>Choose a card</option>{options}</select></label>
+      <option value="" disabled>Choose a card</option>{prompts}{options}</select></label>
     <label>Target<select aria-label="Link target" value={target} onChange={e => {
-      to(e.target.value); if (e.target.value === draftId) { setKind('context'); enable(true) }
+      to(e.target.value)
     }}>
-      {!old && <option value={draftId}>Current draft · This session</option>}{options}</select></label>
-    <label>Relationship<select aria-label="Link kind" value={kind} disabled={draft} onChange={e => setKind(e.target.value as Link['kind'])}>
+      <option value={draftId}>Current draft · This session</option>{prompts}{options}</select></label>
+    <label>Relationship<select aria-label="Link kind" value={kind} onChange={e => setKind(e.target.value as Link['kind'])}>
       <option value="context">Context</option><option value="reference">Reference</option><option value="reviewer">Reviewer watch</option>
     </select></label>
-    {!draft && <div className="time-buttons"><label>Order<input type="number" min={0} value={order} onChange={e => setOrder(+e.target.value)}/></label>
-      <label><input type="checkbox" checked={enabled} onChange={e => enable(e.target.checked)}/>Enabled</label></div>}
+    <div className="time-buttons">{!draft && <label>Order<input type="number" min={0} value={order} onChange={e => setOrder(+e.target.value)}/></label>}
+      <label><input type="checkbox" checked={enabled} onChange={e => enable(e.target.checked)}/>Enabled</label></div>
     {item && kind === 'context' && 'kind' in item && <>
       <label><input type="checkbox" checked={fixed !== undefined} onChange={e => fix(e.target.checked ? item.revision : undefined)}/>
         {fixed ? 'Keep v' + fixed : 'Follow current revision on use'}</label>
       {draft && item.kind === 'instruction' && item.trusted && <label><input type="checkbox" checked={instruction}
         onChange={e => trust(e.target.checked)}/>Enable my instruction for this draft</label>}
     </>}
-    <strong>{nameOf(item)} → {draft ? 'Current draft' : nameOf(destination)}</strong>
-    <p>{kind === 'context' ? item && 'kind' in item ? item.kind : 'Full message' : kind} · ~{cost} tokens before formatting · This conversation</p>
+    <strong>{source?c.label(source):'Choose source'} → {c.label(target)}</strong>
+    {problem && <p role="alert">{problem}</p>}
+    {c.drafts.prompt(source) && kind==='context' && !text?.trim() && <p>Pending prompt. Fill it in before sending.</p>}
+    <p>{kind === 'context' ? item && 'kind' in item ? item.kind : 'Full message' : kind} · {fixed && !version?'Check version':'~'+cost+' tokens before formatting'} · This conversation</p>
     {kind === 'reviewer' ? <p>Choose a completed branch message as source and a reviewer card as target. Reviews run only on request.</p> :
       kind === 'reference' ? <p>Navigation only. This connection never adds input.</p> :
       !draft ? <p>Use this connection explicitly on a new follow-up. Recorded inputs stay unchanged.</p> :
@@ -57,8 +63,7 @@ export function ConnectPanel({ canvas:c }: { canvas:Canvas }) {
   </div>
   <footer>
     {pinned && <button onClick={() => c.selection.pin(source)}>Unpin</button>}
-    {(old || (existing && !prompt && !pinned)) && <button onClick={() => void c.cut([old?.id ?? 'context-' + source]).then(c.close).catch(c.report)}>Cut link</button>}
-    <button className="primary" disabled={!item || !target || target === source || (kind === 'context' && !usable(item)) ||
-      (draft && (pinned || prompt || c.selection.disabled))} onClick={apply}>{old ? 'Update link' : draft ? 'Attach to draft' : 'Save link'}</button>
+    {cutting && <button onClick={() => void c.cut([cutting.id]).then(c.close).catch(c.report)}>Cut link</button>}
+    <button className="primary" disabled={!source || !target || !!problem || (!draft && (!Number.isSafeInteger(order) || order<0))} onClick={apply}>{old ? 'Update link' : draft ? 'Attach to draft' : 'Save link'}</button>
   </footer></>
 }

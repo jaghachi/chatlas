@@ -8,6 +8,15 @@ test('npm, the root lockfile and Electron agree on the Chatlas identity', () => 
   const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
   assert.equal(manifest.name, 'chatlas')
   assert.equal(manifest.productName, 'Chatlas')
+  const fork = 'https://github.com/jaghachi/chatlas'
+  assert.equal(manifest.homepage, fork + '/tree/work')
+  assert.equal(manifest.repository.url, fork + '.git')
+  for (const file of ['README.md', 'docs/index.html']) {
+    const source = readFileSync(file, 'utf8')
+    assert.ok(source.includes(manifest.homepage))
+    assert.ok(source.toLowerCase().includes('https://github.com/kaleab-ayenew/chatvas'))
+    assert.doesNotMatch(source, /jaghachi\/chatvas/i)
+  }
   assert.equal(lock.name, manifest.name)
   assert.equal(lock.packages[''].name, manifest.name)
 })

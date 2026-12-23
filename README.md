@@ -12,7 +12,7 @@ Branch from any completed reply, compare answers side by side and choose what th
 
 Use a desktop session and [Node.js 24](https://nodejs.org/) (24.15.0 or newer in the 24.x line) with npm. The current [source checks](docs/chatlas/PROGRESS.md) use npm 12.2.3. For the optional hub, use Node.js 24.24.0.
 
-Check out the [`work` branch](https://github.com/jaghachi/chatvas/tree/work) of the `chatvas` repository. Run these commands from its root.
+Check out the [`work` branch](https://github.com/jaghachi/chatlas/tree/work) of the `chatlas` repository. Run these commands from its root.
 
 ```sh
 npm install
@@ -77,17 +77,27 @@ Open **Settings → Connections → Manage accounts**. You can also choose **Add
 
 Choose the connection and model for your **next** reply. Selecting a remote profile looks up available models. That lookup sends no messages and generates no reply. The picker uses account-listed ChatGPT models or API models with evidence of Responses support. It excludes models with explicit streaming or text incompatibilities. ChatGPT plan and API key connections have separate catalogs and limits. Leave secrets out of profile names and chat messages. Chatlas accepts API keys through the connection form and does not read them from the environment.
 
-**Send**, Enter, **Answer again**, **Regenerate** and **Retry** send immediately to the selected connection unless the request uses an AI summary. For a remote connection, OpenAI receives the prompt, selected history and any applicable instructions, including inherited folder instructions and notes. Checked local replies can be shared this way. Use the **Preview context** eye button to inspect the exact request, destination and estimated size. Requests with AI summaries always pause for review.
+On a direct connection **Send**, Enter, **Answer again**, **Regenerate** and **Retry** can send immediately. AI summaries, shared evidence requiring consent and remote agent requests pause for review. For a remote connection, OpenAI receives the prompt, selected history and any applicable instructions, including inherited folder instructions and notes. Checked local replies can be shared this way. Use the **Preview context** eye button to inspect the exact request, destination and estimated size. Requests with AI summaries always pause for review.
 
 For example, ask a question locally, select the API profile and click **Regenerate** on the local answer. Select the original local answer in the tree, choose the ChatGPT account and type a follow-up. Its preview should contain the original question, local answer and follow-up. Returning to the API reply starts a different path.
 
 If a grant expires, select the same registered account in settings and sign in again. **Sign out** stops that account’s active replies and attempts to revoke its renewable session. If revocation cannot be confirmed, disconnect the matching application in ChatGPT settings. Older grants may still show the original registration name. Removing a key or signing out preserves previous messages and their model labels.
 
+## Run a prompt with Codex
+
+On the standalone desktop, open **Model → Agent runs → Codex** in the main composer or a floating prompt. Choose a local project directory. If needed, sign in to the official [Codex CLI](https://developers.openai.com/codex/cli/) separately with ChatGPT and press **Recheck**. Discovery uses the locally installed [Codex App Server](https://developers.openai.com/codex/app-server/) over standard input and output. Chatlas never installs it. A missing installation or incompatible settings leave direct chat available.
+
+1. Select a visible **Codex model** and its **Reasoning effort**. A fixed effort is read-only. If the runtime omits the context window, enter a verified value in tokens. The override is specific to the Codex account, project and model.
+2. Press **Send** or Enter to review the directory, model, plan usage, read-only policy, retained turns and exact new input. **Run Codex** authorizes dispatch. The CLI can save session history and send data to OpenAI. Its internal instructions and tool use can add tokens.
+3. Approve or deny a proposed additional project-file read in the desktop dialog. Shell commands, edits, tool networking, external MCP servers and unsupported requests are blocked on this route. Use **Stop** to interrupt. Check partial output before making another attempt. **Disconnect Codex** ends the local session. **Direct chat** returns the composer to its ordinary connection.
+
+The runtime only reuses verified, authorized history. Branching can fork through a specific turn. Changed inputs, permissions or a restart require a fresh thread. If runtime history disagrees with the review, the request stops for a new review. Saved personalities, direct OAuth, API keys and the separately configured Chatlas MCP bridge stay independent.
+
 ## Organize and import conversations
 
 Use **New folder** in the sidebar to group chats. Drag a conversation into a folder, or open its **Organize** menu to move it, add tags, mark it as a favorite, pin it in the sidebar, archive it or move it to trash. Use the conversation filter to find and restore archived or trashed chats. A sidebar pin affects ordering. A message pin changes what goes to the model.
 
-Folder instructions and notes are sent with prompts in that folder and its subfolders. **Ignore parent folder context and defaults** starts a new inheritance boundary. Model preferences apply from global to folder, chat and then branch, with more specific settings taking priority.
+The ordinary branch composer includes folder instructions and notes in that folder and its subfolders. **Ignore parent folder context and defaults** starts a new inheritance boundary. Model preferences apply from global to folder, chat and then branch, with more specific settings taking priority.
 
 Open **Settings → Data**. Select a project when importing local ChatGPT ZIP or JSON files or Chatlas data. Review the preview, conflicts, skipped records and target before applying. Imports preserve supported branches and avoid duplicate nodes on repeat import. Unsupported or ambiguous fragments are separate from normal chat. Pick a main path for imported history before relying on automatic path recall.
 
@@ -95,10 +105,16 @@ Projects control recall and sharing. Unassigned starts private. Use Memory to pr
 
 ## Connect ideas on the canvas
 
+- **Alt + right-click** on blank space places an independent root prompt at the pointer and focuses the editor. Repeat to write another. Each floating editor keeps its own model and generation settings. It starts without folder text, inherited instructions, branch history or automatic project recall. Conversation pins still apply. Use **Tune** to add instructions to this prompt. **New prompt** on the canvas toolbar is the keyboard and touch alternative. **New note** saves a separate note.
+- Drag a bottom handle to a card body or its top handle to attach it. Drop on blank space to create a connected prompt. Empty prompt sources stay pending until filled in. A saved message stays unchanged. Select its incoming wire and choose **Follow-up** to use that input in a new prompt.
+- Select a wire to change its type, disable it, inspect it, or detach with **×**. Navigation references contribute zero tokens. Drag either end to reconnect. Delete or Backspace removes a focused editable wire. **Cut links** previews crossings and skips protected ancestry. Press Escape to cancel, or release to cut once. Check pins separately.
+- Left-drag the background to select intersecting cards. **Ctrl/Cmd-click** toggles individual cards. Two or more show the toolbar. **Explore** opens a prompt with the selection. **Merge Summary** keeps the originals. **Merge & Delete** requires reviewing the result and confirming the eligible originals. **More** offers analysis, Debate, grouping, alignment, export and selection-only actions. Click blank space or press Escape to clear.
+- **Ctrl/Cmd+Z** and **Ctrl/Cmd+Shift+Z** undo and redo canvas edits outside text fields. A linked prompt creation or a grouped cut takes one undo. Unsent prompts and their links live in this session. Sending a prompt, approving a debate, exporting text or saving a reviewed summary can retain the text you explicitly included.
+
 - **Timeline** or **Ctrl+Shift+T** opens the chronological rail. Filter by time, locate a card, open it and return to the original view. Locating a message keeps your current reply target and draft.
 - **Cards** or **Ctrl+Shift+M** lets you create material, add a document or extract a passage. Use a frame to organize cards. Select material and choose **Synthesize** to compare the original inputs, the local or model-generated draft and your edits before saving a reusable card. An edited source can mark a derived item stale. Inspect the saved request and review the cost before refreshing a selection.
 - To shorten a branch, inspect a completed message and choose **Compress branch**. Review and save the summary. **Fold originals** changes the display. **Replace branch input · Keep pins** changes the draft context. If the selected reply is folded, its minimap marker reveals the original until you return.
-- Use the context overlay to wire an approved revision into a draft. A cut only removes editable links. Inspect the checklist and preview before sending. Moving, folding or marking cards in time never authorizes a generation.
+- Manual wires are always visible. Use **Context connections** for inherited inputs and provenance. **Cards → Connect** provides keyboard access to endpoints and saved revisions. Inspect the checklist and preview before sending. Moving, folding or marking cards in time never authorizes a generation.
 - In **Settings → Tools**, enable a project, approve specific tools and pair an optional client. Read the [permission and MCP guide](docs/chatlas/TOOLS.md) before trusting an executable or sharing a branch.
 - Under **Agents**, save personalities, agents and group revisions. Compare two sibling answers or use the **Start debate** button on a message to review the group, models, context, limits and planned exchanges before a five-round debate. Open **Debates** to inspect a participant's contribution, see disagreement, or continue with just a reviewed excerpt. A proposal requires separate approval to change any external resource.
 
@@ -155,7 +171,8 @@ Chatlas keeps the latest reviewed summary set per editor for up to ten minutes. 
 - Drag a grip or card header to move one node, including the first message and the draft. **Shift + drag** moves a branch with all descendants, even folded ones. On a focused grip, use arrow keys to move and Alt for finer steps.
 - Drag an edge or corner to resize. A width-only change keeps automatic height. A fixed height scrolls as text arrives. Focus the lower-right handle and use arrow keys to resize by keyboard. **Reset size** restores automatic sizing.
 - **Auto-organize** lays out the tree from top to bottom. Use the adjacent arrow and **Selected branch** to arrange only the selected subtree. **Undo layout** restores the previous positions. These actions preserve conversation content, context, folds and sizes.
-- Drag the background to pan. **Center node** centers the selected message at the current zoom. **Fit to view** shows the visible tree. On the minimap, the teal outline marks the selection and the orange **Input** dot follows the current draft. Click orange to center the input and resume typing, or teal to return to the selected message. Both markers support Enter and Space and preserve the draft, reply target and context.
+- Right-drag or middle-drag the background to pan. Use the wheel to zoom. **Fit to view** shows the visible tree.
+- Click a card body to select it without changing your reply branch. The teal minimap marker and **Center node** return to the selected card or group. The orange **Input** dot follows the newest prompt or branch draft. Sending the newest prompt returns Input to the main draft. **Branch here** moves Input to that branch even if older prompts are still open. Click orange to resume typing without changing your selection. Both markers support Enter and Space.
 
 Each conversation can have one active reply. You can inspect another branch, switch conversations or change the next model while it streams. Unsent drafts stay attached to their original conversation and target during the session. Closing the app discards unsent drafts.
 
@@ -171,7 +188,7 @@ With external networking disconnected and loopback available, refresh models, se
 - Selection, message order, attempts, historical models and canvas preferences survive restart. A forced shutdown can lose the newest uncheckpointed text. On restart the app marks abandoned replies **Interrupted**. It never resends an uncertain request. Resolve **Retry save** before closing to keep an unsaved result.
 - Credentials are stored separately under `credentials` using Electron’s OS-backed `safeStorage`. With **Session-only credentials**, secrets stay in memory and must be entered again after quitting. This includes Linux systems offering only `basic_text`. Account labels, registration IDs and the host identifier survive sign-out so the app can recognize a returning account.
 - The local partition stores appearance, canvas defaults, provider choices and model preferences. The app leaves legacy webview session data untouched. ChatGPT authorization uses your system browser and grants no access to your ChatGPT website history.
-- The renderer uses bundled assets, blocks remote loads and treats Markdown as untrusted. The app has no analytics sender. The trusted owner contacts providers. OpenAI Responses uses `store: false`. Each selected provider’s own policies apply. External tools and paired clients are opt-in.
+- The renderer uses bundled assets, blocks remote loads and treats Markdown as untrusted. The app has no analytics sender. The trusted owner contacts providers. Direct OpenAI Responses requests use `store: false`. Local Codex sessions have separate history and provider settings. Each selected provider’s own policies apply. External tools and paired clients are opt-in.
 
 ## Troubleshooting
 
@@ -190,20 +207,21 @@ npm run test:dev
 npm run build
 npm run test:desktop
 npm run test:performance
+npm run test:journey
 git diff --check
 ```
 
 - TypeScript runs in strict mode. The unit and integration tests use temporary databases, synthetic requests and local authentication fixtures. They require no provider credentials.
 - `test:dev` runs `npm run dev` with the original package identity and then twice as Chatlas. It redirects Electron’s application data to a disposable home and checks the workspace, preferences and a synthetic credential across restarts.
 - `build` checks types and compiles the source into `out/`. The desktop and performance suites run that code in the development Electron runtime with temporary profiles. Their loopback fixture needs **port 11434 to be free**. Run them separately from any real Ollama server.
-- After the build, `npm run test:journey` exercises a complete synthetic workspace through restart, branch review, disclosure, debate, host handoff and offline restore. The [performance report](docs/chatlas/PERFORMANCE.md) gives reproduction commands for the separate large workloads.
+- After the build, `npm run test:journey` exercises a complete synthetic workspace through restart, branch review, disclosure, debate, host handoff and offline restore. It also exercises direct canvas input, a simulated Codex permission request and a restart without replay. The Codex tests use a local protocol fixture and require no signed-in account. The [performance report](docs/chatlas/PERFORMANCE.md) gives reproduction commands for the separate large workloads.
 - For an optional live check with an offline Ollama server, set `CHATLAS_TEST_MODEL` to an installed chat model such as `qwen2.5:0.5b`. Optionally set `CHATLAS_TEST_SECOND_MODEL` to check model switching after restart. Run `npm run test:ollama` separately. The test sends synthetic prompts to that local server.
 
 ## Architecture
 
-In standalone mode Electron main owns the TypeScript turn engine, `node:sqlite` archive, credential vault and provider connections. In hub mode, signed local clients ask the foreground owner to run the same operations. The desktop vault stays on the desktop. A sandboxed preload exposes a fixed set of operations and a change subscription through `window.chatlas`. The main process checks the sending window, frame, document and payload. Schema 10 preserves the per-connection catalog cache and adds material revisions, project access, portable sources, tool approvals, agent versions, peer runs and ownership records. Upgrades create and verify a pre-migration SQLite copy. See [recovery steps](docs/chatlas/PROGRESS.md#migration-recovery). A temporary discovery failure can reuse validated metadata for up to 24 hours. Local generation still requires a live runtime check.
+In standalone mode Electron main owns the TypeScript turn engine, `node:sqlite` archive, credential vault and provider connections. In hub mode, signed local clients ask the foreground owner to run the same operations. The desktop vault stays on the desktop. A sandboxed preload exposes a fixed set of operations and a change subscription through `window.chatlas`. The main process checks the sending window, frame, document and payload. Schema 11 adds a separate record for each Codex attempt's thread, turn and branch. It retains the per-connection catalog cache, material revisions, project access, portable sources, tool approvals, agent versions, peer runs and ownership records. Upgrades create and verify a pre-migration SQLite copy. See [recovery steps](docs/chatlas/PROGRESS.md#migration-recovery). A temporary discovery failure can reuse validated metadata for up to 24 hours. Local generation still requires a live runtime check.
 
-React Flow renders separate prompts, replies and a draft. The [custom layout](src/renderer/src/components/layout.ts) reserves space for subtrees and positions cards from the roots down. Folding changes visibility while keeping hidden descendants available for branch moves and context selection.
+React Flow renders separate prompts, replies, the branch draft and independent unsent editors. The [custom layout](src/renderer/src/components/layout.ts) reserves space for subtrees and positions cards from the roots down. Folding changes visibility while keeping hidden descendants available for branch moves and context selection.
 
 The renderer's meter and the main process use the same [context planner](src/core/contextPlan.ts). Main rebuilds the request against the archive and verifies the selected destination, review and budget before sending. Quick excerpts run locally. AI summaries require source approval and final review. The [Phase 1 report](docs/phase-1-verification.md) records the earlier three-connection implementation.
 

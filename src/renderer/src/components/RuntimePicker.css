@@ -1,0 +1,24 @@
+.draft-node:has(.runtime-picker) .welcome {display:none}
+.draft-node[data-fixed=false]:has(.runtime-picker) {max-height:calc(var(--card-limit) + 204px)}
+.runtime-picker { margin:10px 16px 4px; padding:10px 12px; border-radius:12px; background:var(--faint);
+  color:var(--secondary); font-size:12px; border:var(--line); }
+.run-top { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.run-top strong { font-size:14px; color:var(--text); }
+.run-top svg { width:15px; height:15px; color:var(--accent); }
+.run-spacer { flex:1; }
+.run-top button,.composer-tools .runtime-direct { padding:4px; font-size:12px; color:var(--accent); gap:4px; }
+.run-path { overflow:hidden; text-overflow:ellipsis; white-space:normal; overflow-wrap:anywhere; text-align:left; margin:5px 0; }
+.run-path summary { cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.run-fields { display:grid; grid-template-columns:1.25fr 1.15fr 1fr; gap:9px; margin-top:10px; }
+.run-fields label { display:grid; gap:4px; min-width:0; }
+.run-fields select,.run-fields input { border:var(--line); border-radius:7px; background:var(--surface);
+  color:var(--text); font-size:12px; min-width:0; width:100%; height:31px; padding:4px 6px; text-overflow:ellipsis; }
+.runtime-picker p { line-height:1.5; margin-top:6px; }
+.runtime-picker select:focus-visible,.runtime-picker input:focus-visible { outline:2px solid var(--accent) }
+.runtime-detail { overflow-wrap:anywhere; }
+.runtime-split { color:var(--accent); font-size:14px; margin-bottom:10px; }
+@container (width < 465px) {
+  .run-fields {grid-template-columns:1fr 1fr}
+  .run-fields label:first-child {grid-column:span 2}
+  .runtime-picker {margin-inline:10px}
+}

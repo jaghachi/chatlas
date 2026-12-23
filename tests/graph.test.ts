@@ -17,7 +17,7 @@ import { Turns } from '../src/core/turns'
 import { SQLiteStore } from '../src/main/storage'
 import { migrate } from '../src/main/storage/schema'
 import { verifyDatabase } from '../src/main/storage/migrations'
-import { request, route, temporary } from './helpers'
+import { pending, request, route, temporary } from './helpers'
 
 const box = { x: 555, y: -40, width: 368, height: 204 }
 function fixture(t: TestContext) {
@@ -155,6 +155,36 @@ test('VG-03 atomic cut, invalid reconnection, cycle prevention, ownership, undo 
   const after = edit({ op: 'undo' })
   assert.deepEqual(reopen().graphState(id),after)
   assert.deepEqual(reopen().graphState(id),after)
+})
+
+test('removing a message from the canvas preserves ancestry, context, links and frozen inputs across undo and reopen', async t => {
+  const { store, id, edit, note, turns, reopen } = fixture(t)
+  const input = request(id)
+  const run = await turns.start({ ...input,stamp:(await turns.preview(input)).stamp,operationId:randomUUID() })
+  await t.waitFor(() => assert.ok(!store.hasOpen(id)))
+  const saved = store.read(id)
+  const prompt = saved.messages[0]!.id
+  const sent = store.graph.sent(id,run.answerId)
+  const follow = request(id,run.answerId,'Continue')
+  const before = await turns.preview(follow)
+  const card = note('Notes')
+  const connected = edit({ op:'wire',link:{ source:prompt,target:card.id,kind:'reference',enabled:true,order:0 } })
+  const remove = { op:'messageVisibility' as const,id:prompt,hidden:true }
+  assert.throws(() => store.editGraph({ conversationId:store.create(),expected:0,edit:remove }),{ issue:'history' })
+  assert.throws(() => edit({ ...remove,id:card.id }),{ issue:'history' })
+  assert.throws(() => edit(remove,connected.revision-1),{ issue:'changed' })
+  const removed = edit(remove)
+  assert.deepEqual(removed.hiddenMessages,[prompt])
+  assert.deepEqual(removed.links,connected.links)
+  assert.deepEqual(store.read(id),saved)
+  assert.deepEqual(store.graph.sent(id,run.answerId),sent)
+  assert.deepEqual((await turns.preview(follow)).messages,before.messages)
+  assert.equal(edit(remove).revision,removed.revision)
+  assert.equal(edit({ op:'undo' }).hiddenMessages,undefined)
+  assert.deepEqual(edit({ op:'redo' }).hiddenMessages,[prompt])
+  assert.equal(edit({ ...remove,hidden:false }).hiddenMessages,undefined)
+  edit({ op:'undo' })
+  assert.deepEqual(reopen().graphState(id).hiddenMessages,[prompt])
 })
 
 test('VG-04 and VG-06 selected passages only, no transitive content, stale revisions and exact historical inputs', async t => {
@@ -365,4 +395,143 @@ test('VG-06 a reviewer is opt-in, bound to its watch and unable to consume its o
   await assert.rejects(service.generate(another.stamp,true),{ issue:'denied' })
   assert.equal(calls.length,2)
   assert.equal(store.read(id).messages.length,2)
+})
+
+test('Canvas-02 · session prompts enter the reviewed snapshot once and never become fabricated messages',async t=>{
+  const {id,turns,store,note,calls}=fixture(t)
+  const card=note('Quote')
+  const draft={id:'prompt-'+randomUUID(),text:'UNSENT_MARKER'}
+  const placement={id:'prompt-'+randomUUID(),x:71,y:-20,width:490,height:235}
+  const req={...request(id),materials:[refOf(card)],draftSources:[draft],placement,sourceOrder:[draft.id,card.id]}
+  const review=await turns.preview(req)
+  assert.equal(review.messages.length,3)
+  assert.match(review.messages[0]!.content,/UNSENT_MARKER/)
+  assert.equal(store.read(id).messages.length,0)
+  await assert.rejects(turns.preview({...req,draftSources:[{...draft,text:' '}]}),{issue:'draft'})
+  await assert.rejects(turns.preview({...req,draftSources:[{...draft,id:placement.id}]}),{issue:'cycle'})
+  await assert.rejects(turns.preview({...req,draftSources:[draft,draft]}),{issue:'duplicate'})
+  await assert.rejects(turns.start({...req,draftSources:[{...draft,text:'changed'}],stamp:review.stamp,operationId:randomUUID()}),{issue:'changed'})
+  const ref=await turns.start({...req,stamp:review.stamp,operationId:randomUUID()})
+  await t.waitFor(()=>assert.ok(!store.hasOpen(id)))
+  assert.equal(calls.length,1)
+  assert.equal(JSON.stringify(calls[0]).split('UNSENT_MARKER').length,2)
+  const {messages,view}=store.read(id)
+  assert.equal(messages.length,2)
+  assert.deepEqual(view.positions[messages[0]!.id],{x:71,y:-20})
+  assert.equal(messages[1]!.parentId,messages[0]!.id)
+  assert.deepEqual(store.graph.sent(id,ref.answerId)?.messages,review.messages)
+})
+
+test('Canvas-04 · reviewed destructive merge and grouped actions are guarded and reversible',async t=>{
+  const {id,store,note,edit,connections,filename}=fixture(t)
+  const a=note('A'),b=note('B'),other=note('Keep')
+  const synthesis=new Synthesis(store.graph,connections)
+  const input={conversationId:id,profileId:'ollama',model:route.model,operation:'Synthesize' as const,
+    method:'extract' as const,sources:[a,b].map(refOf)}
+  const review=await synthesis.preview(input)
+  const remove={ids:[a.id,b.id],expected:store.graph.head(id).revision,confirmed:true as const}
+  assert.throws(()=>synthesis.save(review.stamp,'Merge','Summary',box,{...remove,ids:[other.id]}))
+  edit({op:'arrange',moves:[{id:other.id,box:{...box,x:45}}]})
+  assert.throws(()=>synthesis.save(review.stamp,'Merge','Summary',box,remove),{issue:'changed'})
+  const before=store.graphState(id)
+  remove.expected=before.revision
+  const fresh=await synthesis.preview(input)
+  {
+    using db=new DatabaseSync(filename)
+    db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON activity BEGIN SELECT RAISE(ABORT,'test failure'); END")
+    assert.throws(()=>synthesis.save(fresh.stamp,'Merge','Summary',box,remove))
+    db.exec('DROP TRIGGER fail_save')
+  }
+  assert.deepEqual(store.graphState(id),before)
+  const after=synthesis.save(fresh.stamp,'Merge','Summary',box,remove)
+  assert.equal(after.materials.length,2)
+  assert.ok(after.cards[other.id])
+  assert.deepEqual(after.materials.at(-1)?.sources.map(s=>s.id),[a.id,b.id])
+  assert.equal(after.stale[after.materials.at(-1)!.id],undefined,'merged card should be current after intentional removal')
+  assert.equal(after.materials.at(-1)?.recipe,undefined)
+  assert.deepEqual(edit({op:'undo'}).cards,before.cards)
+  assert.deepEqual(edit({op:'redo'}).cards,after.cards)
+  edit({op:'undo'})
+  assert.throws(()=>edit({op:'batch',action:'delete',ids:[a.id,randomUUID()],confirmed:true}))
+  assert.deepEqual(store.graphState(id).cards,before.cards)
+  const archived=edit({op:'batch',action:'archive',ids:[a.id,b.id]})
+  assert.ok(archived.cards[a.id]?.archived)
+  assert.ok(!archived.cards[other.id]?.archived)
+  edit({op:'undo'})
+  const copied=edit({op:'batch',action:'duplicate',ids:[a.id,b.id]})
+  assert.equal(copied.materials.length,5)
+  assert.equal(copied.materials.at(-1)?.kind,'note')
+  assert.equal(edit({op:'undo'}).materials.length,3)
+})
+
+
+test('mixed group movement applies message and material coordinates atomically',async t=>{
+  const {store,id,filename,note,turns}=fixture(t)
+  const a=note('Field notes')
+  const body=request(id,null,'Start')
+  const preview=await turns.preview(body)
+  const attempt=await turns.start({...body,stamp:preview.stamp,operationId:randomUUID()})
+  await t.waitFor(()=>assert.equal(store.read(id).messages[1]?.status,'completed'))
+  const before=store.graphState(id)
+  const view=store.view(id)
+  const point={x:12,y:29}
+  const input={conversationId:id,expected:before.revision,edit:{op:'arrange' as const,moves:[{id:a.id,box:{...box,...point}}]},
+    positions:{[attempt.answerId]:point}}
+  {
+    using db=new DatabaseSync(filename)
+    db.exec("CREATE TRIGGER cant_move BEFORE INSERT ON views BEGIN SELECT RAISE(ABORT,'test failure'); END")
+    assert.throws(()=>store.editGraph(input),{issue:'storage'})
+    db.exec('DROP TRIGGER cant_move')
+  }
+  assert.deepEqual(store.graphState(id),before)
+  assert.deepEqual(store.view(id),view)
+  assert.throws(()=>store.editGraph({...input,positions:{[randomUUID()]:point}}),{issue:'history'})
+  assert.deepEqual(store.graphState(id),before)
+  const changed=store.editGraph(input)
+  assert.equal(changed.cards[a.id]!.box.x,point.x)
+  assert.deepEqual(store.view(id).positions[attempt.answerId],point)
+  store.editGraph({conversationId:id,expected:changed.revision,edit:{op:'undo'},positions:{[attempt.answerId]:null}})
+  assert.deepEqual(store.graphState(id).cards,before.cards)
+  assert.deepEqual(store.view(id),view)
+})
+
+test('Canvas-04 · an unsent-only destructive merge binds the exact reviewed inputs and revision',async t=>{
+  const {id,store,note,connections}=fixture(t)
+  const synthesis=new Synthesis(store.graph,connections)
+  const drafts=['PRIVATE_A','PRIVATE_B'].map((text,index)=>({text,index,id:'prompt-'+randomUUID()}))
+  const input={conversationId:id,profileId:'ollama',model:route.model,operation:'Synthesize' as const,
+    method:'extract' as const,sources:[],drafts}
+  const review=await synthesis.preview(input)
+  const remove={ids:[],draftIds:drafts.map(d=>d.id),expected:0,confirmed:true as const}
+  assert.throws(()=>synthesis.save(review.stamp,'Merge','Public',box,{...remove,draftIds:remove.draftIds.slice(1)}),{issue:'denied'})
+  note('Keep')
+  assert.throws(()=>synthesis.save(review.stamp,'Merge','Public',box,remove),{issue:'changed'})
+  assert.equal(store.graphState(id).materials.length,1)
+  const fresh=await synthesis.preview(input)
+  const graph=synthesis.save(fresh.stamp,'Merge','Public',box,{...remove,expected:1})
+  assert.equal(graph.materials.length,2)
+  assert.deepEqual(graph.materials.at(-1)!.sourceLabels,['Unsent prompt 1','Unsent prompt 2'])
+  assert.doesNotMatch(JSON.stringify(graph),/PRIVATE_[AB]/)
+})
+
+test('Canvas-01 · an independent root starts without automatic project recall and still respects pins',async t=>{
+  const {id,store,turns}=fixture(t)
+  const library=store.library
+  const projectId=library.change({op:'create',name:'Garden'})
+  library.change({op:'move',projectId,chats:[id]})
+  library.change({op:'settings',projectId,recall:true,personal:false})
+  library.memory({op:'remember',kind:'preference',scope:'project',accepted:true,conversationId:id,
+    sources:[],text:'Garden AUTO_RECALL_MARKER'})
+  const a=pending(id)
+  store.commit({attempt:a,selectionAtStart:null,newPrompt:{parentId:null,text:'Earlier user question'}})
+  store.save({...a,status:'completed',text:'EXPLICIT_PIN'})
+  store.saveView(id,{...store.view(id),pinned:[a.answerId]})
+  const base=request(id,null,'Describe the garden')
+  const ordinary=await turns.preview(base)
+  assert.match(JSON.stringify(ordinary.messages),/AUTO_RECALL_MARKER/)
+  const placement={...box,id:'prompt-'+randomUUID(),width:500}
+  const independent=await turns.preview({...base,placement})
+  assert.doesNotMatch(JSON.stringify(independent.messages),/AUTO_RECALL_MARKER|Earlier user question/)
+  assert.equal(independent.messages.filter(m=>m.content==='EXPLICIT_PIN').length,1)
+  assert.equal(independent.messages.at(-1)?.content,base.text)
 })

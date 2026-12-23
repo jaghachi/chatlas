@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, safeStorage, shell } from 'electron'
 import { mkdirSync } from 'node:fs'
 import { join,sep } from 'node:path'
 import { fileURLToPath,pathToFileURL } from 'node:url'
@@ -6,6 +6,7 @@ import type { Provider } from '../core/connections'
 import { Turns } from '../core/turns'
 import { AttachedDesktop,HubClient } from '../hub/client'
 import { desktopKey } from './approvals'
+import { CodexRuntime } from './runtime/codex'
 import { installBridge,standalone } from './ipc'
 import { Vault } from './credentials/vault'
 import { services } from './services'
@@ -37,6 +38,14 @@ function protectWindow(window: BrowserWindow, dev: URL | null) {
       }
     } catch { /* deny malformed URLs */ }
     callback({ cancel: !allowed })
+  })
+  contents.on('context-menu',(_event,params)=>{
+    if (!params.isEditable && !params.selectionText) return
+    const menu=Menu.buildFromTemplate(params.isEditable ? [
+      {role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},
+      {type:'separator'},{role:'selectAll'}
+    ] : [{role:'copy'},{role:'selectAll'}])
+    menu.popup({window})
   })
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
   contents.on('will-navigate', event => event.preventDefault())
@@ -79,6 +88,7 @@ export function runDesktop(provider: Provider) {
   let lease:Lease|undefined
   let servicesHere:ReturnType<typeof services>|undefined
   let turns:Turns|undefined
+  let codex:CodexRuntime|undefined
   let attached:AttachedDesktop|undefined
 
   app.on('second-instance', () => {
@@ -114,7 +124,15 @@ export function runDesktop(provider: Provider) {
         publish('tools')
       })
       await servicesHere.bridge.sync().catch(()=>{}) // Local chat stays available during bridge recovery.
-      turns=new Turns(store,servicesHere.connections,change=>publish('change',change),servicesHere.gateway)
+      codex=new CodexRuntime({approve:async({path,workspace,model,signal})=>{
+        if(signal.aborted || !window || window.isDestroyed() || window.webContents.getURL()!==url)return false
+        const response=await dialog.showMessageBox(window,{type:'question',title:'Codex project access',
+          buttons:['Deny','Allow this read'],defaultId:0,cancelId:0,signal,
+          message:'Allow Codex to read this project file for this turn?',
+          detail:path+'\n\nProject · '+workspace+'\nModel · '+model+'\nFile contents may be sent to OpenAI.'})
+        return response.response===1 && !signal.aborted
+      }})
+      turns=new Turns(store,servicesHere.connections,change=>publish('change',change),servicesHere.gateway,codex)
     }
     window = new BrowserWindow({
       width: 1440, height: 920, minWidth: 840, minHeight: 580,
@@ -131,7 +149,7 @@ export function runDesktop(provider: Provider) {
     if (attached) installBridge(window,url,attached)
     else {
       const { store,connections,cloud,studio,gateway,bridge }=servicesHere!
-      installBridge(window,url,standalone(window,url,store,connections,cloud,turns!,studio,gateway,bridge,desktopVault))
+      installBridge(window,url,standalone(window,url,store,connections,cloud,turns!,studio,gateway,bridge,desktopVault,codex!))
     }
     await window.loadURL(url)
   }).catch(startupFailed)

@@ -36,12 +36,15 @@ export function DebateSetup({ draft,library:l,agents:a,actions,busy,lock }:Props
   const [groups,show]=useState<Version[]>([])
   const [search,filter]=useState('')
   const [ids,pick]=useState<string[]>(last?.sources.map(s=>s.id) ?? draft.ids ?? [])
+  const quoted=useMemo(()=>new Map(last?.sources.flatMap(s=>'text' in s?[[s.id,s.text] as const]:[])),[last])
+  const promptText=(id:string)=>quoted.get(id) ?? c.drafts.prompt(id)?.text
+  const hasPrompts=ids.some(id=>promptText(id)!==undefined)
   const [memory,include]=useState<string[]>(last?.memory.map(s=>s.id) ?? [])
   const anchor=draft.origin ?? last?.origin ?? (ids.length?eligible.find(m=>ids.includes(m.id))?.id:undefined)
     ?? eligible.find(m=>m.id===w.snapshot?.conversation.selectedId)?.id ?? eligible.at(-1)?.id ?? null
   const [origin,select]=useState(anchor)
   const prompt=messages.find(m=>m.id===anchor)
-  const [question,edit]=useState(last?.question ?? (prompt?.role==='user'?prompt.text:''))
+  const [question,edit]=useState(last?.question ?? (prompt?.role==='user' && (!draft.ids || draft.ids.includes(prompt.id))?prompt.text:''))
   const [branch,path]=useState(last?.branch ?? (!draft.ids && !!anchor))
   const [query,type]=useState('')
   const [change,note]=useState('')
@@ -71,7 +74,10 @@ export function DebateSetup({ draft,library:l,agents:a,actions,busy,lock }:Props
     w.setIssue(null)
     try {
       const base=await a.group(versionOf(selected),threads.map(m=>m.id))
-      const input:DebateInput={ ...base,origin,question,branch,sources:ids.map(key=>refOf(c.items.get(key)!)),
+      const input:DebateInput={ ...base,origin,question,branch,sources:ids.map(key=>{
+        const text=promptText(key)
+        return text!==undefined?{id:key,text}:refOf(c.items.get(key)!)
+      }),
         memory:memory.map(id=>{
           const m=memories.find(m=>m.id===id)!
           return { conversationId:m.conversationId,id,revision:m.revision,kind:'memory',start:0,end:m.text.length }
@@ -97,6 +103,7 @@ export function DebateSetup({ draft,library:l,agents:a,actions,busy,lock }:Props
       <p>There are no automatic retries, live tool calls or fresh memory lookups. A retry requires separate approval and can incur another charge.</p>
       <strong>{plan.originLabel} · {plan.input.branch?'Branch to origin':'Only selected evidence'}</strong>
       <pre>{plan.input.question}</pre>
+      {hasPrompts && <p>Authorizing the debate saves the listed prompt quotes with this run and shares them with each participant.</p>}
       {plan.context.map(s=><details key={s.source.id}><summary>{s.label}</summary><pre>{s.text}</pre></details>)}
       {plan.excluded.map(r=><span key={r} role="alert">{r}</span>)}
       <strong>Recipients and private instructions</strong>
@@ -139,7 +146,9 @@ export function DebateSetup({ draft,library:l,agents:a,actions,busy,lock }:Props
       </div>
       {previous && <label>Change from the prior run<input aria-label="Reason for fork" maxLength={2000} value={change} onChange={e=>note(e.target.value)}/></label>}
       <details open={ids.length>0}><summary>Selected evidence · {ids.length}</summary>
-        {ids.map(id=><div className="time-buttons" key={id}><button onClick={()=>pick(toggle(id,ids))}>Remove</button>{nameOf(c.items.get(id))}</div>)}
+        {hasPrompts && <p>Prompt text is quoted as evidence. It will be saved with the debate only if you authorize it.</p>}
+        {ids.map((id,i)=><div className="time-buttons" key={id}><button onClick={()=>pick(toggle(id,ids))}>Remove</button>
+          {promptText(id)!==undefined?<details><summary>Unsent prompt {i+1}</summary><pre>{promptText(id)}</pre></details>:nameOf(c.items.get(id))}</div>)}
         <input type="search" aria-label="Find debate evidence" value={query} onChange={e=>type(e.target.value)} placeholder="Find a card or message"/>
         {candidates.slice(0,40).map(m=><div key={m.id}><button onClick={()=>pick([...ids,m.id])}>Add · {nameOf(m)}</button></div>)}
       </details>
@@ -153,6 +162,6 @@ export function DebateSetup({ draft,library:l,agents:a,actions,busy,lock }:Props
     </div>
     <footer><span>Review every destination before launch.</span>
       <button className="primary" disabled={busy || !selected || !question.trim() || !!previous && !change.trim() ||
-        !origin && !ids.length || ids.some(id=>!c.items.has(id))} onClick={()=>void prepare()}>Review debate</button></footer>
+        !origin && !ids.length || ids.some(id=>!c.items.has(id) && !promptText(id)?.trim())} onClick={()=>void prepare()}>Review debate</button></footer>
   </>
 }

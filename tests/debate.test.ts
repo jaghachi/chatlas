@@ -399,3 +399,27 @@ test('P5 disabled participant memory excludes the record for everyone, never gra
   inspect(engine.view(ref),2)
   assert.doesNotMatch(JSON.stringify(calls),/NEVER_READ/)
 })
+
+test('Canvas-04 · a debate can review ordered prompt quotes without saving drafts on cancel',async t=>{
+  const {coordinator:engine,first,store,id,calls,input,launch}=fixture(t,2)
+  const a={id:'prompt-'+randomUUID(),text:'DEBATE_PROMPT_A'}
+  const b={id:'prompt-'+randomUUID(),text:'DEBATE_PROMPT_B'}
+  const payload={...input,question:'Compare these choices',origin:null,branch:false,sources:[b,{id:first.answerId,revision:0},a]}
+  const preview=await engine.preview(payload)
+  assert.deepEqual(preview.context.map(c=>c.source.id),[b.id,first.answerId,a.id])
+  engine.decline(preview.stamp)
+  assert.equal(calls.length,0)
+  assert.equal(store.library.db.prepare('SELECT count(*) n FROM debate_runs').get()!.n,0)
+  await assert.rejects(engine.preview({...payload,sources:[a,a]}),{issue:'duplicate'})
+  const ref=await launch({...payload,sources:[b,a]})
+  await engine.settled(ref.id)
+  const run=engine.view(ref)
+  assert.equal(run.state,'sealed')
+  for (const call of calls) {
+    const body=JSON.stringify(call.input)
+    assert.match(body,/DEBATE_PROMPT_B.*DEBATE_PROMPT_A/)
+    assert.equal(body.split('DEBATE_PROMPT_A').length,2)
+    assert.doesNotMatch(body,/A1 base|U1 base|NEVER_SIBLING/)
+  }
+  assert.deepEqual(store.graphState(id).materials.find(m=>m.id===run.cardId)!.sources,[])
+})

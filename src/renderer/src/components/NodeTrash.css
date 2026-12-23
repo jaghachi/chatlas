@@ -1,0 +1,20 @@
+.graph button.node-trash {
+  display: inline-flex; flex: none; min-height: 28px; width: 28px; padding: 0; color: var(--muted);
+}
+.node-trash > svg { width: 15px; height: 15px; }
+.graph .node-trash:hover:not(:disabled), .graph .node-trash:focus-visible {
+  color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.node-delete-dialog { width: min(420px, 92vw); }
+.node-delete-dialog header { height: auto; padding-block: 16px; overflow-wrap: anywhere; }
+.node-delete-dialog p { padding: 18px 20px; color: var(--secondary); }
+.node-delete-dialog footer { justify-content: flex-end; padding: 12px 20px; }
+.node-delete-dialog button { padding: 6px 12px; }
+.node-delete-dialog .confirm-delete { background: var(--danger); color: var(--surface); font-weight: 600; }
+.node-delete-dialog .confirm-delete:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 88%, var(--text)); color: var(--surface);
+}
+@container (width < 400px) {
+  .tree-card .card-target { gap: 5px; }
+  .tree-card .card-target:has(.status) .message-model { display: none; }
+}

@@ -12,6 +12,10 @@ Reviewed [ThoughtDAG at a3e1801b50d0d780a051b666c8c10584bfcc5f48](https://github
 | Reading and zoom | Implement locally. `components/{MaterialReader,FrameNode,ZoomText}.tsx`, `lib/frames.ts`. Use an isolated reader, immutable page anchors, material groups and the existing measured layout. | VG-04, canvas desktop |
 | Review and replay | Implement locally. `store/slices/{evaluator,llm}.ts`, [version guide](https://chenxiachan.github.io/thoughtdag/docs/guides/versions-replay). Bind a review to an enabled watch. Refresh explicitly to new revisions and siblings in dependency order. | VG-06 |
 
+### Direct canvas editing and local Codex
+
+The follow-up reviewed the same pinned [ThoughtDAG revision](https://github.com/chenxiachan/thoughtdag/tree/a3e1801b50d0d780a051b666c8c10584bfcc5f48). Additional references were `src/components/ui/ModelPicker.tsx`, `src/lib/agents/agent-runtime.ts` and [`runtime/agents/codex.cjs`](https://github.com/chenxiachan/thoughtdag/blob/a3e1801b50d0d780a051b666c8c10584bfcc5f48/runtime/agents/codex.cjs). Chatlas implements its own session prompts, gesture handling, reviewed graph changes, typed IPC and stdio adapter. No ThoughtDAG implementation, assets, generated protocol library or Codex executable are included. The optional CLI is a separate user installation. Its [App Server protocol](https://developers.openai.com/codex/app-server/) was checked against the installed CLI's generated types in a disposable directory.
+
 ## Source dependencies
 
 No vendored library or distribution was produced. The lockfile fixes resolved versions. License texts are included with the installed packages.

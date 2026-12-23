@@ -1,4 +1,5 @@
 import { interruptDebates } from './debateSchema'
+import { patchPositions, type GraphRequest } from '../../core/graph'
 import { Definitions } from './agents'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, openSync } from 'node:fs'
@@ -138,6 +139,14 @@ export class SQLiteStore implements Repository {
   }
   recall(query:RecallQuery,route:Route) {
     return recall(this.db,query,this.policy(query.conversationId),this.recipient(route.profile))
+  }
+  // Resolve the client view through this owner. Never put a client's message
+  // coordinates into the shared graph history or open a nested transaction.
+  editGraph(input:GraphRequest) {
+    return this.graph.edit(input,()=>{
+      const chat=input.conversationId
+      this.saveView(chat,patchPositions(this.view(chat),input.positions!))
+    })
   }
   graphState(id: string) { return this.graph.load(id) }
   materials(id: string, refs: MaterialRef[]) { return this.graph.materials(id,refs) }
@@ -464,17 +473,37 @@ export class SQLiteStore implements Repository {
         this.db.prepare('INSERT INTO effective_inputs VALUES (?,?,?,?,?)')
           .run(a.attemptId,a.conversationId,sent.digest,JSON.stringify(sent.sources),JSON.stringify(data))
       }
+      // Bind floating geometry and its separate reply in the claim transaction.
+      // This send must not navigate the conversation's regular branch draft.
+      if (newPrompt?.placement) {
+        const { x,y,width,height }=newPrompt.placement
+        const view=this.view(a.conversationId)
+        view.positions[a.promptId]={x,y}
+        view.positions[a.answerId]={x,y:y+height+56}
+        view.sizes={...view.sizes,[a.promptId]:{width},[a.answerId]:{width}}
+        this.saveView(a.conversationId,view)
+      }
       const title = Array.from(newPrompt?.text.trim().replace(/\s+/g, ' ').slice(0, 128) ?? '').slice(0, 64).join('')
       this.db.prepare(`UPDATE conversations SET nextOrdinal=?, updatedAt=?,
         title=CASE WHEN nextOrdinal=1 THEN ? ELSE title END,
         selectedId=CASE WHEN selectedId IS ? THEN ? ELSE selectedId END WHERE id=?`)
-        .run(order, a.createdAt, title, this.client || sent?.replayOf ? '' : selectionAtStart, a.answerId, a.conversationId)
-      if (this.client && !sent?.replayOf) {
+        .run(order, a.createdAt, title, this.client || newPrompt?.placement || sent?.replayOf ? '' : selectionAtStart, a.answerId, a.conversationId)
+      if (this.client && !newPrompt?.placement && !sent?.replayOf) {
         const selection=this.db.prepare('SELECT selectedId FROM client_views WHERE client=? AND conversationId=?')
           .get(this.client,a.conversationId)?.selectedId ?? null
         if (selection===selectionAtStart) this.select(a.conversationId,a.answerId)
       }
     })
+  }
+
+  // App Server returns IDs after the operation claim. Keep the association
+  // separate from the immutable route, request digest and input snapshot.
+  bindRuntime(run:import('../../core/runtime').RuntimeBinding) {
+    const result=this.db.prepare(`INSERT INTO runtime_runs(attemptId,threadId,turnId,branch)
+      SELECT attemptId,?,?,? FROM attempts WHERE attemptId=? AND conversationId=? AND promptId=? AND answerId=?
+      AND status='pending' AND json_extract(route,'$.profile.provider')='codex'`)
+      .run(run.threadId,run.turnId,run.branch,run.attemptId,run.conversationId,run.promptId,run.answerId)
+    check(result.changes===1,'storage')
   }
 
   private writeProgress(p: Progress): boolean {

@@ -149,7 +149,8 @@ export function DebateTree({ run,actions,org,library:l,busy,lock,refresh }:Props
           </div>
           {run.setup.input.intervention && <span>Fork · {run.setup.input.intervention}</span>}
           {run.setup.context.map(s=><details key={s.source.id}><summary>{s.label}</summary><pre>{s.text}</pre>
-            <button onClick={()=>{ actions.close();if (s.memory) l.locate(s.memory);else c.locate(s.source.id) }}>Locate source</button>
+            {'revision' in s.source?<button onClick={()=>{ actions.close();if (s.memory) l.locate(s.memory);else c.locate(s.source.id) }}>Locate source</button>:
+              <span>Approved prompt snapshot</span>}
           </details>)}
           {members.map(m=><Seat key={m.participantId} member={m}/>)}
           <details><summary>Delivery ledger · {run.deliveries.length}</summary>

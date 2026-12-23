@@ -148,6 +148,12 @@ export function useOrganization(workspace: Workspace, path: string[]) {
     if (sharedText.length) tuning.instructions = [...sharedText, tuning.instructions].filter(Boolean).join('\n\n')
     return tuning
   }
+  // A floating prompt starts with the connection's generation parameters.
+  // Its text inputs are explicit, even when opened inside a shared folder.
+  function promptTuning(provider:string,name:string) {
+    const {instructions:_inherited,...settings}=tuningFor(provider,name,[])
+    return settings
+  }
   const tuning=tuningFor(profileId,model)
   const budget = modelBudget(capabilities, isLocal(catalog?.profile), tuning.context, tuning.limit)
   const budgetIssue: Issue | null = !budget.context && tuning.context === undefined ? 'unknownBudget' :
@@ -164,7 +170,7 @@ export function useOrganization(workspace: Workspace, path: string[]) {
       setIssue(null)
     } catch { setIssue('storage') }
   }
-  return { data, save, saving, model, modelFor, modelAt, pickerScope, settingsScope, reasoning, tuning, tuningFor, get, update, inherited, initial, preferred, budgetIssue,
+  return { data, save, saving, model, modelFor, modelAt, pickerScope, settingsScope, reasoning, tuning, tuningFor, promptTuning, get, update, inherited, initial, preferred, budgetIssue,
     inheritedEffort: (scope: string, name: string,provider=profileId) => preferencesBefore(scope, name,provider).effort,
     ready: Boolean(loaded && !budgetIssue && catalog?.models.includes(model) && catalog.profile.available && workspace.profile?.available &&
       !workspace.refreshing && (profileId !== 'unsloth' ||

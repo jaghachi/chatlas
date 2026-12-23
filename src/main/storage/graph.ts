@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { ownership,recordSources,restricted,visibleDebate } from './policy'
 import { check } from '../../core/errors'
-import { dependencyOrder, geometry, graphRequest, quotedMaterial, staleSources, type Activity, type CardRevision,
-  type Geometry, type Graph, type GraphHead, type GraphRequest, type Link, type MaterialRef, type SentInput,
+import { checkRemoval, dependencyOrder, geometry, graphRequest, quotedMaterial, staleSources, type Activity, type CardRevision,
+  type MergeRemoval, type Geometry, type Graph, type GraphHead, type GraphRequest, type Link, type MaterialRef, type SentInput,
   type SourceRef, type TransferInput, transferInput, type SynthesisInput, type SynthesisReview } from '../../core/graph'
 
 const empty = (): GraphHead => ({ cards: {}, links: [], labels: {} })
@@ -16,6 +16,8 @@ export class GraphStore {
     private readonly allowed:(from:string,to:string) => boolean = () => true) {}
 
   policy(chat:string) { return JSON.stringify(ownership(this.db,chat)) }
+
+  revisionAt(chat:string) { return this.head(chat).revision }
 
   head(id: string): Head {
     const row = this.db.prepare('SELECT * FROM graph_states WHERE conversationId=?').get(id)
@@ -138,10 +140,15 @@ export class GraphStore {
 
   sent(chat: string, answerId: string): SentInput | null {
     check(!restricted(this.db,answerId),'restricted')
-    const row = this.db.prepare(`SELECT i.data, a.route FROM attempts a LEFT JOIN effective_inputs i
-      ON i.attemptId=a.attemptId AND i.conversationId=a.conversationId WHERE a.answerId=? AND a.conversationId=?`).get(answerId, chat)
+    const row = this.db.prepare(`SELECT i.data, a.route, a.attemptId, a.promptId, r.threadId, r.turnId, r.branch
+      FROM attempts a LEFT JOIN effective_inputs i ON i.attemptId=a.attemptId AND i.conversationId=a.conversationId
+      LEFT JOIN runtime_runs r ON r.attemptId=a.attemptId WHERE a.answerId=? AND a.conversationId=?`).get(answerId, chat)
     check(row, 'history')
-    return row.data ? { ...JSON.parse(String(row.data)), route: JSON.parse(String(row.route)) } : null
+    if(!row.data)return null
+    const route=JSON.parse(String(row.route))
+    if(row.threadId)route.runtime={threadId:row.threadId,turnId:row.turnId,branch:row.branch,
+      conversationId:chat,answerId,attemptId:row.attemptId,promptId:row.promptId}
+    return { ...JSON.parse(String(row.data)),route }
   }
 
   activity(chat: string, action: string, affected: string[], actor = 'Owner') {
@@ -156,7 +163,11 @@ export class GraphStore {
   load(chat: string): Graph {
     const { data, revision, cursor } = this.head(chat)
     const materials = this.materialsFor(chat, data)
-    const uses = new Map<string, SourceRef[]>(materials.map(c => [c.id, c.recipe?.reviewer ? [...c.sources,c.recipe.reviewer] : c.sources]))
+    const uses = new Map<string, SourceRef[]>(materials.map(c => {
+      const retired = new Set(c.retiredSources)
+      const current = c.sources.filter(s=>!retired.has(s.id))
+      return [c.id, c.recipe?.reviewer ? [...current,c.recipe.reviewer] : current]
+    }))
     if (materials.length || revision) {
       for (const row of this.db.prepare(`SELECT a.answerId, i.sources FROM effective_inputs i JOIN attempts a ON i.attemptId=a.attemptId
         WHERE i.conversationId=? AND i.sources != '[]'`).all(chat)) uses.set(String(row.answerId), JSON.parse(String(row.sources)))
@@ -269,14 +280,37 @@ export class GraphStore {
     })
   }
 
-  save(review: SynthesisReview, title: string, body: string, box: Geometry, digest: string) {
-    const { input, result, route } = review
-    const state = this.head(input.conversationId)
-    return this.insert(input.conversationId,state.revision,{ kind:'summary', title, body, sources: input.sources,
-      recipe:input, original:result, route, digest, template:1 },input.replace ? state.data.cards[input.replace.id]!.box : box,input.replace)
+  private remove(data:GraphHead,ids:Set<string>) {
+    for (const id of ids) {
+      check(data.cards[id], 'history')
+      delete data.cards[id]
+      delete data.labels[id]
+    }
+    for (const card of Object.values(data.cards)) if (card.members) card.members=card.members.filter(id=>!ids.has(id))
+    data.links=data.links.filter(l=>!ids.has(l.source) && !ids.has(l.target))
   }
 
-  edit(input: GraphRequest) {
+  save(review: SynthesisReview, title: string, body: string, box: Geometry, digest: string,remove?:MergeRemoval) {
+    const { input, result, route } = review
+    const chat=input.conversationId
+    return this.transaction(()=>{
+      const state=this.head(chat)
+      const {data}=state
+      for(const ref of input.sources) this.source(chat,ref,data)
+      if (remove) checkRemoval(input,remove,state.revision)
+      // A reviewed result may quote a draft. Never archive the underlying
+      // session text as a recipe, original or a new material on its own.
+      const card:NewCard={ kind:'summary',title,body,sources:input.sources,route,digest,template:1,
+        ...(input.drafts || remove ? {sourceLabels:review.originals.map(s=>s.label)} : {}),
+        ...(remove?.ids.length && {retiredSources:remove.ids}),
+        ...(!input.drafts && !remove && {recipe:input,original:result}) }
+      const id=this.put(chat,data,card,input.replace ? data.cards[input.replace.id]!.box : box,input.replace)
+      if (remove) this.remove(data,new Set(remove.ids))
+      return this.commit(chat,state,remove ? 'Merge and delete' : input.replace ? 'Revise summary':'Create summary',[id,...remove?.ids ?? []])
+    })
+  }
+
+  edit(input: GraphRequest, moveMessages?:()=>void) {
     check(graphRequest.safeParse(input).success)
     const { conversationId: chat, edit } = input
     return this.transaction(() => {
@@ -326,12 +360,44 @@ export class GraphStore {
           break
         }
         case 'remove': {
-          check(data.cards[edit.id], 'history')
-          delete data.cards[edit.id]
-          delete data.labels[edit.id]
-          for (const card of Object.values(data.cards)) if (card.members) card.members = card.members.filter(id => id !== edit.id)
-          data.links = data.links.filter(l => l.source !== edit.id && l.target !== edit.id)
+          this.remove(data,new Set([edit.id]))
           affected.push(edit.id)
+          break
+        }
+        case 'messageVisibility': {
+          // Failed and interrupted replies have canvas nodes too.
+          check(this.db.prepare('SELECT 1 FROM messages WHERE conversationId=? AND id=?').get(chat,edit.id),'history')
+          const hidden = new Set(data.hiddenMessages)
+          if (hidden.has(edit.id) === edit.hidden) return this.load(chat)
+          if (edit.hidden) hidden.add(edit.id)
+          else hidden.delete(edit.id)
+          if (hidden.size) data.hiddenMessages = [...hidden]
+          else delete data.hiddenMessages
+          affected.push(edit.id)
+          break
+        }
+        case 'batch': {
+          const ids=new Set(edit.ids)
+          check(ids.size===edit.ids.length,'duplicate')
+          if (edit.action==='delete') {
+            check(edit.confirmed,'consent')
+            this.remove(data,ids)
+          } else for (const id of ids) {
+            const view=data.cards[id]
+            check(view,'history')
+            if (edit.action==='archive') view.archived=true
+            else if (edit.action==='restore') delete view.archived
+            else {
+              const old=this.readCard(chat,id,view.revision)
+              check(!old.unavailable && !old.origin && ['note','text','link','instruction','summary','excerpt'].includes(old.kind),'denied')
+              // Copy only the visible content. No trust, runnable recipe or linked permissions.
+              const kind=old.kind==='note' || old.kind==='link' ? old.kind : 'text'
+              const copy=this.put(chat,data,{kind,title:(old.title+' · Copy').slice(0,160).toWellFormed(),body:old.body,
+                sources:[{id,revision:view.revision,fixed:true}]},{ ...view.box,x:view.box.x+42,y:view.box.y+42 })
+              affected.push(copy)
+            }
+          }
+          affected.push(...ids)
           break
         }
         case 'compress': {
@@ -360,6 +426,15 @@ export class GraphStore {
         case 'wire': {
           const old = data.links.find(link => link.id === edit.id)
           check(!edit.id || old, 'history')
+          for(const key of [edit.link.source,edit.link.target]) {
+            const card=data.cards[key]
+            check(!restricted(this.db,key) && (!card || !this.readCard(chat,key,card.revision).unavailable),'restricted')
+          }
+          if (edit.link.kind==='context' && data.cards[edit.link.target]) {
+            const target=this.readCard(chat,edit.link.target,data.cards[edit.link.target]!.revision)
+            check(!['reviewer','agent','debate','frame'].includes(target.kind),'history')
+          }
+          if (edit.link.kind!=='context') check(edit.link.fixed===undefined,'history')
           const link: Link = { ...edit.link, id: old?.id ?? randomUUID(), createdAt: old?.createdAt ?? Date.now() }
           if (old) data.links[data.links.indexOf(old)] = link
           else data.links.push(link)
@@ -379,6 +454,10 @@ export class GraphStore {
           if (edit.label) data.labels[edit.id] = edit.label
           else delete data.labels[edit.id]
           affected.push(edit.id)
+      }
+      if(input.positions) {
+        check(moveMessages,'history')
+        moveMessages()
       }
       return this.commit(chat,state,edit.op,affected)
     })

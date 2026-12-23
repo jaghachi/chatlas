@@ -277,9 +277,9 @@ test('measured source canvas '+count,{timeout:480000},async t=>{
     const pane=(await page.locator('.graph').boundingBox())!
     const pan=performance.now()
     await page.mouse.move(pane.x+12,pane.y+14)
-    await page.mouse.down()
+    await page.mouse.down({button:'right'})
     await page.mouse.move(pane.x+84,pane.y+61,{steps:8})
-    await page.mouse.up()
+    await page.mouse.up({button:'right'})
     await frames(page)
     assert.notEqual(await camera(),transform)
     data.since('pan',pan)
@@ -298,6 +298,31 @@ test('measured source canvas '+count,{timeout:480000},async t=>{
     data.add('layouts',all.length)
     for(const ms of all) data.add('layoutMs',ms)
     await metrics(session,'final')
+
+    // Benchmark a floating root while the large branch stays open.
+    const blank = await page.evaluate(() => {
+      const r=document.querySelector('.graph')!.getBoundingClientRect()
+      for(let y=r.y+100;y<r.y+350;y+=22) for(let x=r.x+50;x<r.x+500;x+=22)
+        if(document.elementFromPoint(x,y)?.classList.contains('react-flow__pane')) return {x,y}
+    })
+    assert.ok(blank)
+    await page.keyboard.down('Alt')
+    await page.mouse.click(blank.x,blank.y,{button:'right'})
+    await page.keyboard.up('Alt')
+    await page.locator('.floating-prompt textarea').waitFor()
+    await page.waitForTimeout(350)
+    const atStart=await layouts()
+    for(let i=0;i<30;i++){
+      const typed=performance.now()
+      await page.keyboard.press('g')
+      await frames(page)
+      data.since('floatingKey',typed)
+    }
+    assert.equal(await page.locator('.floating-prompt textarea').inputValue(),'g'.repeat(30))
+    data.add('floatingLayouts',(await layouts()).length-atStart.length)
+    assert.equal((await layouts()).length,atStart.length)
+    assert.equal(await page.locator('.draft-node:not(.floating-prompt) textarea').inputValue(),draft+'z'.repeat(30))
+    assert.equal(service.requests.length,1)
   } finally {await session.close()}
   data.add('finalBytes',disk(filename))
   data.finish()

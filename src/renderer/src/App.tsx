@@ -1,3 +1,4 @@
+import { RunContext,useRunPicker } from './components/RuntimePicker'
 import { MessagesSquare } from 'lucide-react'
 import { DiscussionContext,useDiscussion } from './components/Discussion'
 import { DebateDialog } from './components/DebateDialog'
@@ -24,7 +25,9 @@ import Composer from './components/Composer'
 import { useBudget } from './components/ContextMeter'
 import { PreviewDialog } from './components/PreviewDialog'
 import Tree, { DraftContent } from './components/Tree'
-import { DraftBody, type Selection } from './components/ContextPicker'
+import { FloatingEnvironment } from './components/FloatingPrompt'
+import { draftId } from './components/layout'
+import { DraftBody } from './components/ContextPicker'
 import { FirstConnection, Settings } from './components/Settings'
 
 function App() {
@@ -40,7 +43,7 @@ function App() {
   const [tree, setTree] = useState(true)
   const [showSettings, setShowSettings] = useState(false)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
-  const [selections, setSelections] = useState<Record<string, { ids: string[]; summaries: string[] }>>({})
+  const [runsInFlight,track]=useState<Record<string,{scope:string;key:string;answer:string;text:string;target:string|null}>>({})
   const [history, setHistory] = useState<{ id: string; back: string[]; next: string[] }>({ id: '', back: [], next: [] })
   const input = useRef<HTMLTextAreaElement>(null)
   const id = snapshot?.conversation.id ?? ''
@@ -48,6 +51,7 @@ function App() {
   const messages = snapshot?.messages
   const path = useMemo(() => ancestry(new Map(messages?.map(m => [m.id, m])), selectedId), [messages, selectedId])
   const org = useOrganization(workspace, path.map(m => m.id))
+  const runs=useRunPicker(workspace,org)
   const { model, tuning } = org
   const settings = Object.keys(tuning).length ? { tuning } : {}
   const selected = path.at(-1)
@@ -60,36 +64,12 @@ function App() {
   const targetId = retry ? selected.parentId : selectedId
   const action = answering ? 'answer' : editing ? 'edit' : 'continue'
   const scope = key + '/' + action
-  const custom = selections[scope]
-  const view = snapshot?.view
-  const selection = useMemo<Selection>(() => {
-    const promptId = action === 'answer' ? targetId : null
-    const ids = new Set(custom?.ids ?? path.filter(m => m.status === 'completed' &&
-      (action === 'continue' || m.id !== targetId)).map(m => m.id))
-    const pinned = new Set(view?.pinned)
-    for (const pin of pinned) if (pin !== promptId) ids.add(pin)
-    const summaries = new Set(custom?.summaries.filter(key => !pinned.has(key)))
-    return {
-      ids, summaries, pinned, promptId, disabled: working, auto: view?.autoSummary !== false,
-      setAuto: autoSummary => { if (view) saveView(id, { ...view, autoSummary }) },
-      summaryMode: view?.summaryMode ?? 'extract',
-      setSummaryMode: summaryMode => { if (view) saveView(id, { ...view, summaryMode }) },
-      pin: key => {
-        const next = new Set(pinned)
-        if (next.has(key)) next.delete(key)
-        else next.add(key)
-        if (view) saveView(id, { ...view, pinned: [...next] })
-      },
-      change: (ids, summaries) => setSelections(previous => {
-        const next = { ...previous }
-        if (ids) next[scope] = { ids: [...ids].filter(key => !pinned.has(key)), summaries: [...summaries ?? []] }
-        else delete next[scope]
-        return next
-      })
-    }
-  }, [custom, path, action, targetId, scope, working, id, view, saveView])
-
-  const canvas = useCanvas(workspace,scope,selection,() => setTree(true))
+  const promptId=action==='answer'?targetId:null
+  const inherited=useMemo(()=>path.filter(m=>m.status==='completed' && (action==='continue' || m.id!==targetId))
+    .map(m=>m.id),[path,action,targetId])
+  const canvas=useCanvas(workspace,scope,inherited,promptId,{profileId,model,tuning:org.promptTuning(profileId,model),
+    binding:workspace.catalog?.scope},()=>setTree(true))
+  const {selection}=canvas.main
   const library = useLibrary(workspace,canvas)
   const tools=useTools(library)
   const discussion=useDiscussion(library)
@@ -105,21 +85,19 @@ function App() {
     })
   }
   function contextFor(promptId: string | null) {
-    const attachments = { ...(canvas.refs.length && { materials:canvas.refs }),...(recall && { recall }) }
-    if (!custom) return attachments
-    const summaryIds = [...selection.summaries].filter(key => key !== promptId)
-    return { ...attachments, contextIds: custom.ids.filter(key => key !== promptId), ...(summaryIds.length ? { summaryIds } : {}) }
+    return {...canvas.main.context(promptId),...(recall && {recall})}
   }
 
   const parent = editing || retry ? path.at(-2) : selected
   const base: TurnRequest = {
     ...settings, ...contextFor(selection.promptId), conversationId: id, targetId, action,
-    text: answering ? '' : drafts[key] ?? '', model, profileId
+    text: answering ? '' : editing ? drafts[key] ?? '' : canvas.drafts.primary.text, model, profileId
   }
 
   const agents=useAgents(library,scope,base,org)
   const { request }=agents
-  const inspection=useBudget(workspace.catalogs[request.profileId],request.model,snapshot?.live ? -1 : snapshot?.sequence,request.tuning)
+  const mainRun=runs.forPrompt(request)
+  const inspection=useBudget(mainRun.enabled?undefined:workspace.catalogs[request.profileId],request.model,snapshot?.live ? -1 : snapshot?.sequence,request.tuning)
   const budgetIssue=inspection && !inspection.ok ? inspection.issue : undefined
 
   useEffect(() => {
@@ -157,8 +135,9 @@ function App() {
   }, [navigate, focusInput])
 
   function root(card:CardRevision) {
-    canvas.change([refOf(card)],id + '/continue')
-    setSelections(previous => ({ ...previous,[id + '/continue']:{ ids:[], summaries:[] } }))
+    canvas.drafts.activateBranch()
+    canvas.drafts.reset(id+'/continue')
+    canvas.main.change([refOf(card)],id+'/continue')
     select(null)
     canvas.close()
     setTree(true)
@@ -167,8 +146,10 @@ function App() {
   function answer(targetId: string) {
     // Node shortcuts reuse a custom selection. The question being
     // answered is always the final prompt, never a second copy in history.
-    void send({ ...settings, conversationId: id, targetId, action: 'answer', text: '', model, profileId,
-      ...contextFor(targetId) }, 'send')
+    const reply:TurnRequest={...settings,conversationId:id,targetId,action:'answer',text:'',model,profileId,...contextFor(targetId)}
+    const run=runs.forPrompt(reply)
+    if(!run.enabled)void send(reply,'send')
+    else if(run.request)void send(run.request,'send')
   }
 
   function dismissDraft(key: string) {
@@ -181,8 +162,33 @@ function App() {
 
   async function send(turn: TurnRequest, mode: 'preview' | 'send', reviewed?: Preview) {
     const accepted = await submit(turn, mode, reviewed)
-    if (accepted) used(turn)
+    if(accepted && turn.placement) canvas.drafts.started(turn.placement.id,accepted.answerId)
+    else if (accepted && turn.runtime && turn.action!=='answer') {
+      setTree(true)
+      track(prev=>({...prev,[id]:{scope,key,answer:accepted.answerId,text:turn.text,target:turn.targetId}}))
+    } else if (accepted) used(turn)
   }
+
+  // A committed attempt is not a successful runtime turn. Keep the original
+  // draft and its source selection until a terminal success has been saved.
+  const pending=runsInFlight[id]
+  useEffect(()=>{
+    if(!pending || snapshot?.live?.saveFailed)return
+    const result=messages?.find(m=>m.id===pending.answer)
+    if(!result || isOpen(result.status))return
+    track(prev=>{const next={...prev};delete next[id];return next})
+    if(result.status==='completed') {
+      if((canvas.drafts.board.primary[pending.scope]?.text ?? drafts[pending.key])===pending.text){
+        dismissDraft(pending.key)
+        canvas.drafts.reset(pending.scope)
+        setRecalls(prev=>{const next={...prev};delete next[pending.scope];return next})
+      }
+    } else if(selectedId===pending.answer) {
+      select(pending.target)
+      focusInput()
+      workspace.setIssue(result.generation?.failure ?? 'runtimeFailed')
+    }
+  },[pending,messages,snapshot?.live?.saveFailed,selectedId,id])
 
   function used(turn:TurnRequest) {
     setTree(true)
@@ -191,8 +197,7 @@ function App() {
       return
     }
     if (turn.action !== 'answer') dismissDraft(turn.targetId ?? turn.conversationId)
-    if (turn.contextIds) selection.change(null)
-    if (turn.materials) canvas.change([])
+    canvas.drafts.reset()
     if (turn.recall) setRecall()
     if (turn.agent) agents.clear()
   }
@@ -209,7 +214,7 @@ function App() {
   const styles = Object.fromEntries(colors) as CSSProperties
   if (!snapshot) return <div className="startup" style={styles}>{issue ? issues[issue] : 'Opening your conversations…'}</div>
 
-  return <DiscussionContext value={discussion.actions}><AgentContext value={agents}><ActivityContext value={tools}><div className="workspace" data-theme={theme} style={styles}>
+  return <RunContext value={runs}><DiscussionContext value={discussion.actions}><AgentContext value={agents}><ActivityContext value={tools}><div className="workspace" data-theme={theme} style={styles}>
     {sidebar && <Sidebar org={org} library={library} conversations={workspace.conversations} current={id} open={open} theme={theme} setTheme={setTheme}/>}
     <main>
       <header className="chat-header">
@@ -237,28 +242,29 @@ function App() {
         <button className="icon" title="Settings" aria-label="Settings" disabled={working}
           onClick={() => setShowSettings(true)}><SettingsIcon/></button>
       </header>
+      <FloatingEnvironment value={{org,send,openSettings:()=>setShowSettings(true)}}>
       <DraftContent value={<>
         <DraftBody key={scope} messages={snapshot.messages} selection={selection} parent={parent}
           action={action} instructions={!!tuning.instructions}/>
-        <Attachments canvas={canvas}/>
+        <Attachments canvas={canvas} draft={canvas.main}/>
         <AgentBadge/>
         {!!project?.recall && <div className="recall-toggle"><label title={project.name}>
           <input type="checkbox" checked={!recall?.disabled} disabled={working} onChange={() => setRecall(recall?.disabled ? {} : { disabled:true })}/>
           Recall · {project.name}</label><button onClick={() => library.open('Memory')}>Memory</button></div>}
-        <Composer recallActive={project?.recall ? project.revision : undefined} org={org} input={input} workspace={workspace} request={request} retry={!!retry}
+        <Composer unresolved={canvas.main.unresolved} recallActive={project?.recall ? project.revision : undefined} org={org} input={input} workspace={workspace} request={request} retry={!!retry}
           budget={inspection?.ok ? inspection.value : undefined} budgetIssue={budgetIssue}
           openSettings={() => setShowSettings(true)}
-          setText={text => setDrafts(previous => ({ ...previous, [key]: text }))}
-          cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={mode => void send(request, mode)}/>
+          setText={text => editing ? setDrafts(previous => ({ ...previous, [key]: text })) : canvas.drafts.changeEntry(draftId,{text})}
+          cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={(mode,turn) => void send(turn, mode)}/>
       </>}>
         <Tree key={id} work={canvas} timeline={timeline} graph={snapshot.graph} hideTimeline={() => setTimeline(false)}
           mark={(id,label) => { void workspace.editGraph({ op:'label', id, label }).catch(workspace.report) }}
-          wires={overlay || !!canvas.mode ? contextWires(snapshot.messages, agents.estimate, snapshot.view,
-          inspection?.ok ? inspection.value : undefined, snapshot.graph?.materials) : undefined} conversationId={id} messages={snapshot.messages} selectedId={selectedId}
+          wires={overlay ? contextWires(snapshot.messages, mainRun.request ?? agents.estimate, snapshot.view,
+          mainRun.enabled?mainRun.budget:inspection?.ok ? inspection.value : undefined, canvas.versions) : undefined} conversationId={id} messages={snapshot.messages} selectedId={selectedId}
           view={snapshot.view} saveView={saveView} select={navigate} showTree={tree} defaults={workspace.prefs.canvas}
-          parentId={parent?.id ?? null} selection={selection} edit={edit} answer={answer} focusInput={focusInput}
-          busy={!!snapshot.live || working || !org.ready || !!budgetIssue}/>
-      </DraftContent>
+          parentId={parent?.id ?? null} selection={canvas.selection} edit={edit} answer={answer} focusInput={focusInput}
+          busy={!!snapshot.live || working || (mainRun.enabled?!mainRun.ready:!org.ready || !!budgetIssue)}/>
+      </DraftContent></FloatingEnvironment>
     </main>
     {library.tab && <LibraryDialog library={library}/>}
     <CanvasDialog library={library} canvas={canvas} workspace={workspace} org={org} request={request} root={root}/>
@@ -277,6 +283,6 @@ function App() {
       }}
       close={closePreview} update={workspace.updatePreview}
       disabled={!!snapshot.live || working} send={() => void send(preview.request, 'send', preview.data)}/>}
-  </div></ActivityContext></AgentContext></DiscussionContext>
+  </div></ActivityContext></AgentContext></DiscussionContext></RunContext>
 }
 export default App

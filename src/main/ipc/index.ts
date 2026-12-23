@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises'
 import { DebateCoordinator } from '../debate'
 import { PromptFiles } from '../storage/prompts'
 import { Participants } from '../participants'
@@ -48,7 +49,8 @@ export function installBridge(window:BrowserWindow,trustedURL:string,endpoint:En
 }
 
 export function standalone(window: BrowserWindow, trustedURL: string, store: SQLiteStore,
-                              connections: Connections, cloud: CloudRoutes, turns: Turns, studio: Studio,gateway:ToolGateway,bridge:PairedBridge,desktopVault:Vault) {
+                              connections: Connections, cloud: CloudRoutes, turns: Turns, studio: Studio,gateway:ToolGateway,bridge:PairedBridge,desktopVault:Vault,
+                              codex:import('../runtime/codex').CodexRuntime) {
   const archives = new Archives(store)
   const participants=new Participants(store,connections,gateway)
   const promptFiles=new PromptFiles(store)
@@ -60,6 +62,25 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   const handle=registry.handle
   const info=()=>execution(store.library.db,'standalone',desktopVault)
   handle('execution',info)
+  handle('runtime',async action=>{
+    if(action==='status')return codex.status
+    const profile=codex.status.catalog?.profile.id
+    if(action==='disconnect'){
+      if(profile)turns.cancelProfile(profile)
+      codex.close()
+      return codex.status
+    }
+    check(!codex.active,'runtimeBusy')
+    let cwd=codex.status.workspace
+    if(action==='choose'||!cwd) {
+      const result=await dialog.showOpenDialog(window,{title:'Choose Codex project',properties:['openDirectory']})
+      if(result.canceled || !result.filePaths[0])return codex.status
+      cwd=result.filePaths[0]
+    }
+    check(!window.isDestroyed() && window.webContents.getURL()===trustedURL && !codex.active,'runtimeBusy')
+    if(profile)turns.cancelProfile(profile)
+    return codex.connect(cwd)
+  })
   handle('authorizeDesktop',async({ confirmed,profileId,model })=>{
     check(confirmed && (!model || (profileId && (profileId==='ollama' ? modelName(model) : lmIdentifier(model)))))
     const answer=await dialog.showMessageBox(window,{ type:'question',buttons:['Cancel','Authorize this desktop'],
@@ -104,6 +125,24 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
     return filePaths[0] ? promptFiles.preview(filePaths[0]) : null
   })
   handle('importStyles', input=>promptFiles.apply(input))
+  handle('exportSelection',async({conversationId,entries})=>{
+    const {filePath,canceled}=await dialog.showSaveDialog(window,{title:'Export selected cards as plaintext Markdown',
+      defaultPath:'selection.md',filters:[{name:'Markdown',extensions:['md']}]})
+    if(canceled || !filePath) return false
+    check(/\.md$/i.test(filePath))
+    const seen=new Set<string>()
+    let length=0
+    const content=entries.map((ref,i)=>{
+      check(!seen.has(ref.id),'duplicate')
+      seen.add(ref.id)
+      const {label,text}='text' in ref ? {label:'Unsent prompt '+(i+1),text:ref.text}:store.graph.source(conversationId,ref)
+      length+=text.length
+      check(length<=8_000_000,'budget')
+      return '## '+label.replace(/[\r\n]+/g,' ')+'\n\n'+text+'\n'
+    }).join('\n')
+    await writeFile(filePath,content,{flag:'wx',mode:0o600})
+    return true
+  })
   handle('exportStyles', async refs=>{
     const { filePath }=await dialog.showSaveDialog(window,{ title:'Export shareable personalities',defaultPath:'personalities.json',
       filters:[{ name:'Chatlas personality data',extensions:['json'] }] })
@@ -162,6 +201,7 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   })
   handle('manageUsage', () => cloud.openai.usage())
   return { keys:()=>registry.keys(),call:(method:Method,input:unknown)=>registry.call(method,input),close(){
+    codex.close()
     archives.cancel()
     clear()
     promptFiles.clear()

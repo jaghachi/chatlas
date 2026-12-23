@@ -123,15 +123,15 @@ export function Controls({ org, workspace, close,pinned }: { org: Organization; 
     <header><h2>Model settings</h2><button onClick={close}>Done</button></header>
     <div className="fields">
       <label>Apply to<select value={scope} onChange={e => setScope(e.target.value)}>
-        {scopes.map(id => <option key={id} value={id}>{id === 'global' ? 'All chats' :
+        {scopes.map(id => <option key={id} value={id}>{id.startsWith('prompt-')?'This prompt':id === 'global' ? 'All chats' :
           data.folders[id]?.name ?? (id === workspace.snapshot!.conversation.id ? 'This chat' : 'This branch')}</option>)}
       </select></label>
       {!pinned && <label>Preferred model<select value={selected ?? ''} onChange={e => update(scope, e.target.value || null)}>
-        <option value="">{scope === 'global' ? 'Initial selection' : 'Inherit'}</option>
+        {!scope.startsWith('prompt-') && <option value="">{scope === 'global' ? 'Initial selection' : 'Inherit'}</option>}
         {selected && !catalog?.models.includes(selected) && <option value={selected} disabled>Unavailable · {selected}</option>}
         {catalog?.models.map(id => <option value={id} key={id}>{catalog.names?.[id] ?? id}</option>)}
       </select></label>}
-      <small>Settings apply to {catalog?.names?.[model] ?? model}. Blank generation fields inherit defaults.</small>
+      <small>Settings apply to {catalog?.names?.[model] ?? model}. {scope.startsWith('prompt-')?'Changes apply only to this prompt.':'Blank generation fields inherit defaults.'}</small>
       {catalog && <ModelFields org={org} scope={scope} model={model} catalog={catalog}/>}
     </div>
   </Modal>

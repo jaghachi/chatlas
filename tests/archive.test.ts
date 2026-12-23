@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
+import { dirname,join } from 'node:path'
 import { buildContext, indexMessages } from '../src/core/conversations'
 import { Fault } from '../src/core/errors'
 import { migrate } from '../src/main/storage/schema'
@@ -115,7 +116,7 @@ test('restart interrupts streaming and pending attempts once with no automatic r
   assert.equal(reopen().read(id).messages.length, 2)
 })
 
-for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9]) test(`schema ${version} upgrades preserve the archive across two opens`, t => {
+for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) test(`schema ${version} upgrades preserve the archive across two opens`, t => {
   const { store, id, filename, reopen } = temporary(t)
   const a = pending(id)
   store.commit({ attempt: a, newPrompt: { parentId: null, text: 'Original question' }, selectionAtStart: null })
@@ -215,4 +216,39 @@ test('unknown schema fails closed without overwriting data', t => {
   db.close()
   assert.throws(() => new SQLiteStore(filename), { issue: 'storage' })
   assert.equal(store.read(id).conversation.id, id)
+})
+
+test('failed runtime binding migration keeps version ten intact and the recovery file readable',t=>{
+  const {filename,store}=temporary(t)
+  const root=dirname(filename)
+  const file=join(root,'separate-v10.sqlite')
+  const id=randomUUID()
+  {
+    using db=new DatabaseSync(file)
+    migrate(db,10)
+    db.prepare('INSERT INTO conversations (id,title,createdAt,updatedAt) VALUES (?,?,?,?)').run(id,'Before upgrade',1,1)
+    db.exec('CREATE TABLE runtime_runs(collision INTEGER)')
+    verifyDatabase(db,10)
+  }
+  assert.throws(()=>new SQLiteStore(file),{issue:'storage'})
+  const backups=join(root,'migration-recovery')
+  const files=readdirSync(backups).filter(name=>name.startsWith('v10-') && name.endsWith('.sqlite'))
+  assert.equal(files.length,1)
+  for(const path of [file,join(backups,files[0]!)]) {
+    using db=new DatabaseSync(path,{readOnly:true})
+    verifyDatabase(db,10)
+    assert.equal(db.prepare('SELECT title FROM conversations WHERE id=?').get(id)!.title,'Before upgrade')
+    assert.equal(db.prepare('PRAGMA table_info(runtime_runs)').get()!.name,'collision')
+  }
+  {
+    using db=new DatabaseSync(file)
+    db.exec('DROP TABLE runtime_runs')
+  }
+  const upgraded=new SQLiteStore(file)
+  try {
+    verifyDatabase(upgraded.library.db)
+    assert.equal(upgraded.read(id).conversation.title,'Before upgrade')
+    assert.equal(upgraded.library.db.prepare('PRAGMA table_info(runtime_runs)').get()!.name,'attemptId')
+    assert.ok(store.list().currentId)
+  }finally{upgraded.close()}
 })

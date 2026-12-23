@@ -64,8 +64,14 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
           {remote && (route.profile.authorization === 'oauth' ? ' · Uses your ChatGPT plan' : ' · API charges apply')}</b>
       </> : <>
         {route.tuning && <span>{Object.entries(route.tuning).map(([k,v]) => k + ' ' + v).join(' / ')}</span>}
-        {route.profile.authorization === 'oauth' && <span>Saved in Chatlas only. Uses your ChatGPT plan.</span>}
-        {remote && <span>{slots.length ? provider+' receives the summaries in place of the originals in this request.' :
+        {preview.runtime && <>
+          <strong>Codex · {preview.runtime.mode==='fresh'?'Fresh thread':preview.runtime.mode==='resume'?'Resume thread':'Fork through the selected turn'}</strong>
+          <span className="runtime-detail">Project · {preview.runtime.workspace}</span>
+          <span>{preview.runtime.policy}</span>
+          <span>Codex can store local session history and send the new input to OpenAI. Its own instructions and tool usage can add tokens.</span>
+        </>}
+        {!preview.runtime && route.profile.authorization === 'oauth' && <span>Saved in Chatlas only. Uses your ChatGPT plan.</span>}
+        {remote && !preview.runtime && <span>{slots.length ? provider+' receives the summaries in place of the originals in this request.' :
           'The reviewed inputs below will be sent to '+provider+'.'}</span>}
         {!edits && <span>Estimated input ≤ {estimate.toLocaleString()} tokens · {inputBudget(route).toLocaleString()} input budget · {route.reserve.toLocaleString()} reserved for reply · {route.context.toLocaleString()} context</span>}
       </>}
@@ -91,12 +97,16 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
       </details>}
     </div>}
     <div className="preview-list" tabIndex={0}>
+      {preview.runtime && <details className="summary-instructions"><summary>Exact new text supplied to Codex</summary>
+        <code style={{display:'block',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{preview.runtime.supplied}</code></details>}
       {summaryRequests ? <>
         <details className="summary-instructions"><summary>Summary instructions</summary><pre>{summaryInstruction}</pre></details>
         {slots.map((m, i) => <section key={i}>
           <h3>{m.content.trim()} {i + 1}</h3>{original(m.summaryOf!)}
         </section>)}
       </> : messages.map((m, i) => <section key={m.id ?? i}>
+        {preview.runtime && i===0 && preview.runtime.retained>0 && <h4 className="runtime-split">Retained in Codex · {preview.runtime.retained} messages</h4>}
+        {preview.runtime?.retained===i && <h4 className="runtime-split">New input · {messages.length-i} {messages.length-i===1?'message':'messages'}</h4>}
         <h3>{m.role === 'system' ? 'Instructions' : <>
           {messages[0]?.role === 'system' ? i : i + 1} · {m.role === 'assistant' ? 'Assistant' : 'User'}
           {m.summaryOf ? (m.modelSummary ? ' · AI summary of ' : ' · Local summary of ') +
@@ -134,7 +144,7 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
       {summaryRequests || edits ?
         <button className="primary" onClick={apply} disabled={disabled || busy || edits?.some(text => !text.trim())}>
           {busy ? <LoaderCircle className="spin"/> : !edits && <Sparkles/>}{edits ? 'Apply edits' : 'Generate summary'}</button>
-        : !empty && <button className="primary" onClick={send} disabled={disabled || over > 0}><ArrowUp/>Send</button>}
+        : !empty && <button className="primary" onClick={send} disabled={disabled || over > 0}><ArrowUp/>{preview.runtime?'Run Codex':'Send'}</button>}
     </footer>
   </Modal>
 }

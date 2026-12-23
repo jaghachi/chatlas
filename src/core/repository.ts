@@ -20,7 +20,7 @@ export interface Attempt extends AttemptRef {
 export interface Prepared {
   sent?: SentInput
   attempt: Attempt
-  newPrompt: { parentId: string | null; text: string } | null
+  newPrompt: { parentId: string | null; text: string; placement?:import('./contracts').TurnRequest['placement'] } | null
   selectionAtStart: string | null
 }
 
@@ -32,6 +32,7 @@ export interface Progress extends AttemptRef {
 }
 
 export interface Repository {
+  bindRuntime?(run:import('./runtime').RuntimeBinding):void
   identity?(request:import('./contracts').TurnRequest):import('./agents').Identity|undefined
   policy(chat:string):string
   recall(query:import('./library').RecallQuery, route:Route):import('./library').RecallPlan

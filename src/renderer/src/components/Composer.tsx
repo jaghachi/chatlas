@@ -1,3 +1,4 @@
+import { RuntimePicker,RunContext } from './RuntimePicker'
 import { reasoningState } from '../../../core/capabilities'
 import { AgentContext,UseAgentButton } from './AgentUse'
 import { useContext,useState, type RefObject } from 'react'
@@ -13,6 +14,7 @@ import { connectionName as labelFor } from '../preferences'
 import { StudioSwitch } from './StudioControls'
 
 interface Props {
+  unresolved?:boolean
   recallActive?:number
   org: Organization
   workspace: Workspace
@@ -24,12 +26,18 @@ interface Props {
   cancelEdit: () => void
   retry: boolean
   openSettings: () => void
-  submit: (mode: 'preview' | 'send') => void
+  submit: (mode: 'preview' | 'send',turn:TurnRequest) => void
 }
 
-export default function Composer({ recallActive, org, workspace, input, request, budget, budgetIssue, setText, cancelEdit, retry, submit, openSettings }: Props) {
+export default function Composer({ unresolved, recallActive, org, workspace, input, request, budget, budgetIssue, setText, cancelEdit, retry, submit:dispatch, openSettings }: Props) {
   const { issue,control,setIssue,working,profiles,chooseConnection }=workspace
   const agents=useContext(AgentContext)
+  const run=useContext(RunContext)!.forPrompt(request)
+  const native=run.enabled
+  const submit=(mode:'preview'|'send')=>{
+    if(!native)dispatch(mode,request)
+    else if(run.request)dispatch(mode,run.request)
+  }
   const { profileId,model }=request
   const profile=profiles.find(p=>p.id===profileId)
   const catalog=workspace.catalogs[profileId]
@@ -46,13 +54,17 @@ export default function Composer({ recallActive, org, workspace, input, request,
   const answering = request.action === 'answer'
   const editing = request.action === 'edit'
   const reasoning=reasoningState(catalog?.capabilities?.[model] ?? {})
-  const missing = (request.agent ? !profile?.available || !catalog?.profile.available || refreshing || !catalog.models.includes(model)
+  const missing = native ? !run.ready : (request.agent ? !profile?.available || !catalog?.profile.available || refreshing || !catalog.models.includes(model)
     || studio && (workspace.switching || catalog.studio?.loading || catalog.studio?.active!==model) : !org.ready) || !!budgetIssue
   const hub=workspace.host?.mode==='hub'
-  const blocked = !workspace.connected || missing || working || !!live || (!answering && !request.text.trim())
+  // A revoked saved revision can still be checked against the owner to
+  // explain its status. Never send unresolved input or serialize a blank quote.
+  const previewBlocked = !workspace.connected || missing || working || !!live || (!answering && !request.text.trim()) ||
+    request.draftSources?.some(source=>!source.text.trim())
+  const blocked = unresolved || previewBlocked
   const limited = profile?.planState === 'limited'
   const unavailable = catalog && model && !catalog.models.includes(model)
-  const notice = (!workspace.connected ? 'hubUnavailable':hub && (profile?.authorization!=='none' && !profile?.available) ? 'hubLocked':null) ?? issue ?? (catalog?.issue === 'unknownBudget' ? null : catalog?.issue) ??
+  const notice = native ? issue : (!workspace.connected ? 'hubUnavailable':hub && (profile?.authorization!=='none' && !profile?.available) ? 'hubLocked':null) ?? issue ?? (catalog?.issue === 'unknownBudget' ? null : catalog?.issue) ??
     (limited ? 'planLimit' : plan && !profile?.available ? 'signIn' :
       !profile && profiles.length ? 'profile' : studio && !profile?.available ? 'studioKey' :
       unavailable ? 'cloudModel' : catalog && (!studio || model === catalog.studio?.active) ? (request.agent ? budgetIssue:org.budgetIssue ?? budgetIssue) : null)
@@ -62,13 +74,16 @@ export default function Composer({ recallActive, org, workspace, input, request,
   const label = answering ? (retry ? 'Retry' : 'Answer again') : (editing ? 'Edit and send' : 'Send')
   return <div className="composer-area">
     {hub && <div className="hub-host" role="status"><Server size={14}/>{workspace.connected ? 'Running on '+workspace.host?.label : 'Hub disconnected · draft kept on this device'}</div>}
+    {unresolved && <div className="notice" role="alert">Unresolved input · Fill the linked prompt or update or detach the unavailable source.</div>}
+    {native && <RuntimePicker run={run} locked={working || !!live}/>}
+    {live?.activity && <div className="notice" role="status">{live.activity}</div>}
     {live?.queued && <div className="notice" role="status">Waiting for provider quota…</div>}
     {live?.saveFailed && <div className="notice" role="alert">
       <AlertCircle/>{issues.recovery}<button onClick={() => control(live)}>Retry save</button>
     </div>}
     {notice && <div className="notice" role="alert">
       <AlertCircle/><span>{catalog?.cached && 'Cached catalog. '}{issues[notice]}</span>
-      {notice==='hubLocked'||notice==='hubUnavailable' ? null : notice === 'planLimit' ? <button className="primary" onClick={workspace.manageUsage}>Manage usage</button>
+      {native?<button className="icon" aria-label="Dismiss error" onClick={()=>setIssue(null)}><X/></button>:notice==='hubLocked'||notice==='hubUnavailable' ? null : notice === 'planLimit' ? <button className="primary" onClick={workspace.manageUsage}>Manage usage</button>
         : (notice === 'unknownBudget' || notice === 'tuning' || notice === 'reasoningRejected') && catalog ?
           <button onClick={() => setControls(true)}>Configure model</button>
         : signIn ? <button onClick={() => setSettings('settings')}>{profile ? 'Sign in again' : 'Sign in'}</button>
@@ -77,11 +92,11 @@ export default function Composer({ recallActive, org, workspace, input, request,
         : manage ? <button onClick={() => setSettings('settings')}>Manage account</button>
         : <button disabled={refreshing} onClick={refresh}>Reconnect</button>}
     </div>}
-    {!notice && profile && !local && !catalog && !refreshing && <div className="catalog-hint">
+    {!native && !notice && profile && !local && !catalog && !refreshing && <div className="catalog-hint">
       <span>Refresh models to resume with {connectionName}.</span><button onClick={refresh}>Load models</button>
     </div>}
-    {studio && catalog?.studio && <StudioSwitch workspace={workspace} catalog={catalog} model={model}/>}
-    {!missing && workspace.snapshot && <ContextMeter recallActive={recallActive} snapshot={workspace.snapshot} request={agents?.estimate ?? request} projectOnly={agents?.active?.identity.memory==='project'} budget={budget}
+    {!native && studio && catalog?.studio && <StudioSwitch workspace={workspace} catalog={catalog} model={model}/>}
+    {!missing && workspace.snapshot && <ContextMeter recallActive={recallActive} snapshot={workspace.snapshot} request={run.request ?? agents?.estimate ?? request} projectOnly={!native && agents?.active?.identity.memory==='project'} budget={native?run.budget:budget}
       disabled={working} review={() => submit('preview')}/>}
     <div className="composer">
       {editing && <div className="edit-heading">
@@ -101,6 +116,7 @@ export default function Composer({ recallActive, org, workspace, input, request,
           }
         }} />}
       <div className="composer-tools">
+        {native?<button className="runtime-direct" disabled={working} title={'Return to '+connectionName} onClick={run.direct}>Direct chat</button>:<>
         <label className="picker connection" title={connectionName}>
           {local ? <Server/> : plan ? <UserRound/> : <KeyRound/>}<span>{connectionName}</span><ChevronDown/>
           <select aria-label="Connection" value={profileId} disabled={working || !!request.agent} onChange={e => {
@@ -116,39 +132,46 @@ export default function Composer({ recallActive, org, workspace, input, request,
           </select>
         </label>
         <button className="icon refresh" title="Manage connections" aria-label="Manage connections"
-          disabled={working} onClick={openSettings}><Settings2/></button>
-        <label className="picker model" title={modelName || 'Model'}>
-          <Cpu/><span>{modelName || (refreshing ? 'Checking…' : 'No models')}</span><ChevronDown/>
-          <select aria-label="Model" value={model} disabled={!!request.agent || !catalog?.models.length || refreshing || working || workspace.switching}
-            onChange={e => org.update(org.pickerScope, e.target.value)}>
-            {!catalog?.models.includes(model) && <option value={model} disabled>{model ? modelName + ' (missing)' : 'Choose a model'}</option>}
-            {catalog?.models.map(name => <option value={name} key={name}>{catalog.names?.[name] ?? name}
+          disabled={working} onClick={openSettings}><Settings2/></button></>}
+        <label className="picker model" title={native?'Agent runs · Codex':modelName || 'Model'}>
+          <Cpu/><span>{native?'Codex':modelName || (refreshing ? 'Checking…' : 'No models')}</span><ChevronDown/>
+          <select aria-label="Model" value={native?'':model || ' '} disabled={!!request.agent || working || workspace.switching}
+            onChange={e => {
+              if(e.target.selectedOptions[0]?.dataset.runtime==='codex') {run.enable();return}
+              run.direct()
+              org.update(org.pickerScope, e.target.value)
+            }}>
+            {!catalog?.models.includes(model) && <option value={model || ' '} disabled>{model ? modelName + ' (missing)' : 'Choose a model'}</option>}
+            {catalog?.models.map(name => <option value={name} disabled={refreshing} key={name}>{catalog.names?.[name] ?? name}
               {catalog.studio?.active === name && ' · Active'}</option>)}
+            <optgroup label="Agent runs"><option value="" data-runtime="codex">Codex</option></optgroup>
           </select>
         </label>
-        <button className="icon refresh" title="Refresh models" aria-label="Refresh models" onClick={refresh} disabled={refreshing || working || !profile}>
+        {!native && <><button className="icon refresh" title="Refresh models" aria-label="Refresh models" onClick={refresh} disabled={refreshing || working || !profile}>
           <RefreshCw className={refreshing ? 'spin' : ''}/>
         </button>
         <UseAgentButton/>
         <button className="effort" aria-label="Model settings" disabled={!catalog || working} onClick={() => setControls(true)}
           title={reasoning === 'configurable' ? 'Reasoning effort · ' + (request.tuning?.effort ?? 'Provider default') : 'Model settings'}>
           {reasoning === 'configurable' ? request.tuning?.effort ?? 'Default' : 'Tune'}
-        </button>
+        </button></>}
         <button className="context" title="Preview context" aria-label="Preview context"
-          disabled={blocked} onClick={() => submit('preview')}><Eye/><span>Preview context</span></button>
+          disabled={previewBlocked} onClick={() => submit('preview')}><Eye/><span>Preview context</span></button>
         {live && !live.saveFailed
           ? <button className="send stop" title="Stop" aria-label="Stop" onClick={() => control(live)}><Square size={15} fill="currentColor"/></button>
-          : <button className="send" title={local ? label : label + ' · ' + connectionName} aria-label={label} disabled={blocked}
+          : <button className="send" title={native?'Review Codex run':local ? label : label + ' · ' + connectionName} aria-label={label} disabled={blocked}
               onClick={() => submit('send')}>{working ? <LoaderCircle className="spin"/> : <ArrowUp size={20} strokeWidth={2.3}/>}</button>}
       </div>
     </div>
-    <div className="destination">
+    {native ? <div className="destination"><span className={run.ready?'dot online':'dot'}/>
+      <span>Codex · OpenAI · Project read-only</span><strong className="privacy">Codex plan usage</strong>
+    </div>:<div className="destination">
       <span className={missing ? 'dot' : 'dot online'} />
       <span>{profile?.destination ?? (plan ? 'ChatGPT plan · Sign in required' : 'Choose a connection to send')}</span>
       {local ? <span className="privacy"><Check size={13}/> {profileId === 'lmstudio' ? 'LM Studio server' : 'Local only'}</span>
         : profile && <strong className="privacy">{plan && !profile.available ? 'ChatGPT plan' : profile.usage}</strong>}
       {plan && profile && <button className="usage-link" onClick={workspace.manageUsage}>Manage usage</button>}
-    </div>
+    </div>}
     {controls && <Controls org={org} workspace={workspace} pinned={request.agent && { profileId,model }} close={() => setControls(false)}/>}
     {settings && <ConnectionsDialog workspace={workspace} initial={settings} close={() => setSettings(undefined)}/>}
   </div>

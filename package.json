@@ -5,10 +5,10 @@
   "description": "Chatlas is a local-first visual AI workspace for branching conversations, managing context, and exploring ideas across multiple AI models.",
   "author": "Kaleab Ayenew <kalishayish16@gmail.com>",
   "license": "MIT",
-  "homepage": "https://github.com/jaghachi/chatvas/tree/work",
+  "homepage": "https://github.com/jaghachi/chatlas/tree/work",
   "repository": {
     "type": "git",
-    "url": "https://github.com/jaghachi/chatvas.git"
+    "url": "https://github.com/jaghachi/chatlas.git"
   },
   "main": "./out/main/index.js",
   "scripts": {

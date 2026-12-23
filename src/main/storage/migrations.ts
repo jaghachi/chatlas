@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { intact } from './integrity'
 import { check } from '../../core/errors'
 
-export const schemaVersion = 10
+export const schemaVersion = 11
 
 export function versionOf(db: DatabaseSync) {
   const version = db.prepare('PRAGMA user_version').get()!.user_version
