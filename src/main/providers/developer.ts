@@ -11,6 +11,8 @@ import type { Vault } from '../credentials/vault'
 import { cloudModelName,object } from '../guards'
 import type { SQLiteStore } from '../storage'
 import { eligible,protocols,validateCursor } from './frontier'
+import { generateImage,imageModel } from './media'
+import { vendorTools } from './vendorTools'
 import { protectCredential } from './framing'
 import { discardBody,request,type Transport } from './http'
 import type { OpenAIConnections } from './openai'
@@ -43,6 +45,11 @@ export class DeveloperConnections implements RemoteConnections {
   private readonly catalogs=new Map<string,Listing>()
   private readonly quotas=new Quotas()
   constructor(private readonly store:SQLiteStore,private readonly vault:Vault,private readonly transport:Transport=fetch) {}
+  functions(id:string,route?:Route) {
+    const listing=this.catalogs.get(id)
+    return !!listing && !!route && listing.digest===route.digest && listing.catalog?.models.includes(route.model)===true &&
+      listing.catalog.capabilities?.[route.model]?.tools===true
+  }
   profiles() {
     const result:DeveloperProfile[]=[]
     for (const p of this.store.profiles()) {
@@ -126,12 +133,13 @@ export class DeveloperConnections implements RemoteConnections {
             continue
           }
           ids.add(name)
+          if(imageModel(provider,name,raw)){(result.images ??= []).push(name);continue}
           const caps=eligible(raw) && protocol.capabilities(raw,name)
           if (!caps) { result.excluded!.push({ id:name,reason:'No supported text stream on this route.' });continue }
           result.models.push(name)
           result.names![name]=name
           result.capabilities![name]={ ...caps,routeVersion:protocol.version,inputs:['text'],outputs:['text'],streaming:true,
-            tools:false,verification:'configured',quotaScope:unit(profile,name),reasoning:'unknown' }
+            ...vendorTools(provider,name,raw),verification:'configured',quotaScope:unit(profile,name),reasoning:'unknown' }
         }
         cursor=parsed.cursor
         validateCursor(cursor,seen,key)
@@ -141,7 +149,7 @@ export class DeveloperConnections implements RemoteConnections {
       if (!result.models.length && !result.issue) result.issue='catalog'
     } catch (error) {
       result.issue=publicIssue(error,'cloudOffline')
-      result.models=[];result.capabilities={};result.excluded=[];result.returned=0
+      result.models=[];result.images=[];result.capabilities={};result.excluded=[];result.returned=0
     }
     check(this.catalogs.get(id)===listing,'changed')
     if (result.issue && accessDenied(result.issue)) listing.access.abort()
@@ -149,6 +157,34 @@ export class DeveloperConnections implements RemoteConnections {
     listing.catalog=catalog
     this.store.setAvailability(id,!!catalog.models.length && profile.available)
     return catalog
+  }
+  restoreService(id:string,at:number){
+    if(this.catalogs.has(id))return
+    const saved=this.store.serviceCatalog(this.profile(id))
+    check(saved && saved.catalog.refreshedAt===at && Date.now()>=at && Date.now()-at<catalogLifetime,'expiredCatalog')
+    this.catalogs.set(id,{catalog:saved.catalog,digest:randomUUID(),controller:new AbortController(),access:new AbortController()})
+  }
+  async image(id:string,model:string,prompt:string,signal:AbortSignal,guard:()=>void){
+    const profile=this.profile(id),listing=this.catalogs.get(id)
+    check(listing && listing.catalog?.images?.includes(model) && (profile.provider==='grok'||profile.provider==='gemini'),'toolUnavailable')
+    const group=unit(profile,model)
+    const active=AbortSignal.any([signal,listing.controller.signal,listing.access.signal,AbortSignal.timeout(600000)])
+    const release=await this.quotas.acquire(group,active)
+    try{
+      const {key,workspace}=this.credentials(profile)
+      const {headers}=protocols[profile.provider]
+      const current=()=>{
+        guard()
+        active.throwIfAborted()
+        const at=listing.catalog?.refreshedAt
+        check(at && Date.now()>=at && Date.now()-at<catalogLifetime,'expiredCatalog')
+      }
+      return await generateImage(this.transport,profile,model,prompt,headers(key,workspace),key,active,current,
+        response=>accept(response,this.quotas,group))
+    }catch(error){
+      if(this.catalogs.get(id)===listing && accessDenied(publicIssue(error))){this.invalidate(id);this.store.forgetCatalog(id)}
+      throw error
+    }finally{release()}
   }
   resolve(id:string,model:string):Route {
     const profile=this.profile(id)
@@ -163,9 +199,10 @@ export class DeveloperConnections implements RemoteConnections {
     return { profile,model,capabilities:caps,digest:listing.digest,catalogAt:catalog.refreshedAt,
       ...modelBudget(caps,false),overhead:0 }
   }
-  async *stream(route:Route,input:readonly Input[],signal:AbortSignal,_tools?:ToolRound,guard?:()=>void):AsyncGenerator<StreamEvent> {
+  async *stream(route:Route,input:readonly Input[],signal:AbortSignal,tools?:ToolRound,guard?:()=>void):AsyncGenerator<StreamEvent> {
     const { id }=route.profile
-    check(!_tools,'toolAccess')
+    const caps=this.resolve(id,route.model).capabilities
+    check((!tools || caps?.tools) && (route.routing?.native.every(f=>caps?.hosted?.includes(f)) ?? true),'toolAccess')
     const profile=this.profile(id)
     const listing=this.catalogs.get(id)
     check(listing && listing.digest===route.digest,'changed')
@@ -186,17 +223,19 @@ export class DeveloperConnections implements RemoteConnections {
         route.profile.destination===profile.destination && route.profile.provider===profile.provider,'changed')
       const { key,workspace }=this.credentials(profile)
       const protocol=protocols[profile.provider]
-      const { path,body }=protocol.payload(route,input)
+      const {path,body,headers:extra}=protocol.payload(route,input,tools)
+      const active=AbortSignal.any([signal,listing.access.signal])
+      const headers={...protocol.headers(key,workspace),...extra}
       guard?.()
       const response=await request(this.transport,protocol.origin+path,{ method:'POST',body:JSON.stringify(body),
-        signal:AbortSignal.any([signal,listing.access.signal]),headers:{ ...protocol.headers(key,workspace),
+        signal:active,headers:{ ...headers,
           'Content-Type':'application/json',Accept:'text/event-stream' } },600000)
       await accept(response,this.quotas,group)
       if (!response.body || response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='text/event-stream') {
         await discardBody(response)
         throw new Fault('cloudStream')
       }
-      for await (const event of protectCredential(protocol.decode(response.body,key),key)) {
+      for await (const event of protectCredential(protocol.decode(response.body,key,{route,tools,transport:this.transport,signal:active,headers,guard}),key)) {
         check(!signal.aborted && !listing.access.signal.aborted,'changed')
         if (event.kind==='end' && event.failure==='rate') this.quotas.cool(group,response.headers.get('retry-after'))
         yield event
@@ -227,12 +266,18 @@ export class CloudRoutes implements RemoteConnections {
     check(adapters.length===1,'profile')
     return adapters[0]!
   }
-  functions(id:string) { return this.adapter(id).functions?.(id)===true }
+  restoreService(id:string,at:number){this.adapter(id).restoreService?.(id,at)}
+  async image(id:string,model:string,prompt:string,signal:AbortSignal,guard:()=>void){
+    const adapter=this.adapter(id)
+    check(adapter.image,'toolUnavailable')
+    return adapter.image(id,model,prompt,signal,guard)
+  }
+  functions(id:string,route?:Route) { return this.adapter(id).functions?.(id,route)===true }
   resolve(id:string,model:string) { return this.adapter(id).resolve(id,model) }
   catalog(id:string) { return this.adapter(id).catalog(id) }
   stream(route:Route,inputs:readonly Input[],signal:AbortSignal,tools?:ToolRound,guard?:()=>void) {
     const adapter=this.adapter(route.profile.id)
-    check(!tools || adapter.functions?.(route.profile.id),'toolAccess')
+    check(!tools || adapter.functions?.(route.profile.id,route),'toolAccess')
     return adapter.stream(route,inputs,signal,tools,guard)
   }
   saveKey(input:KeyInput) { return this.openai.saveKey(input) }

@@ -1,3 +1,4 @@
+import type { Family } from '../../core/routing'
 import { positive, reasoningLevels, resolveCapabilities } from '../../core/capabilities'
 import type { Capabilities } from '../../core/contracts'
 import { check } from '../../core/errors'
@@ -105,6 +106,23 @@ function fields(entry: Record<string, unknown>, plan: boolean) {
     structured: support('structured_outputs', 'structured_output'), vision: support('vision', 'image_input')
   }
   detected.vision ??= detected.inputs?.includes('image')
+  const tools=read('supported_tools')
+  const definitions:[Family,string][]=[['search','web_search'],['images','image_generation'],['code','code_interpreter'],
+    ['files','file_search'],['connectors','mcp'],['shell','hosted_shell'],['discovery','tool_search']]
+  const list=definitions.filter(([,name])=>support(name)===true || (support(name)!==false &&
+    Array.isArray(tools) && tools.includes(name))).map(([family])=>family)
+  if(Array.isArray(tools))detected.tools ??= tools.some(t=>t==='function_calling'||t==='function'||t==='functions')
+  if(plan){
+    detected.hosted=support('web_search')===false || (Array.isArray(tools) && !list.includes('search'))?[]:['search']
+    detected.tools ??= true
+    const only='Unavailable with ChatGPT sign-in. A separately configured service is required.'
+    detected.limitations={images:only,code:only,files:only,connectors:only,shell:only,discovery:only}
+  }else if(Array.isArray(tools))detected.hosted=list
+  else {
+    const fallback=typeof entry.id==='string'?openAIFallback('apiKey',entry.id)?.hosted:undefined
+    if(list.length || fallback)detected.hosted=definitions.filter(([family,name])=>
+      support(name) ?? fallback?.includes(family)).map(([family])=>family)
+  }
   const malformed = (endpoints != null && (!Array.isArray(endpoints) ||
     (endpoints.length > 0 && !endpoints.some(path => typeof path === 'string' && path.trim())))) ||
     (inputs != null && !detected.inputs) || (outputs != null && !detected.outputs)

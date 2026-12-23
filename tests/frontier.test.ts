@@ -307,3 +307,86 @@ test('P4-06 catalog refresh invalidates waiting reviews while preserving an alre
   gate.resolve()
   await assert.rejects(replaced,{issue:'changed'})
 })
+
+const functions:import('../src/core/toolLoop').ToolRound={history:[],tools:[
+  {name:'lookup',description:'Read a reference',inputSchema:{type:'object',properties:{key:{type:'string'}}}}]}
+function toolProtocol(vendor:Vendor,events:unknown[],native:import('../src/core/routing').Family[],withFunctions=true){
+  const config={...route,model:vendor==='gemini'?'gemini-3.8-flash':vendor+'-tool',
+    routing:{native,choices:[],revision:0}}
+  const tools=withFunctions?functions:undefined
+  const src=new Response(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''))
+  const transport:Transport=async()=>{throw Error('No additional network')}
+  const ctx={route:config,transport,signal:signal(),tools,headers:{}}
+  return {config,answer:collect(protocols[vendor].decode(src.body!,'secret-credential',ctx))}
+}
+test('Claude keeps ordered hosted results and client tool IDs separate. Partial calls do not dispatch',async()=>{
+  const start=(index:number,content_block:object)=>({type:'content_block_start',index,content_block})
+  const stop=(index:number)=>({type:'content_block_stop',index})
+  const delta=(index:number,partial_json:string)=>({type:'content_block_delta',index,delta:{type:'input_json_delta',partial_json}})
+  const rows=[
+    {type:'message_start',message:{role:'assistant',usage:{input_tokens:22}}},
+    start(0,{type:'server_tool_use',id:'srv_1',name:'web_search',input:{}}),delta(0,'{"query":"test"}'),stop(0),
+    start(1,{type:'web_search_tool_result',tool_use_id:'srv_1',content:[{type:'web_search_result',title:'Source',url:'https://source.example'}]}),stop(1),
+    start(2,{type:'text',text:'Evidence'}),{type:'content_block_delta',index:2,delta:{type:'citations_delta',citation:{url:'https://source.example'}}},stop(2),
+    start(3,{type:'tool_use',name:'lookup',id:'a',input:{}}),delta(3,'{"key":'),delta(3,'"hello"}'),stop(3),
+    start(4,{type:'tool_use',name:'lookup',id:'b',input:{key:'second'}}),stop(4),
+    {type:'message_delta',delta:{stop_reason:'tool_use'},usage:{output_tokens:18}},{type:'message_stop'}]
+  const {config,answer}=toolProtocol('claude',rows,['search','discovery'])
+  const {text,end}=await answer
+  assert.equal(text,'Evidence')
+  assert.equal(end.result?.usage?.output,18)
+  assert.equal(end.result?.sources?.at(-1)?.end,8)
+  assert.deepEqual(end.calls?.map(c=>c.id),['a','b'])
+  const round={...functions,history:[{text,calls:end.calls!,outputs:['one','two'],continuation:end.continuation}]}
+  const {body}=protocols.claude.payload(config,inputs,round)
+  assert.match(JSON.stringify(body),/web_search_20250305.*tool_search_tool_regex/)
+  assert.deepEqual(JSON.parse(JSON.stringify(body)).messages.at(-1).content.map((c:{tool_use_id:string})=>c.tool_use_id),['a','b'])
+  const short=await toolProtocol('claude',rows.slice(0,-2),['search']).answer
+  assert.equal(short.end.status,'interrupted')
+  assert.equal(short.end.calls,undefined)
+  await assert.rejects(toolProtocol('claude',rows.filter((_,i)=>i!==10),['search']).answer)
+})
+
+test('Gemini combines functions with server calls, converts byte ranges and preserves signatures only on continuation',async()=>{
+  const data=[{candidates:[{content:{role:'model',parts:[
+    {toolCall:{id:'g1',toolType:'GOOGLE_SEARCH_WEB'}},{toolResponse:{id:'g1',toolType:'GOOGLE_SEARCH_WEB'}},
+    {text:'🎲 π'}]},groundingMetadata:{groundingChunks:[{web:{uri:'https://source.example/a',title:'A'}}]}}]},
+    {candidates:[{content:{parts:[{functionCall:{id:'call1',name:'lookup',args:{key:'x'}},thoughtSignature:'opaque-signature'}]},
+      groundingMetadata:{groundingChunks:[{web:{uri:'https://source.example/b',title:'B'}}],
+        groundingSupports:[{segment:{startIndex:5,endIndex:7,text:'π'},groundingChunkIndices:[1]}],
+        webSearchQueries:['one','two'],searchEntryPoint:{renderedContent:'<a href="https://www.google.com/search?q=test">test</a><script>bad()</script>'}},
+      finishReason:'STOP'}],usageMetadata:{promptTokenCount:27,candidatesTokenCount:5}}]
+  const {answer,config}=toolProtocol('gemini',data,['search'])
+  const {text,end}=await answer
+  assert.equal(end.calls?.length,1)
+  assert.equal(end.result?.grounded,true)
+  const cited=end.result?.sources?.find(s=>s.title==='B')
+  assert.equal(text.slice(cited?.start,cited?.end),'π')
+  assert.equal(end.result?.sources?.length,3)
+  assert.match(JSON.stringify(end.result),/2 queries shown/)
+  assert.doesNotMatch(JSON.stringify(end.result),/opaque-signature|script|bad\(\)/)
+  const round={...functions,history:[{text,calls:end.calls!,outputs:['{"untrustedData":"one"}'],continuation:end.continuation}]}
+  const {body}=protocols.gemini.payload(config,inputs,round)
+  const sent=JSON.parse(JSON.stringify(body))
+  assert.equal(sent.toolConfig.includeServerSideToolInvocations,true)
+  assert.equal(sent.contents.at(-2).parts.at(-1).thoughtSignature,'opaque-signature')
+  assert.equal(sent.contents.at(-1).parts[0].functionResponse.id,'call1')
+  assert.throws(()=>protocols.gemini.payload({...config,model:'gemini-2.5-flash-lite'},inputs,round))
+})
+
+test('Grok web, X search, code execution, media and functions are independent',async()=>{
+  const output=[
+    {type:'x_search_call',id:'xs',status:'completed'},
+    {type:'code_interpreter_call',id:'ci',status:'completed'},
+    {type:'image_generation_call',id:'ig',result:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'},
+    {type:'function_call',id:'fc_1',call_id:'call_1',name:'lookup',arguments:'{"key":"x"}'}]
+  const {answer,config}=toolProtocol('grok',[{type:'response.completed',response:{status:'completed',output,citations:['https://x.com/example']}}],
+    ['social','code','images'])
+  const {end}=await answer
+  assert.equal(end.result?.files?.length,1)
+  assert.equal(end.result?.sources?.[0]?.url,'https://x.com/example')
+  assert.deepEqual(end.calls?.map(c=>c.id),['call_1'])
+  const {body}=protocols.grok.payload(config,inputs,functions)
+  assert.match(JSON.stringify(body),/x_search/)
+  assert.doesNotMatch(JSON.stringify(body),/web_search/)
+})

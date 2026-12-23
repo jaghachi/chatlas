@@ -25,6 +25,9 @@ export interface Prepared {
 }
 
 export interface Progress extends AttemptRef {
+  grounded?:boolean
+  results?:import('./results').ResultMeta
+  fileBytes?:import('./resultBuffer').ResultBytes[]
   status: Status
   text: string
   reportedModel: string | null
@@ -42,6 +45,7 @@ export interface Repository {
   list(): { currentId: string | null; conversations: Conversation[] }
   create(): string
   read(id: string): Archive
+  displayAnswers?(id:string,archive:Archive):void
   view(id: string): View
   activate(id: string): void
   select(conversationId: string, messageId: string | null): void

@@ -1,3 +1,4 @@
+import { resultResource } from '../storage/results'
 import { writeFile } from 'node:fs/promises'
 import { DebateCoordinator } from '../debate'
 import { PromptFiles } from '../storage/prompts'
@@ -50,7 +51,8 @@ export function installBridge(window:BrowserWindow,trustedURL:string,endpoint:En
 
 export function standalone(window: BrowserWindow, trustedURL: string, store: SQLiteStore,
                               connections: Connections, cloud: CloudRoutes, turns: Turns, studio: Studio,gateway:ToolGateway,bridge:PairedBridge,desktopVault:Vault,
-                              codex:import('../runtime/codex').CodexRuntime) {
+                              codex:import('../runtime/codex').CodexRuntime,reviews:import('../reviews').Reviews,
+                              router:import('../tools/router').ToolRouter) {
   const archives = new Archives(store)
   const participants=new Participants(store,connections,gateway)
   const promptFiles=new PromptFiles(store)
@@ -62,8 +64,12 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   const handle=registry.handle
   const info=()=>execution(store.library.db,'standalone',desktopVault)
   handle('execution',info)
+  handle('browser',action=>{check(router.browser,'toolUnavailable');return router.browser.act(action)})
+  handle('toolSettings',action=>router.act(action))
+  handle('review',action=>reviews.act(action))
   handle('runtime',async action=>{
     if(action==='status')return codex.status
+    router.disconnect()
     const profile=codex.status.catalog?.profile.id
     if(action==='disconnect'){
       if(profile)turns.cancelProfile(profile)
@@ -107,8 +113,24 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   handle('previewRemoval', id => store.library.previewRemoval(id))
   handle('removeChat', ({ id,stamp,confirmed }) => {
     store.library.remove(id,stamp,confirmed)
+    router.browser?.dispose(id)
+    gateway.revalidate()
     clear()
     archives.cancel()
+  })
+  handle('resultResource',async action=>{
+    const resource=()=>resultResource(store.library.db,action,store.displaySources(action.answerId))
+    const result=resource()
+    if(result.url){await shell.openExternal(result.url);return null}
+    check(result.file && result.bytes,'denied')
+    if(action.op==='image')return 'data:'+result.file.mime+';base64,'+result.bytes.toString('base64')
+    const {canceled,filePath}=await dialog.showSaveDialog(window,{title:'Save generated file',defaultPath:result.file.name})
+    if(canceled || !filePath)return null
+    check(!window.isDestroyed() && window.webContents.getURL()===trustedURL,'denied')
+    const checked=resource()
+    check(checked.bytes && checked.file && filePath.toLowerCase().endsWith('.'+checked.file.name.split('.').at(-1)),'denied')
+    await writeFile(filePath,checked.bytes,{flag:'wx',mode:0o600})
+    return 'saved'
   })
   handle('openSource', ({ conversationId,id }) => shell.openExternal(archives.providerLink(conversationId,id)))
   handle('toolAdmin', async input => {
@@ -151,6 +173,7 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
     return true
   })
   handle('saveDeveloper', input=>{
+    router.disconnect()
     const profile=cloud.developer.save(input)
     turns.cancelProfile(profile.id)
     return profile
@@ -176,25 +199,29 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   handle('protection', () => cloud.openai.vault.mode)
   handle('startStudio', port => studio.start(port))
   handle('connectStudio', async input => store.recordCatalog(await studio.connect(input)))
-  handle('forgetStudio', () => studio.forget())
+  handle('forgetStudio', () => {router.disconnect();return studio.forget()})
   handle('switchStudio', async ({ model, active }) => store.recordCatalog(await studio.switchModel(model, active)))
   handle('studioProgress', () => studio.progress())
   handle('saveKey', input => {
+    router.disconnect()
     const profile = cloud.saveKey(input)
     turns.cancelProfile(profile.id)
     return profile
   })
   handle('removeKey', id => {
+    router.disconnect()
     cloud.removeKey(id)
     turns.cancelProfile(id)
   })
   handle('signIn', async ({ profileId, enablePlan }) => {
+    router.disconnect()
     const result = await cloud.openai.signIn(profileId, enablePlan)
     turns.cancelProfile(result.profile.id)
     return result
   })
   handle('cancelSignIn', () => cloud.openai.cancelSignIn())
   handle('signOut', id => {
+    router.disconnect()
     const signingOut = cloud.openai.signOut(id)
     turns.cancelProfile(id)
     return signingOut
@@ -202,6 +229,9 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   handle('manageUsage', () => cloud.openai.usage())
   return { keys:()=>registry.keys(),call:(method:Method,input:unknown)=>registry.call(method,input),close(){
     codex.close()
+    router.disconnect()
+    router.browser?.close()
+    reviews.close()
     archives.cancel()
     clear()
     promptFiles.clear()

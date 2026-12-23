@@ -109,10 +109,10 @@ export class OpenAIConnections implements RemoteConnections {
     let result: Omit<Catalog, 'profile' | 'issue'> = { models: [] }
     try {
       token = await this.token(profile, true)
-      const { choices, excluded, returned } = await this.responses.discover(token, listing.controller.signal, plan)
+      const { choices, excluded, returned,images } = await this.responses.discover(token, listing.controller.signal, plan)
       if (excluded.some(row => row.malformed)) issue = 'malformedCatalog'
       else if (!choices.length) issue = 'catalog'
-      result = { returned, excluded, models: choices.map(m => m.id),
+      result = { returned, excluded,...(images?.length && {images}), models: choices.map(m => m.id),
         names: Object.fromEntries(choices.map(m => [m.id, m.name])),
         capabilities: Object.fromEntries(choices.map(m => [m.id, m.capabilities])),
         efforts: Object.fromEntries(choices.map(m => [m.id, m.efforts])) }
@@ -127,6 +127,31 @@ export class OpenAIConnections implements RemoteConnections {
     listing.catalog = catalog
     this.store.setAvailability(id, !!catalog.models.length && catalog.profile.available)
     return catalog
+  }
+
+  restoreService(id:string,at:number){
+    if(this.catalogs.has(id))return
+    const saved=this.store.serviceCatalog(this.profile(id))
+    check(saved && saved.catalog.refreshedAt===at && Date.now()>=at && Date.now()-at<catalogLifetime,'expiredCatalog')
+    this.catalogs.set(id,{catalog:saved.catalog,digest:randomUUID(),controller:new AbortController()})
+  }
+  async image(id:string,model:string,prompt:string,signal:AbortSignal,guard:()=>void){
+    const profile=this.profile(id),listing=this.catalogs.get(id)
+    check(profile.authorization==='apiKey' && listing && listing.catalog?.images?.includes(model),'toolUnavailable')
+    const checkCurrent=()=>{
+      guard()
+      check(this.catalogs.get(id)===listing && !listing.controller.signal.aborted,'changed')
+      const at=listing.catalog?.refreshedAt
+      check(at && Date.now()>=at && Date.now()-at<catalogLifetime,'expiredCatalog')
+    }
+    checkCurrent()
+    const token=await this.token(profile)
+    try{
+      return await this.responses.image(profile,model,prompt,token,AbortSignal.any([signal,listing.controller.signal]),checkCurrent)
+    }catch(error){
+      if(this.catalogs.get(id)===listing && accessDenied(publicIssue(error))){this.invalidate(id);this.store.forgetCatalog(id)}
+      throw error
+    }
   }
 
   // Both preview and commit are network-free. Only an explicit connection
@@ -175,7 +200,9 @@ export class OpenAIConnections implements RemoteConnections {
     guard?.()
     try {
       const settings = validTuning(current.capabilities, route.tuning ?? {})
-      for await (const event of this.responses.stream(token, route.model, input, signal, plan, settings,round)) {
+      check(route.routing?.native.every(f=>current.capabilities?.hosted?.includes(f)) ?? true,'toolAccess')
+      const verify=()=>{guard?.();check(this.catalogs.get(id)?.digest===route.digest,'changed')}
+      for await (const event of this.responses.stream(token,route.model,input,signal,plan,settings,round,route.routing,verify,route.profile.label)) {
         if (event.kind === 'end' && event.failure) {
           if (plan) this.accounts.observed(id, token, event.failure)
           this.rejected(route, event.failure)

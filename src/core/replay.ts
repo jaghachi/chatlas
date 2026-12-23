@@ -105,7 +105,10 @@ export class Replay {
         // Never reproduce a generated/edited compression implicitly. The
         // regular preview owns the separate consent for that workflow.
         check(!history.some(m => m.modelSummary),'denied')
-        job = { answer:{ ...record.request,action:'answer',targetId:answer.parentId,text:'',
+        // Replay is text-only. Never carry a one-prompt grant, selected
+        // service or named browser profile from the historical node.
+        const {nodeSettings:_node,...request}=record.request
+        job = { answer:{ ...request,action:'answer',targetId:answer.parentId,text:'',
           contextIds:history.flatMap(m => m.summaryOf ?? (m.id ? [m.id] : [])) } }
         title = 'New answer beside #' + answer.ordinal
         sources = record.sources

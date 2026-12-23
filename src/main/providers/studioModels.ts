@@ -90,8 +90,15 @@ export async function studioStatus({ port, key }: StudioSession) {
   // requested load size and max_context_length (an advisory fit estimate).
   const active = name ? entry(name, undefined, variant) : null
   const gate = status.reasoning_style === 'enable_thinking_effort'
+  const functions=status.supports_tools===true && status.is_gguf===true && !loading && !!active
+  const limitations:Capabilities['limitations']={}
+  if(!functions){
+    const reason='Unsloth Studio requires a loaded GGUF model with server tool support.'
+    limitations.search=reason;limitations.code=reason;limitations.shell=reason
+  }
   const capabilities: Capabilities = {
-    ...chatControls(booleanField(status.is_vision), booleanField(status.supports_tools), status, object(local) ? local : {}),
+    ...chatControls(booleanField(status.is_vision), functions, status, object(local) ? local : {}),
+    nativeTools:functions,hosted:functions?['search','code','shell']:[],limitations,routeVersion:'v1/chat/completions',
     maxTopK: 100, structured: booleanField(status.supports_structured_outputs),
     runtimeContext: positive(status.context_length), architecture: positive(status.native_context_length),
     connectionContext: positive(status.mlx_context_budget),

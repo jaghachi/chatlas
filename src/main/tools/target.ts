@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/client'
 import { DEFAULT_INHERITED_ENV_VARS, StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { Ajv } from 'ajv'
 import { z } from 'zod'
+import { webLink } from '../../core/results'
 import { check, Fault } from '../../core/errors'
 import { toolName, type Binding, type Candidate, type Connector, type Data, type Target } from '../../core/tools'
 
@@ -14,7 +15,7 @@ export function normalized(value:unknown):string {
 }
 export const digest = (value:unknown) => createHash('sha256').update(normalized(value)).digest('hex')
 const unsafe = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/
-const sensitive = /(?:\b(?:sk-|Bearer\s+|ghp_|xox[baprs]-)[\w.-]{8,}|-----BEGIN [^\r\n]*PRIVATE KEY|(?:token|password|secret|api[_-]?key)\s*[=:]\s*\S+)/gi
+const sensitive = /(?:\b(?:sk-|Bearer\s+|ghp_|xox[baprs]-)[\w.-]{8,}|-----BEGIN [^\r\n]*PRIVATE KEY|(?:token|password|secret|api[_-]?key|[?&](?:sig|signature|x-(?:amz|goog)-(?:signature|credential)))\s*[=:]\s*\S+)/gi
 export const scrub = (text:string) => text.replace(sensitive,'[redacted]').replace(new RegExp(unsafe,'g'),'')
 const unsafeName = /(?:^|[_-])(?:exec(?:ute)?|shell|command|cmd|powershell|sql|url|http|fetch|proxy|forward|eval|run|script|query_database|chatlas)(?:[_-]|$)/i
 const envForbidden = /^(?:PATH|PATHEXT|SHELL|COMSPEC|HOME|USERPROFILE|CHATLAS.*|NODE.*|ELECTRON.*|LD_.*|DYLD_.*|PYTHON.*|BASH.*|ENV|SYSTEMROOT|OPENSSL.*|GIT_.*)$/
@@ -74,14 +75,21 @@ export function validateArgs(binding:Binding,args:Data) {
   const validator = new Ajv({ strict:true,addUsedSchema:false,ownProperties:true }).compile(safe)
   check(validator(args) && Object.values(args).every(value => typeof value!=='string' ||
     (value.length<=8192 && value.isWellFormed() && !unsafe.test(value) && scrub(value)===value)),'toolSchema')
+  if(binding.family==='browser'){
+    for(const [name,value] of Object.entries(args)){
+      if(/^(url|href)$/i.test(name))check(webLink(value),'toolSchema')
+      if(/^(ref|element|key|direction)$/i.test(name))check(typeof value==='string' && value.length<=256,'toolSchema')
+    }
+  }
   check(Object.entries(binding.constraints).every(([key,value]) => args[key]===value),'toolAccess')
 }
-export function constrain(tool:Candidate,constraints:Record<string,string>) {
+export function constrain(tool:Candidate,constraints:Record<string,string>,browserWrite=false) {
   const { properties } = schema(tool.inputSchema)
   for (const key of Object.keys(constraints)) check(properties[key]?.type==='string','toolSchema')
   for (const [key,value] of Object.entries(properties)) {
     // Strings that may select a resource must be locked to an exact value.
     // Only bounded text fields on a reviewed tool may vary.
+    if (browserWrite && value.type==='string' && /^(?:ref|element|url|href|key|direction)$/i.test(key))continue
     if (/^(?:body|text|query|comment|message|title|value|content)$/i.test(key)) continue
     if (/^(?:count|limit|offset)$/i.test(key) && value.type==='integer' && (value.minimum ?? -1)>=0 &&
       (value.maximum ?? Infinity)<=100) continue
@@ -95,12 +103,40 @@ export function bounded(text:string,limit:number) {
 }
 
 type Session = { tools:Candidate[]; dispatch:(binding:Binding,args:Data,key:string) => Promise<string> }
+export interface BrowserConnection {
+  key:string
+  check:()=>void
+  expires:number
+}
+interface Idle {
+  client:Client
+  scope:BrowserConnection
+  expiry:NodeJS.Timeout
+}
 export class LocalServers {
   private readonly active = new Map<Client,string>()
-  close(id?:string) {
-    for (const [client,current] of this.active) if (!id || id===current) void client.close().catch(() => {})
+  private readonly idle=new Map<string,Idle>()
+  private readonly running=new Map<string,Client>()
+  private async stop(client:Client){
+    for(const [key,row] of this.idle)if(row.client===client){
+      this.idle.delete(key)
+      clearTimeout(row.expiry)
+    }
+    if(this.active.delete(client))await client.close().catch(()=>{})
   }
-  async use<T>(connector:Connector,signal:AbortSignal,run:(s:Session)=>Promise<T>):Promise<T> {
+  release(key?:string){
+    for(const [id,row] of this.idle)if(!key || key===id)void this.stop(row.client)
+    for(const [id,client] of this.running)if(!key || key===id)void this.stop(client)
+  }
+  revalidate(){
+    for(const {client,scope} of this.idle.values()){
+      try{scope.check()}catch{void this.stop(client)}
+    }
+  }
+  close(id?:string) {
+    for (const [client,current] of this.active) if (!id || id===current) void this.stop(client)
+  }
+  async use<T>(connector:Connector,signal:AbortSignal,run:(s:Session)=>Promise<T>,scope?:BrowserConnection):Promise<T> {
     const { target } = connector
     check(connector.enabled && !signal.aborted,'toolTarget')
     check(await fingerprint(target)===connector.digest,'toolChanged')
@@ -113,13 +149,25 @@ export class LocalServers {
       check(value && !value.includes('\0'),'toolTarget')
       env[name]=value
     })
-    const client = new Client({ name:'chatlas-host',version:'1' },{ capabilities:{},logger:{} })
-    const transport = new StdioClientTransport({ ...target,env,stderr:'ignore',maxBufferSize:262144 })
+    scope?.check()
+    check(!scope || !this.running.has(scope.key),'toolAccess')
+    const kept=scope && this.idle.get(scope.key)
+    if(kept){
+      this.idle.delete(kept.scope.key)
+      clearTimeout(kept.expiry)
+    }
+    const client = kept?.client ?? new Client({ name:'chatlas-host',version:'1' },{ capabilities:{},logger:{} })
     this.active.set(client,connector.id)
-    const stop = () => { void client.close().catch(() => {}) }
+    if(scope)this.running.set(scope.key,client)
+    let success=false
+    const stop = () => { void this.stop(client) }
+    client.onclose=stop
     signal.addEventListener('abort',stop,{ once:true })
     try {
-      await client.connect(transport,{ signal,timeout:8000 })
+      if(!kept){
+        const transport = new StdioClientTransport({ ...target,env,stderr:'ignore',maxBufferSize:262144 })
+        await client.connect(transport,{ signal,timeout:8000 })
+      }
       const info = client.getServerVersion()
       check(info && !/chatlas/i.test(info.name),'toolTarget')
       const listing = await client.request({ method:'tools/list',params:{} },{ signal,timeout:8000 })
@@ -138,7 +186,7 @@ export class LocalServers {
           tools.push({ name:row.name,description,inputSchema,digest:digest({ info,row,target:connector.digest }) })
         } catch { /* Unsupported definitions are never published. */ }
       }
-      return await run({ tools,dispatch:async (binding,args,key) => {
+      const value=await run({ tools,dispatch:async (binding,args,key) => {
         const result = await client.callTool({ name:binding.original,arguments:args,
           _meta:{ 'chatlas.local/operation':key } },{ signal,timeout:15000 })
         check(!result.isError && result.content.length>0 && result.content.length<=32 && !result.structuredContent,'toolSchema')
@@ -147,11 +195,17 @@ export class LocalServers {
           return part.text
         }).join('\n'),binding.limit)
       } })
+      success=true
+      return value
     } catch (error) { throw error instanceof Fault ? error : new Fault('toolTarget') }
     finally {
       signal.removeEventListener('abort',stop)
-      this.active.delete(client)
-      await client.close().catch(() => {})
+      if(scope)this.running.delete(scope.key)
+      if(scope && this.active.has(client) && success && !signal.aborted && scope.expires>Date.now()){
+        if(this.idle.size>=12)void this.stop(this.idle.values().next().value!.client)
+        const expiry=setTimeout(stop,Math.min(scope.expires-Date.now(),20*60000)).unref()
+        this.idle.set(scope.key,{client,scope,expiry})
+      }else await this.stop(client)
     }
   }
 }

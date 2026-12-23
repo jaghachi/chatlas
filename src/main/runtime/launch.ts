@@ -2,9 +2,7 @@ import childProcess, { type ChildProcessWithoutNullStreams, type SpawnOptionsWit
 import { accessSync, constants, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join, parse, relative, sep } from 'node:path'
-import { object } from '../guards'
 import { check } from '../../core/errors'
-import { type Stdio } from './stdio'
 
 export type Launch=(file:string,args:string[],options:SpawnOptionsWithoutStdio)=>ChildProcessWithoutNullStreams
 export type Approval={path:string;workspace:string;model:string;signal:AbortSignal}
@@ -12,6 +10,7 @@ export interface Options {
   locate?:()=>string|undefined
   launch?:Launch
   approve?:(question:Approval)=>Promise<boolean>
+  review?:import('../../core/reviews').Ask
   rpcMs?:number
   turnMs?:number
 }
@@ -70,43 +69,28 @@ export function locateCodex():string|undefined {
   }
 }
 
-const disabled=['hooks','plugins','apps','memories','multi_agent','multi_agent_v2','code_mode','code_mode_host',
-  'computer_use','in_app_browser','shell_tool','unified_exec','shell_snapshot','image_generation','skill_search','skill_mcp_dependency_install']
-const args=['app-server','--listen','stdio://',...[
-  'model_provider="openai"','approval_policy="untrusted"','approvals_reviewer="user"','web_search="disabled"',
-  'project_doc_max_bytes=0','notify=[]','mcp_servers={}','analytics.enabled=false',
-  'permissions={chatlas={filesystem={":workspace_roots"={"."="read",".git"="deny",".env"="deny",".codex"="deny"}},network={enabled=false}}}',
-  'default_permissions="chatlas"',...disabled.map(name=>'features.'+name+'=false')
-].flatMap(setting=>['-c',setting])]
-
-export function launchServer(file:string,cwd:string,launch:Launch=childProcess.spawn) {
+// Use the CLI's own config layers. All overrides go on an individual thread.
+// Keep command discovery functional without exporting the desktop's entire
+// environment to every tool or searching the selected project for binaries.
+export function launchServer(file:string,cwd:string,launch:Launch=childProcess.spawn,references:string[]=[]) {
   check(!within(cwd,file),'runtimePolicy')
   const env:NodeJS.ProcessEnv={}
   for(const [name,value] of Object.entries(process.env)) {
-    if(value && /^(HOME|USERPROFILE|APPDATA|LOCALAPPDATA|CODEX_HOME|XDG_CONFIG_HOME|XDG_CACHE_HOME|XDG_DATA_HOME|XDG_STATE_HOME|SystemRoot|windir|SystemDrive|TEMP|TMP|TMPDIR|LANG|LC_ALL|TZ)$/i.test(name))env[name]=value
+    if(value && /^(HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|ProgramData|ProgramFiles(\(x86\))?|ProgramW6432|CODEX_HOME|XDG_CONFIG_HOME|XDG_CACHE_HOME|XDG_DATA_HOME|XDG_STATE_HOME|SystemRoot|windir|SystemDrive|COMSPEC|PATHEXT|TEMP|TMP|TMPDIR|LANG|LC_ALL|TZ|SHELL|USER|USERNAME|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS)$/i.test(name))env[name]=value
   }
-  env.PATH=[dirname(file),...(process.platform==='win32'?[join(env.SystemRoot ?? process.env.SystemRoot ?? 'C:\\Windows','System32')]:['/usr/bin','/bin'])].join(delimiter)
-  return launch(file,[...args],{cwd,env,shell:false,windowsHide:true,stdio:'pipe'})
-}
-
-export async function configuration(io:Stdio,cwd:string) {
-  const {config:c}=await io.call('config/read',{cwd,includeLayers:false})
-  check(object(c) && c.model_provider==='openai' && c.approval_policy==='untrusted' && c.approvals_reviewer==='user' &&
-    c.web_search==='disabled' && c.project_doc_max_bytes===0 && c.default_permissions==='chatlas' &&
-    !c.sandbox_mode && !c.model_instructions_file && !c.developer_instructions && !c.instructions &&
-    !c.chatgpt_base_url && !c.openai_base_url && !c.model_catalog_json && !c.experimental_thread_store_endpoint &&
-    !c.compact_prompt && !c.experimental_compact_prompt_file && (!c.forced_login_method || c.forced_login_method==='chatgpt') &&
-    !(object(c.model_providers) && c.model_providers.openai) && (!c.notify || Array.isArray(c.notify) && !c.notify.length),'runtimePolicy')
-  const features=c.features
-  check(object(features) && disabled.every(key=>features[key]===false),'runtimePolicy')
-  // CLI overrides merge tables. An empty mcp_servers override alone does
-  // not guarantee that user/project MCP processes have been disabled.
-  check(c.mcp_servers==null || object(c.mcp_servers) && Object.values(c.mcp_servers).every(v=>object(v)&&v.enabled===false),'runtimePolicy')
-  const p=object(c.permissions) && c.permissions.chatlas
-  check(object(p) && !p.extends && !p.workspace_roots && object(p.network) && p.network.enabled===false &&
-    object(p.filesystem) && Object.keys(p.filesystem).every(key=>[':workspace_roots','glob_scan_max_depth'].includes(key)),'runtimePolicy')
-  const roots=p.filesystem[':workspace_roots']
-  check(object(roots) && roots['.']==='read' && roots['.env']==='deny' && roots['.codex']==='deny' && roots['.git']==='deny' &&
-    Object.entries(roots).every(([key,value])=>key==='.'||value==='deny'),'runtimePolicy')
-  return c.forced_chatgpt_workspace_id ?? null
+  for(const name of references){
+    if(/^[a-z_][a-z_0-9]{0,127}$/i.test(name) &&
+      !/^(path|node_options|node_path|electron_.*|dyld_.*|ld_.*|openai_.*|codex_.*|comspec|shell|bash_env|env|pythonpath|pythonstartup)$/i.test(name) &&
+      process.env[name])env[name]=process.env[name]
+  }
+  const paths=new Set([dirname(file),...(process.platform==='win32'?[join(process.env.SystemRoot ?? 'C:\\Windows','System32')]:['/usr/bin','/bin'])])
+  for(const entry of (process.env.PATH ?? '').split(delimiter)){
+    if(!isAbsolute(entry)||entry.startsWith('\\\\')||within(cwd,entry))continue
+    try{
+      const dir=realpathSync.native(entry)
+      if(!within(cwd,dir) && statSync(dir).isDirectory())paths.add(dir)
+    }catch{/* Skip missing directories and unresolved links. */}
+  }
+  env.PATH=[...paths].join(delimiter)
+  return launch(file,['app-server','--listen','stdio://'],{cwd,env,shell:false,windowsHide:true,stdio:'pipe'})
 }

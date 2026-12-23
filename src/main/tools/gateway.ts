@@ -49,7 +49,9 @@ export class ToolGateway extends Registry {
       destination:route.profile.label+' · '+route.model+' · '+route.profile.destination }
     const tools:ToolPlan['tools']=[]
     const stamps:string[]=[]
-    for (const { name,description,inputSchema } of this.bindings()) {
+    for (const { name,description,inputSchema,family } of this.bindings()) {
+      // Service mappings are exposed only through the desktop resolver.
+      if(family)continue
       try {
         const { stamp }=this.access(caller,name)
         stamps.push(stamp)
@@ -83,6 +85,7 @@ export class ToolGateway extends Registry {
     return { id:row.id,status:row.status,text:typeof text==='string' ? text : undefined }
   }
   revalidate() {
+    this.servers.revalidate()
     clearTimeout(this.expired)
     const ids:string[]=[]
     let expiry=Infinity
@@ -194,8 +197,8 @@ export class ToolGateway extends Registry {
     if (this.closed) return { id:row.id,status:'denied' }
     this.store.atomic(db=>{
       if (text!==undefined) {
-        const { grant,client }=this.current(row)
-        db.prepare('INSERT INTO tool_results VALUES (?,?,?)').run(row.id,text,Math.min(grant.expires,client?.expires ?? Infinity))
+        const { grant,client,binding }=this.current(row)
+        if(binding.family!=='browser')db.prepare('INSERT INTO tool_results VALUES (?,?,?)').run(row.id,text,Math.min(grant.expires,client?.expires ?? Infinity))
       }
       db.prepare('UPDATE invocations SET status=?,decision=?,end=? WHERE id=?').run(status,decision,Date.now(),row.id)
       this.log({ ...row,status })
@@ -204,7 +207,8 @@ export class ToolGateway extends Registry {
     return { id:row.id,status,text }
   }
 
-  async invoke(caller:Caller,request:Invocation,outer?:AbortSignal,guard?:()=>void):Promise<Outcome> {
+  async invoke(caller:Caller,request:Invocation,outer?:AbortSignal,guard?:()=>void,
+      browser?:import('./target').BrowserConnection):Promise<Outcome> {
     check(!this.closed && invocation.safeParse(request).success,'toolAccess')
     const input=structuredClone(request)
     const hash=digest([input,caller.projectId,caller.attempt,caller.chat])
@@ -213,6 +217,7 @@ export class ToolGateway extends Registry {
     let access:Decision
     try {
       access=this.access(caller,input.name)
+      check(!!browser===(access.binding.family==='browser'),'toolAccess')
       validateArgs(access.binding,input.args)
     } catch {
       if (!previous) { this.record(caller,input,hash); this.notify() }
@@ -261,17 +266,22 @@ export class ToolGateway extends Registry {
           }
           begin()
           return session.dispatch(binding,input.args,row.id)
-        }) : (()=>{ begin(); return this.read(access,input.args) })()
+        },browser) : (()=>{ begin(); return this.read(access,input.args) })()
       this.current(row)
+      guard?.()
       check(!signal.aborted,'toolAccess')
       if (caller.remote && !await this.approve(row,input,signal,'Send this result to the selected cloud model',output))
         return this.finish(row,write ? 'success':'denied','Disclosure denied')
+      guard?.()
+      check(!signal.aborted,'toolAccess')
       return this.finish(row,'success',write ? 'Approved once':'Permitted',output)
     } catch (error) {
       if (!this.closed && connector && error instanceof Fault && error.issue==='toolChanged') this.disable('connector',connector.id)
       if (dispatched && write) return this.finish(row,'unknown','Outcome unknown · reconcile before retry')
       const denied=signal.aborted || error instanceof Fault && ['toolAccess','restricted'].includes(error.issue)
-      return this.finish(row,denied ? 'denied':'failed',denied ? 'Access changed or cancelled':'Tool unavailable or invalid')
+      const outcome=this.finish(row,denied ? 'denied':'failed',denied ? 'Access changed or cancelled':'Tool unavailable or invalid')
+      if(!denied && !dispatched && !write && error instanceof Fault && error.issue==='toolTarget')outcome.unavailable=true
+      return outcome
     } finally {
       this.authorized.delete(row.id)
       this.active.delete(row.id)

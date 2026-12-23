@@ -1,3 +1,4 @@
+import { GlobalServices } from './ServiceDialog'
 import { useState } from 'react'
 import { Box, Cable, Cpu, Frame, KeyRound, RefreshCw, Server, UserRound, X } from 'lucide-react'
 import { issues, type Profile } from '../../../core/contracts'
@@ -60,6 +61,7 @@ function Connections({ workspace }: { workspace: Workspace }) {
         <p>Sign in, manage accounts or choose a default account.</p></div>
       <button className="secondary" onClick={() => setAccounts('settings')}>Manage accounts</button>
     </section>
+    <GlobalServices workspace={workspace}/>
     <section className="settings-row"><div><h3><KeyRound/>Developer APIs</h3><p>Claude, Gemini and Grok · API usage · charges may apply</p></div>
       <button className="secondary" onClick={()=>setAccounts('developer')}>Add API profile</button></section>
     <StudioSettings workspace={workspace}/></>}

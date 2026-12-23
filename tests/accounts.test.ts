@@ -318,6 +318,8 @@ test('plan limits and unavailable grants never silently retry or change billing'
       if (limited) return Response.json({ detail: 'private' }, { status: 403 })
       return Response.json({ models: [{ slug: 'gpt-6.1-sol', visibility: 'list', display_name: 'Sol', context_window: 500000 }] })
     }
+    assert.equal(url,API+'/responses')
+    assert.deepEqual(JSON.parse(String(init.body)).tools,[{type:'web_search'}])
     limited = true
     const error = { code: 'subscription_sharing_usage_limit_exceeded' }
     return new Response('data: ' + JSON.stringify({ type: 'response.failed', response: { error } }) + '\n\n',
@@ -333,6 +335,7 @@ test('plan limits and unavailable grants never silently retry or change billing'
   await cloud.signIn(id, true)
   const [model] = (await cloud.catalog(id)).models
   const route = cloud.resolve(id, model!)
+  route.routing={native:['search'],choices:[],revision:0}
   const signal = new AbortController().signal
   for await (const event of cloud.stream(route, [], signal)) assert.ok(event.kind === 'end' && event.failure === 'planLimit')
   assert.throws(() => cloud.resolve(id, model!), { issue: 'planLimit' })

@@ -59,6 +59,15 @@ test('P6-01/02 enrolled desktop detaches while npm hub streams and the same SQLi
       await settled(client.page,2)
       const state=await client.page.evaluate(()=>window.chatlas.execution(undefined))
       assert.ok(state.ok && state.value.mode==='hub')
+      assert.equal(await button(client.page,'Browser panel').count(),0)
+      assert.equal(await button(client.page,'Tool services').count(),0)
+      const forbidden=await client.page.evaluate(async chat=>Promise.all([
+        window.chatlas.browser({op:'status',chat,anchor:null}),
+        window.chatlas.toolSettings({op:'read',chat}),
+        window.chatlas.review({op:'status'}),
+        window.chatlas.resultResource({op:'source',answerId:chat,conversationId:chat,index:0})
+      ]),chat)
+      for(const denied of forbidden)assert.deepEqual(denied,{ok:false,issue:'hubLocal'})
       await send(client.page,'Accepted by hub')
       await until(()=>service.requests.length===2)
       await until(()=>client.counts()===2)

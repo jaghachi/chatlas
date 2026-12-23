@@ -31,8 +31,16 @@ export async function projectFile(s:Branches,notes:Notes,label:string) {
   await app.evaluate(({dialog},path)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:path})},file)
   // The exported view includes the camera. Finish the measured layout before
   // reviewing it. A change after review must still fail the single write.
-  await settleCanvas(page)
-  const plan=await call(page,'planExport',{projectId:s.orchard,chats:[s.id,notes.notes],materials:true,memory:true})
+  const options={projectId:s.orchard,chats:[s.id,notes.notes],materials:true,memory:true}
+  let plan=await call(page,'planExport',options)
+  let stable=0
+  for(let i=0;i<16 && stable<2;i++){
+    await settleCanvas(page)
+    const next=await call(page,'planExport',options)
+    stable=next.digest===plan.digest?stable+1:0
+    plan=next
+  }
+  assert.equal(stable,2,'The saved canvas must settle before export review')
   assert.ok(await call(page,'writeExport',{stamp:plan.stamp,confirmed:true}))
   const data=readFileSync(file,'utf8')
   assert.equal(Buffer.byteLength(data),plan.bytes)

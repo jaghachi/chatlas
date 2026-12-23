@@ -586,3 +586,26 @@ test('provider terminal, EOF, failure, refusal, empty output and late duplicate 
     if (status !== 'completed') await assert.rejects(turns.preview(request(id, ref.answerId)), { issue: 'unfinished' })
   }
 })
+
+test('Stop retains only delivered sources and rejects a late result before the next turn starts',async t=>{
+  const {turns,store,id,plans,calls,changes,prepare}=fixture(t)
+  const resume=Promise.withResolvers<void>()
+  t.after(()=>resume.resolve())
+  plans.push(async function*(){
+    yield {kind:'text',text:'Partial',result:{sources:[{title:'First',url:'https://example.org/one',start:0,end:7}],
+      activity:['Search finished']}}
+    await resume.promise
+    yield {...complete,result:{sources:[{title:'Late',url:'https://example.org/late'}]}}
+  })
+  const receipt=await turns.start(await prepare(request(id)))
+  await eventually(()=>changes.some(e=>e.text==='Partial'))
+  turns.cancel(receipt)
+  resume.resolve()
+  await wait(20)
+  const answer=store.read(id).messages.at(-1)!
+  assert.equal(answer.status,'cancelled')
+  assert.deepEqual(answer.results?.sources.map(s=>s.title),['First'])
+  assert.deepEqual(changes.at(-1)?.results,answer.results)
+  assert.equal(calls.length,1)
+  assert.ok(calls[0]?.signal.aborted)
+})

@@ -333,3 +333,66 @@ test('P1A suppresses a reflected Studio credential before the first reply update
   assert.equal(store.byOperation(operationId)?.failure, 'studioStream')
   assert.ok(!JSON.stringify(turns.open(id)).includes(fixtureKey))
 })
+
+test('Unsloth GGUF functions and scoped backend execution never handle the same call twice',async t=>{
+  const {studio,service,config,store,connections,id}=await fixture(t)
+  service.extraStatus={is_gguf:true,supports_tools:true}
+  service.context=64000
+  const catalog=await studio.connect(config),model=catalog.studio!.active!
+  assert.deepEqual(catalog.capabilities?.[model]?.hosted,['search','code','shell'])
+  const {ToolRouter}=await import('../src/main/tools/router')
+  const {ToolGateway}=await import('../src/main/tools/gateway')
+  const gateway=new ToolGateway(store)
+  let approve=false,permission=0
+  let requested='search'
+  const router=new ToolRouter(store,connections,gateway,()=>({state:'idle'}),async question=>{
+    permission++
+    assert.match(question.origin,/Additional local request/)
+    return {allow:approve}
+  })
+  const turns=new Turns(store,connections,()=>{},gateway,undefined,router)
+  t.after(()=>{turns.shutdown();gateway.close()})
+  const send=async()=>{
+    const body={...request(id),profileId:'unsloth',model}
+    const preview=await turns.preview(body)
+    assert.deepEqual(preview.tools?.map(t=>t.name),['chatlas_search','chatlas_code','chatlas_shell'])
+    const ref=await turns.start({...body,stamp:preview.stamp,operationId:randomUUID()})
+    await t.waitFor(()=>assert.ok(!store.hasOpen(id)))
+    return store.read(id).messages.find(m=>m.id===ref.answerId)!
+  }
+  const frame=(delta:object,finish_reason:string|null=null)=>({model:'studio-a',choices:[{index:0,delta,finish_reason}]})
+  const executed:string[]=[]
+  service.frames=body=>{
+    const history=body.messages as Record<string,unknown>[]
+    if(body.enable_tools){
+      const names=body.enabled_tools as string[]
+      assert.equal(names.length,1)
+      assert.equal(body.tools,undefined)
+      assert.equal(history.length,1)
+      assert.equal(body.max_tool_calls_per_message,1)
+      const tool_name=names[0]!
+      executed.push(tool_name)
+      return [{type:'tool_status',content:'Calling'},{type:'tool_start',tool_name,tool_call_id:'s1'},
+        {type:'tool_end',tool_name,tool_call_id:'s1',result:'https://evidence.example/now'},frame({content:'Quoted answer'},'stop')]
+    }
+    assert.equal(body.max_tool_calls_per_message,0)
+    if(history.length===1)return [frame({tool_calls:[{id:'id_1',index:0,type:'function',
+      function:{name:'chatlas_'+requested,arguments:'{"query":"test"}'}}]},'tool_calls')]
+    assert.equal(history.at(-1)?.tool_call_id,'id_1')
+    assert.match(String(history.at(-1)?.content),/Quoted answer/)
+    return [frame({content:'Local synthesis'},'stop')]
+  }
+  assert.equal((await send()).generation?.failure,'toolDenied')
+  assert.deepEqual(executed,[])
+  approve=true
+  const response=await send()
+  assert.equal(response.text,'Local synthesis')
+  assert.equal(response.results?.sources[0]?.url,'https://evidence.example/now')
+  requested='code'
+  assert.equal((await send()).text,'Local synthesis')
+  assert.equal(permission,3)
+  assert.deepEqual(executed,['web_search','python'])
+  assert.equal(service.requests.length,7)
+  service.extraStatus={supports_tools:true,is_gguf:false}
+  assert.equal((await studio.resolve(model)).capabilities?.tools,false)
+})

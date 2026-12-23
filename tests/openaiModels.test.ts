@@ -275,3 +275,22 @@ test('invalid provider values never become limits, labels or raw diagnostics', (
     assert.ok(!JSON.stringify(model).includes('private'))
   }
 })
+
+
+test('Direct hosted tools reflect the connection, exact API version and catalog restrictions',()=>{
+  const caps=(id:string,extra:Record<string,unknown>={})=>apiModels({data:[{id,...extra}]})[0]!.capabilities
+  assert.deepEqual(caps('gpt-5.3-codex').hosted,['search','shell'])
+  assert.equal(caps('gpt-5-mini').hosted?.includes('images'),false)
+  assert.equal(caps('gpt-5.4-mini-2026-03-17').hosted?.includes('discovery'),true)
+  assert.equal(caps('gpt-5.4-nano').hosted?.includes('discovery'),false)
+  assert.equal(caps('gpt-4.1-nano').hosted?.includes('search'),false)
+  assert.equal(caps('gpt-5.4',{supports_web_search:false}).hosted?.includes('search'),false)
+  assert.deepEqual(caps('gpt-5.4',{supported_tools:[]}).hosted,[])
+  assert.equal(caps('gpt-5.4',{supported_tools:[]}).tools,false)
+  const futureTools=caps(future.id,{...future,supported_tools:['function','web_search','computer_use']})
+  assert.deepEqual(futureTools.hosted,['search'])
+  assert.equal(futureTools.tools,true)
+  const plan=planModels({models:[{...astra,supported_tools:['function','image_generation','file_search','web_search','mcp']}]})[0]!
+  assert.deepEqual(plan.capabilities.hosted,['search'])
+  assert.match(plan.capabilities.limitations?.images ?? '',/ChatGPT sign-in/)
+})

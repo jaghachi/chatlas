@@ -6,7 +6,9 @@ import { z } from 'zod'
 import { check } from '../core/errors'
 import { indexMessages } from '../core/conversations'
 import type { Message } from '../core/contracts'
-import { Lease, archiveFile, canary, ownerRow, reservationFile } from '../main/workspace'
+import { migrate } from '../main/storage/schema'
+import { schemaVersion,verifyDatabase } from '../main/storage/migrations'
+import { Lease, archiveFile, canary, ownerRow, probeWorkspace, reservationFile } from '../main/workspace'
 import { Library } from '../main/storage/library'
 import { prepareSearch } from '../main/storage/librarySchema'
 import { ownership, revokeMemory } from '../main/storage/policy'
@@ -45,8 +47,11 @@ function reconcile(db:DatabaseSync,library:Library,ledger:ReturnType<typeof dele
 function rebuild(file:string,meta:Manifest,ledger?:ReturnType<typeof deletionLedger>) {
   using db=new DatabaseSync(file)
   db.exec('PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL')
-  canary(db,meta,'quarantine')
-  const expected=counts(db)
+  // Check the authenticated source version and manifest before upgrading
+  // the detached copy. The live workspace and original ciphertext stay intact.
+  verifyDatabase(db,meta.schema)
+  probeWorkspace(db,meta,'quarantine')
+  const expected=counts(db,meta.schema)
   check(Object.keys(expected).length===Object.keys(meta.counts).length &&
     Object.keys(expected).every(table=>expected[table]===meta.counts[table]),'storage')
   check(!db.prepare(`SELECT 1 FROM profiles WHERE credentialRef IS NOT NULL OR available<>0
@@ -57,6 +62,13 @@ function rebuild(file:string,meta:Manifest,ledger?:ReturnType<typeof deletionLed
       UNION ALL SELECT 1 FROM debate_runs WHERE state='running'
       UNION ALL SELECT 1 FROM debate_attempts WHERE status='streaming'`).get(),'storage')
   db.exec('BEGIN IMMEDIATE')
+  if(meta.schema<schemaVersion){
+    migrate(db)
+    db.exec('DELETE FROM runtime_runs')
+  }
+  check(!db.prepare(`SELECT 1 FROM display_answers UNION ALL SELECT 1 FROM browser_profiles
+    UNION ALL SELECT 1 FROM runtime_runs UNION ALL SELECT 1 FROM service_rules WHERE owner='ollama-web'
+    OR owner LIKE 'resources/%'`).get(),'storage')
   const library=new Library(db,run=>run())
   if (ledger) reconcile(db,library,ledger)
   const fts=prepareSearch(db,true)

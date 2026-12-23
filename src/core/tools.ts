@@ -22,7 +22,9 @@ export interface ClientRecord {
   privateAccess?:{ device:string;deviceKey:string;origin:string;allowed:string[];agent?:{ id:string;revision:number } }
 }
 export type Effect = 'read'|'write'
+export const mappedFamilies=['search','fetch','images','code','files','maps','social','browser'] as const
 export interface Binding extends Tool {
+  family?:typeof mappedFamilies[number]
   connector:string|null; original:string; digest:string; revision:number; enabled:boolean
   effect:Effect; resource:string; constraints:Record<string,string>; limit:number
 }
@@ -52,6 +54,7 @@ export function authorize({ caller,client,connector,binding,grant,projectEnabled
       !binding.enabled || !grant.enabled || grant.expires <= now ||
       grant.projectId !== projectId || grant.subject !== subject || grant.binding !== binding.name ||
       grant.bindingRevision !== binding.revision || (allowed && !allowed.includes(binding.name))) return false
+  if (binding.family==='browser' && mode!=='model')return false
   if (binding.connector && !(connector?.id === binding.connector && connector.enabled)) return false
   if (binding.effect === 'write' && (grant.permission !== 'request' || mode === 'debate')) return false
   if ((mode === 'agent' || mode === 'debate') && !allowed) return false
@@ -69,7 +72,7 @@ export const toolAdmin = z.discriminatedUnion('op',[
   z.strictObject({ op:z.literal('pair'),projectId:uid,name:titleText,publicKey:credential,expires,confirmed:z.literal(true) }),
   z.strictObject({ op:z.literal('connect'),name:titleText,target:customTarget,confirmed:z.literal(true) }),
   z.strictObject({ op:z.literal('inspect'),id:uid }),
-  z.strictObject({ op:z.literal('publish'),id:uid,original:toolName,digest:bodyText(80),name:toolName,
+  z.strictObject({ op:z.literal('publish'),family:z.enum(mappedFamilies).optional(),id:uid,original:toolName,digest:bodyText(80),name:toolName,
     effect:z.enum(['read','write']),resource:titleText,constraints:z.record(toolName,bodyText(256)),
     limit:z.int().min(128).max(16384),confirmed:z.literal(true) }),
   z.strictObject({ op:z.literal('grant'),...grantFields,binding:toolName,revision:revisionNo,
@@ -93,7 +96,7 @@ export const bridgeInput = z.discriminatedUnion('op',[
 ])
 export type BridgeInput = z.infer<typeof bridgeInput>
 export type Status = 'pending'|'running'|'denied'|'failed'|'success'|'unknown'|'applied'|'not-applied'
-export interface Outcome { id:string; status:Status; text?:string }
+export interface Outcome { id:string; status:Status; text?:string; unavailable?:boolean }
 export interface Audit {
   id:string; subject:string; projectId:string; attempt?:string; chat?:string; name:string; revision:number
   destination:string; resource:string; decision:string; status:Status; start:number; end?:number

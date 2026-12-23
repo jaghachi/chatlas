@@ -1,3 +1,4 @@
+import { AnswerResults } from './ToolActivity'
 import { memo, useLayoutEffect, useRef } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -40,6 +41,7 @@ export const MessageText = memo(function MessageText({ message: m }: { message: 
       pinned.current = scrollHeight - clientHeight - scrollTop < 40
     }}>
     {m.text ? <RichText text={m.text}/> : open && <div className="typing" aria-label="Waiting for reply"><i/><i/><i/></div>}
+    {m.results && !m.restricted && <AnswerResults message={m} result={m.results}/>}
     {m.generation?.failure && <p className="failure">{describeFailure(m.generation.failure,m.generation.provider)}</p>}
   </div>
 })

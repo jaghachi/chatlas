@@ -38,7 +38,7 @@ export class HubClient {
 
 // Bind the complete preload API so a restricted action always returns a typed
 // issue. Native configuration and file operations never cross the wire.
-const hostOnly:Method[]=['exportSelection','runtime','authorizeDesktop','applyImport','discardArchive','unsupported','planExport','writeExport','project',
+const hostOnly:Method[]=['browser','toolSettings','resultResource','review','exportSelection','runtime','authorizeDesktop','applyImport','discardArchive','unsupported','planExport','writeExport','project',
   'memory','rebuild','previewRemoval','removeChat','openSource','toolAdmin','toolCall','toolCard','promptFile',
   'importStyles','exportStyles','saveDeveloper','proposeDebateAction','readDocument','organize','importChats',
   'protection','startStudio','connectStudio','forgetStudio','switchStudio','studioProgress','saveKey','removeKey',
@@ -81,7 +81,7 @@ export class AttachedDesktop {
     check(this.online && !this.closed,'hubUnavailable')
     if (method==='protection') return 'session'
     if (method==='runtime') return {state:'hub'}
-    if (method==='start'||method==='preview') check(!(input as StartRequest).runtime,'hubLocal')
+    if (method==='start'||method==='preview') check(!(input as StartRequest).runtime && !(input as StartRequest).nodeSettings,'hubLocal')
     check(!hostOnly.includes(method),'hubLocal')
     return this.client.invoke(method as HubMethod,input as Requests[HubMethod]['input'])
   }

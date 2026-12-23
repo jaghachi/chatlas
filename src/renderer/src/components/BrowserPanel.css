@@ -1,0 +1,56 @@
+.browser-toggle[aria-expanded=true], .browser-panel button[aria-pressed=true] { color: var(--accent); background: var(--tint); }
+.browser-panel {
+  flex: 0 0 clamp(405px, 36vw, 760px);
+  display: flex; flex-direction: column; gap: 0; min-width: 0; overflow: hidden;
+  height: 100%; color: var(--text); background: var(--surface); border-left: var(--line); box-shadow: var(--shadow);
+}
+.browser-panel header { background: var(--sidebar); padding: 0 14px; }
+.browser-panel header h2, .browser-control strong { flex: 1; }
+.browser-panel header > svg, .browser-empty > svg { color: var(--accent); }
+.browser-panel .browser-pick { padding: 0 10px; border: var(--line); font-size: 12px; }
+.browser-row { display: flex; gap: 6px; align-items: center; padding: 6px 12px; flex: none; }
+.browser-row button { padding: 0 6px; font-size: 12px; }
+.browser-row input, .browser-profile select {
+  flex: 1; min-width: 0; border: var(--line); padding: 6px 9px; border-radius: 8px;
+  font-size: 12.5px; background: var(--surface); user-select: text; outline-color: var(--accent);
+}
+.browser-profile select { border: 0; color: var(--secondary); padding: 4px; }
+.browser-profile > svg { color: var(--muted); margin-left: 3px; }
+.browser-profile { border-bottom: var(--line); }
+.browser-profiles { background: var(--canvas); padding: 8px 0; }
+.browser-profiles p, .browser-caption, .browser-alert { font-size: 12px; padding: 6px 16px; color: var(--muted); }
+.browser-caption { border-top: var(--line); }
+.browser-alert, .browser-danger { color: var(--danger); }
+.browser-tabs { padding: 6px 10px 0; background: var(--sidebar); }
+.browser-tabs > div { display: flex; align-items: center; min-width: 0; gap: 4px; overflow-x: auto; }
+.browser-tabs > div > span { display: flex; align-items: center; padding: 0 3px; border-radius: 8px 8px 0 0; }
+.browser-tabs [data-current=true] { background: var(--surface); }
+.browser-tabs [data-current=true] [aria-pressed] { background: var(--surface); color: var(--accent); }
+.browser-tabs > div button span { max-width: 135px; overflow: hidden; text-overflow: ellipsis; }
+.browser-tabs > div svg { width: 13px; }
+.browser-navigation { gap: 2px; }
+.browser-navigation input { background: var(--canvas); margin-left: 4px; }
+.browser-control { border-bottom: var(--line); font-size: 12px; padding-top: 1px; }
+.browser-control strong { color: var(--accent); font-weight: 550; }
+.browser-control svg { width: 14px; }
+.browser-viewport, .browser-empty { min-height: 0; flex: 1; background: var(--canvas); }
+.browser-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+  padding: 22px; gap: 10px; color: var(--muted); font-size: 13px; overflow-y: auto;
+}
+.browser-empty > svg { width: 42px; height: 42px; stroke-width: 1.4; margin-bottom: 5px; }
+.browser-empty h3 { color: var(--text); font-weight: 570; font-size: 16px; }
+.browser-empty p { max-width: 285px; }
+.browser-confirm { padding: 20px; width: min(425px, 94vw); }
+.browser-confirm:has(img) { width: min(900px, 94vw); }
+.browser-confirm p { font-size: 13px; color: var(--secondary); margin: 14px 0; }
+.browser-confirm img { display: block; max-width: 100%; max-height: 68vh; margin: 18px auto; }
+.browser-confirm .browser-row { justify-content: flex-end; padding: 0; }
+.browser-confirm .browser-row button { padding: 6px 13px; }
+@media (max-width: 1210px) {
+  .browser-panel { position: fixed; right: 0; top: 0; width: max(405px, 45vw); z-index: 85; box-shadow: -6px 0 26px #11212e1c; }
+}
+@media (max-height: 680px) {
+  .browser-row { padding-block: 3px; }
+  .browser-panel header { height: 46px; }
+}

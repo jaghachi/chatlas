@@ -422,3 +422,229 @@ test('P1B and P1C suppress reflected credentials across text deltas and the fina
     assert.equal(events.map(e => e.kind === 'text' ? e.text : '').join(''), text)
   }
 })
+
+const complete=(output:unknown[])=>frame('response.completed',{response:{status:'completed',output,
+  usage:{input_tokens:12,output_tokens:5,output_tokens_details:{reasoning_tokens:2}}}})
+const answer=(text:string,annotations:unknown[]=[])=>({type:'message',role:'assistant',content:[{type:'output_text',text,annotations}]})
+const enabled=(...native:import('../src/core/routing').Family[])=>({native,choices:[],revision:0})
+const apiToken='test-only-credential-not-real'
+test('ChatGPT sign-in reconciles item-only source annotations with multi-part deltas and empty final output',async()=>{
+  const citation={type:'url_citation',start_index:0,end_index:4,url:'https://example.org/part',title:'Two'}
+  const item=answer('First ')
+  item.content.push({type:'output_text',text:'part',annotations:[citation]})
+  const client=new Responses(async()=>stream(delta('First part')+
+    frame('response.output_text.annotation.added',{output_index:0,content_index:1,
+      annotation:{...citation,title:'Streamed',url:'https://example.org/stream'}})+
+    frame('response.output_item.done',{output_index:0,item})+complete([])))
+  const events=await collect(client.stream(apiToken,'model',[],new AbortController().signal,true,undefined,undefined,enabled('search')))
+  const last=events.at(-1)!
+  assert.equal(last.kind==='end' && last.status,'completed')
+  assert.deepEqual(last.result?.sources?.map(s=>[s.title,s.start,s.end]),[['Two',6,10],['Streamed',6,10]])
+})
+test('Plan and API use hosted search once, reconcile annotations and suppress unselected tools',async()=>{
+  for(const plan of [false,true]){
+    let requests=0
+    const hosted={type:'web_search_call',id:'ws_1',status:'completed',action:{sources:[{url:'https://evidence.example/new'}]}}
+    const citation={type:'url_citation',start_index:0,end_index:5,url:'https://evidence.example/one',title:'Source'}
+    const text=answer('Hello',[citation,{type:'url_citation',url:'javascript:alert(1)'}])
+    const client=new Responses(async(url,init)=>{
+      requests++
+      const body=JSON.parse(String(init.body))
+      assert.equal(url,API+'/responses')
+      assert.deepEqual(body.tools,[{type:'web_search'}])
+      assert.equal(body.store,false)
+      return stream(frame('response.output_item.added',{output_index:0,item:hosted})+
+        frame('response.output_item.done',{output_index:0,item:hosted})+delta('Hell')+
+        frame('response.output_text.annotation.added',{output_index:1,annotation:citation})+
+        frame('response.output_item.done',{output_index:1,item:text})+complete(plan?[]:[hosted,text]))
+    })
+    const events=await collect(client.stream(apiToken,'model',[],new AbortController().signal,plan,undefined,undefined,enabled('search')))
+    assert.equal(events.flatMap(e=>e.kind==='text'?[e.text]:[]).join(''),'Hello')
+    const last=events.at(-1)!
+    assert.ok(last.kind==='end' && last.status==='completed' && !last.calls)
+    assert.equal(last.result?.usage?.reasoning,2)
+    assert.equal(last.result?.sources?.length,2)
+    assert.equal(last.result?.sources?.find(s=>s.title==='Source')?.end,5)
+    assert.equal(requests,1)
+    if(plan)await assert.rejects(collect(client.stream(apiToken,'model',[],new AbortController().signal,true,undefined,undefined,enabled('images'))))
+    assert.equal(requests,1)
+  }
+})
+
+test('Hosted generation and container artifacts stay bound to one completed response',async()=>{
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'
+  const file={type:'container_file_citation',container_id:'cntr_1',file_id:'cfile_2',filename:'example.csv'}
+  let count=0
+  const response=new Responses(async(url,init)=>{
+    count++
+    if(init.method==='GET'){
+      assert.equal(url,API+'/containers/cntr_1/files/cfile_2/content')
+      assert.equal(init.redirect,'error')
+      return new Response('a,b\n1,2',{headers:{'Content-Type':'text/csv'}})
+    }
+    const payload=JSON.parse(String(init.body))
+    assert.deepEqual(payload.tools,[{type:'image_generation'},{type:'code_interpreter',container:{type:'auto'}},
+      {type:'shell',environment:{type:'container_auto'}},{type:'file_search',vector_store_ids:['vs_test']}])
+    return stream(complete([{type:'image_generation_call',id:'img',result:png},
+      {type:'code_interpreter_call',id:'ci',container_id:'cntr_1'},answer('',[file,file])]))
+  })
+  const events=await collect(response.stream(apiToken,'model',[],new AbortController().signal,false,undefined,undefined,
+    {...enabled('images','code','shell','files'),resources:{stores:['vs_test']}}))
+  const last=events.at(-1)!
+  assert.ok(last.kind==='end' && last.status==='completed')
+  assert.deepEqual(last.result?.files?.map(f=>f.mime),['image/png','text/csv'])
+  assert.equal(count,2)
+  const forged=new Responses(async()=>stream(complete([answer('text',[{...file,file_id:'../elsewhere'}])])))
+  await assert.rejects(collect(forged.stream(apiToken,'model',[],new AbortController().signal,false,undefined,undefined,enabled('code'))))
+})
+
+test('Hosted MCP continuations require a separate approval and match the exact action',async()=>{
+  for(const decision of ['allow','deny','lost','changed','wrong']){
+    const log:string[]=[]
+    const server_label='chatlas_hosted',id='mcpr_test'
+    const approval={type:'mcp_approval_request',id,server_label,name:'lookup',arguments:'{"query":"public"}'}
+    const client=new Responses(async(_url,init)=>{
+      const payload=JSON.parse(String(init.body))
+      assert.equal(payload.tools[0].require_approval,'always')
+      assert.equal(payload.previous_response_id,undefined)
+      log.push('request')
+      if(log.length===1)return stream(complete([approval]))
+      assert.deepEqual(payload.input.slice(-2),[approval,{type:'mcp_approval_response',approve:true,approval_request_id:id}])
+      if(decision==='lost')throw new Error('connection interrupted')
+      return stream(complete([{type:'mcp_call',id:'mcpc_test',server_label,name:'lookup',
+        approval_request_id:decision==='wrong'?'old':id,output:'result'},answer('Done')]))
+    },async question=>{
+      assert.match(question.detail,/lookup[\s\S]*public/)
+      assert.match(question.origin,/hosted\.example/)
+      log.push('approve')
+      return {allow:decision!=='deny'}
+    })
+    const result=collect(client.stream(apiToken,'model',[],new AbortController().signal,false,undefined,undefined,
+      {...enabled('connectors'),resources:{endpoint:'https://hosted.example/mcp'}},()=>{
+        if(decision==='changed' && log.includes('approve'))throw new Error('changed')
+      }))
+    if(decision==='allow'){
+      const end=(await result).at(-1)!
+      assert.ok(end.kind==='end' && end.status==='completed')
+    }else await assert.rejects(result)
+    assert.deepEqual(log,decision==='deny'||decision==='changed'?['request','approve']:['request','approve','request'])
+  }
+})
+
+test('A local writer can use an API search and image endpoint without forwarding its transcript or image bytes',async t=>{
+  const {store,id,filename}=temporary(t)
+  const vault=new Vault(dirname(filename),sessionOnly,'linux')
+  const {oauth}=await planFixture()
+  const traffic:string[]=[],reviews:string[]=[]
+  const {ToolRouter}=await import('../src/main/tools/router')
+  const {ToolGateway}=await import('../src/main/tools/gateway')
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'
+  const transport=new Responses(async(url,init)=>{
+    assert.equal(init.redirect,'error')
+    if(init.method==='GET')return Response.json({data:[{id:'gpt-5.4'},{id:'gpt-image-2'},{id:'gpt-image-1',eligible:false}]})
+    const body=JSON.parse(String(init.body))
+    traffic.push(url)
+    assert.doesNotMatch(String(init.body),/NEVER_FORWARD|previous_response_id/)
+    if(url===API+'/images/generations'){
+      assert.deepEqual(body,{model:'gpt-image-2',prompt:'a lake',n:1})
+      return Response.json({data:[{b64_json:png}]})
+    }
+    assert.equal(url,API+'/responses')
+    assert.equal(body.tool_choice,'required')
+    if(body.tools[0]?.type==='file_search'){
+      assert.deepEqual(body.tools,[{type:'file_search',vector_store_ids:['vs_alpha']}])
+      return stream(complete([{type:'file_search_call',id:'fs_test',status:'completed'},answer('File evidence')]))
+    }
+    assert.deepEqual(body.tools,[{type:'web_search'}])
+    return stream(complete([{type:'web_search_call',id:'ws',status:'completed'},answer('Search evidence',
+      [{type:'url_citation',url:'https://source.example',title:'Source'},
+        {type:'url_citation',url:'https://source.example/report?signature=private-signed',title:'Signed'}])]))
+  })
+  const first=new OpenAIConnections(store,vault,transport,new Accounts(store,vault,oauth))
+  const profile=first.saveKey({profileId:null,label:'Image and web',key:apiToken})
+  const listed=await first.catalog(profile.id)
+  assert.deepEqual(listed.images,['gpt-image-2'])
+  assert.deepEqual(listed.models,['gpt-5.4'])
+  const cloud=new OpenAIConnections(store,vault,transport,new Accounts(store,vault,oauth))
+  let allow=false
+  const connections=new Connections(store,{functions:true,async models(){return ['test:1']},async inspect(){
+    return {digest:'local-v1',context:64000,reserve:1024,overhead:0,capabilities:{tools:true,runtimeContext:64000}}
+  },async *stream(_route,input,_signal,round){
+    assert.match(input[0]!.content,/NEVER_FORWARD/)
+    assert.ok(round)
+    if(round.tools.some(t=>t.name==='chatlas_files')){
+      if(!round.history.length){
+        yield {kind:'end',status:'completed',calls:[{name:'chatlas_files',id:'file',arguments:'{"query":"file query"}'}]}
+        return
+      }
+      assert.match(round.history[0]!.outputs[0]!,/File evidence/)
+      yield {kind:'text',text:'Local file answer'}
+      yield {kind:'end',status:'completed'}
+      return
+    }
+    if(!round.history.length){
+      yield {kind:'end',status:'completed',calls:[{name:'chatlas_search',id:'search',arguments:'{"query":"public topic"}'},
+        {name:'chatlas_images',id:'image',arguments:'{"query":"a lake"}'}]}
+      return
+    }
+    assert.match(round.history[0]!.outputs[0]!,/Search evidence/)
+    assert.match(round.history[0]!.outputs[1]!,/attached/)
+    assert.doesNotMatch(JSON.stringify(round.history),/iVBOR|private-signed/)
+    yield {kind:'text',text:'Local answer'}
+    yield {kind:'end',status:'completed'}
+  }},cloud)
+  const gateway=new ToolGateway(store)
+  const router=new ToolRouter(store,connections,gateway,()=>({state:'idle'}),async r=>{
+    reviews.push(r.origin)
+    return {allow}
+  })
+  const turns=new Turns(store,connections,()=>{},gateway,undefined,router)
+  t.after(()=>{turns.shutdown();gateway.close();cloud.close();first.close()})
+  const choices=router.services(id)
+  const external=(id:string)=>({kind:'service' as const,permission:'ask' as const,id})
+  const search=choices.find(s=>s.family==='search')!,image=choices.find(s=>s.execution==='media')!
+  assert.ok(search && image)
+  const req={...request(id,null,'NEVER_FORWARD'),nodeSettings:{choices:{search:external(search.id),images:external(image.id)}}}
+  const send=async()=>{
+    const preview=await turns.preview(req)
+    const started=await turns.start({...req,stamp:preview.stamp,operationId:randomUUID()})
+    await t.waitFor(()=>assert.equal(turns.busy,false))
+    return store.read(id).messages.find(m=>m.id===started.answerId)!
+  }
+  assert.equal((await send()).generation?.failure,'toolDenied')
+  assert.equal(traffic.length,0)
+  allow=true
+  const reply=await send()
+  assert.equal(reply.text,'Local answer')
+  assert.deepEqual(traffic,[API+'/responses',API+'/images/generations'])
+  assert.equal(reply.results?.files.length,1)
+  assert.equal(reply.results?.sources[0]?.title,'Source')
+  assert.equal(reply.results?.sources[1]?.temporary,true)
+  assert.doesNotMatch(JSON.stringify(reply),/private-signed/)
+  assert.equal(reviews.length,3)
+  assert.ok(reviews.every(r=>r.includes('Additional') && r.includes('billed')))
+  const settings=router.act({op:'read',chat:id})
+  const scope=settings.accounts[0]!.scope
+  const update={op:'resources' as const,chat:id,scope,revision:settings.revision}
+  assert.throws(()=>router.act({...update,value:{endpoint:'https://user:pass@example.org/mcp'}}))
+  assert.throws(()=>router.act({...update,value:{skills:['skill_demo@1','skill_demo@2']}}))
+  const enabled=router.act({...update,value:{stores:['vs_alpha'],endpoint:'https://example.org/mcp',skills:['skill_demo@3']}})
+  assert.deepEqual(enabled.accounts[0]!.value.skills,['skill_demo@3'])
+  const files=enabled.services.find(s=>s.family==='files')!
+  assert.match(files.destination,/vs_alpha/)
+  assert.ok(enabled.services.some(s=>s.family==='connectors' && s.destination.includes('example.org')))
+  assert.ok(enabled.services.some(s=>s.family==='shell' && s.destination.includes('skill_demo@3')))
+  const fileReq={...req,nodeSettings:{choices:{files:external(files.id)}}}
+  const before=await turns.preview(fileReq)
+  const fileRef=await turns.start({...fileReq,stamp:before.stamp,operationId:randomUUID()})
+  await t.waitFor(()=>assert.equal(turns.busy,false))
+  assert.equal(store.read(id).messages.find(m=>m.id===fileRef.answerId)!.text,'Local file answer')
+  assert.equal(traffic.length,3)
+  const newResource=router.act({...update,revision:enabled.revision,value:{stores:['vs_beta']}})
+  assert.ok(!newResource.services.some(s=>s.id===files.id))
+  assert.equal((await turns.preview(fileReq)).route.routing?.choices.find(c=>c.family==='files')?.state,'unavailable')
+  const pending=await turns.preview(req)
+  cloud.saveKey({profileId:profile.id,label:profile.label,key:'new-credential-fixture'})
+  await assert.rejects(turns.start({...req,stamp:pending.stamp,operationId:randomUUID()}),{issue:'changed'})
+  assert.deepEqual(router.act({op:'read',chat:id}).accounts[0]?.value,{})
+})

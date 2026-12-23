@@ -176,7 +176,9 @@ export function contextSource(c: Capabilities, cached = false, manual?: number) 
 export function modelBudget(c: Capabilities, local: boolean, manual?: number, limit?: number) {
   const ceiling = contextCeiling(c)
   const detected = detectedWindow(c)
-  const context = manual === undefined ? detected ?? 0 :
+  // Codex owns its window and can compact it. Cap the initial Chatlas context
+  // locally when model/list omits capacity. This is never a reported model fact.
+  const context = manual === undefined ? detected ?? (c.routeVersion==='codex-app-server' ? 16_384 : 0) :
     positive(manual) && manual > minimumInput && (!ceiling || manual <= ceiling) ? manual : 0
   const maxOutput = positive(c.maxOutput)
   const reserve = limit === undefined

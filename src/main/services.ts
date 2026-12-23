@@ -12,9 +12,9 @@ import type { SQLiteStore } from './storage'
 import { PairedBridge } from './tools/bridge'
 import { ToolGateway } from './tools/gateway'
 
-export function services(root:string,store:SQLiteStore,provider:Provider,vault:Vault,open:(url:string)=>Promise<void>,notify:()=>void) {
+export function services(root:string,store:SQLiteStore,provider:Provider,vault:Vault,open:(url:string)=>Promise<void>,notify:()=>void,ask?:import('../core/reviews').Ask) {
   const accounts=new Accounts(store,vault,new OAuth(open))
-  const cloud=new CloudRoutes(new OpenAIConnections(store,vault,new Responses(),accounts),new DeveloperConnections(store,vault))
+  const cloud=new CloudRoutes(new OpenAIConnections(store,vault,new Responses(fetch,ask),accounts),new DeveloperConnections(store,vault))
   const studio=new Studio(store,vault)
   const connections=new Connections(store,provider,cloud,studio,new LMStudio())
   const gateway=new ToolGateway(store,notify)

@@ -8,7 +8,8 @@ import { Lease, archiveFile, reservationFile } from '../src/main/workspace'
 import { migrate } from '../src/main/storage/schema'
 import { verifyDatabase } from '../src/main/storage/migrations'
 import { accept, activate, prepare, recover } from '../src/hub/handoff'
-import { checksum, history, snapshot } from '../src/hub/snapshot'
+import { persistResults,resultResource } from '../src/main/storage/results'
+import { checksum,counts,history,snapshot } from '../src/hub/snapshot'
 import { deletionLedger,reserve,restore } from '../src/hub/restore'
 import { localLease,localOwner,sample,storagePlan,temporaryRoot } from './hubFixture'
 import { pending } from './helpers'
@@ -212,4 +213,71 @@ test('P7 backup validates a detached large copy while the owner serves reads and
     assert.deepEqual(history(root),[first])
     assert.equal(db.prepare('SELECT count(*) AS n FROM model_catalogs').get()!.n,1)
   } finally {clearInterval(timer)}
+})
+
+test('Version 12 recovery preserves generated media and citations, excludes browser state and upgrades older offline backups',async t=>{
+  const {db,root,workspace,attempt,id}=await sample(t)
+  const {plan,identity}=await storagePlan(t)
+  const answer=attempt.answerId
+  const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==','base64')
+  const fileId=randomUUID()
+  persistResults(db,answer,{activity:['Search completed'],sources:[{url:'https://example.org/report',title:'Report'}],
+    files:[{id:fileId,name:'garden.png',mime:'image/png',size:image.length,origin:'Test model'}]},[{id:fileId,data:image}])
+  const marker='DO_NOT_RESTORE_PRIVATE_123'
+  db.prepare('INSERT INTO browser_profiles VALUES(?,?)').run(randomUUID(),marker)
+  db.prepare('INSERT INTO service_rules VALUES(?,?)').run('ollama-web',JSON.stringify(marker))
+  db.prepare('INSERT INTO display_answers VALUES(?,?,?)').run(answer,marker,Date.now()+30000)
+  db.prepare('INSERT INTO runtime_runs VALUES(?,?,?,NULL)').run(attempt.attemptId,marker,'turn')
+  const receipt=await snapshot(db,root,plan)
+  const file=join(plan.destination,receipt.file)
+  const target=await localLease(t)
+  const report=await restore(target,file,receipt.digest,identity)
+  assert.equal(report.counts.answer_files,1)
+  assert.equal(readFileSync(target.file).includes(marker),false)
+  assert.equal(db.prepare('SELECT name FROM browser_profiles').get()?.name,marker)
+  activate(target,'standalone',workspace,true,{isolated:'I isolated the missing owner '+workspace})
+  const store=target.open('standalone')
+  const result=store.read(id).messages.find(m=>m.id===answer)?.results
+  assert.equal(result?.sources[0]?.title,'Report')
+  assert.deepEqual(result?.activity,['Search completed'])
+  const bytes=resultResource(store.library.db,{op:'image',conversationId:id,answerId:answer,id:fileId}).bytes
+  assert.deepEqual(bytes,image)
+  assert.equal(store.library.db.prepare('SELECT count(*) AS n FROM attempts').get()!.n,1)
+  const {Decrypter,Encrypter}=await import('age-encryption')
+  const dec=new Decrypter()
+  dec.addIdentity(identity)
+  const clear=Buffer.from(await dec.decrypt(readFileSync(file)))
+  const split=clear.indexOf(10)
+  const header=JSON.parse(clear.subarray(0,split).toString())
+  const source=join(temporaryRoot(t),archiveFile)
+  writeFileSync(source,clear.subarray(split+1))
+  for(const schema of [11,10]){
+    let before
+    {
+      using legacy=new DatabaseSync(source)
+      legacy.exec(schema===11?
+        'DROP TABLE answer_files; DROP TABLE answer_results; DROP TABLE browser_profiles; DROP TABLE display_answers; '+
+        'DROP TABLE run_preferences; DROP TABLE service_rules; DROP TABLE tool_revision; PRAGMA user_version=11':
+        'DROP TABLE runtime_runs; PRAGMA user_version=10')
+      verifyDatabase(legacy,schema)
+      before=counts(legacy,schema)
+    }
+    const raw=readFileSync(source)
+    const assets=[{name:archiveFile,sha256:await checksum(source),bytes:raw.byteLength}]
+    const age=new Encrypter()
+    age.addRecipient(plan.recipient)
+    const old=join(plan.destination,'v'+schema+'.age')
+    writeFileSync(old,await age.encrypt(Buffer.concat([Buffer.from(JSON.stringify({...header,counts:before,assets,schema})+'\n'),raw])))
+    const digest=await checksum(old)
+    const destination=await localLease(t)
+    const result=await restore(destination,old,digest,identity)
+    assert.equal(result.counts.answer_files,0)
+    assert.equal(result.counts.messages,before.messages)
+    destination.inspect(copy=>verifyDatabase(copy))
+    assert.equal(await checksum(old),digest)
+    activate(destination,'standalone',workspace,true,{isolated:'I isolated the missing owner '+workspace})
+    const recovered=destination.open('standalone')
+    assert.match(recovered.read(id).messages.at(-1)!.text,/LOCAL_BRANCH/)
+    assert.equal(recovered.library.db.prepare('SELECT count(*) AS n FROM attempts').get()!.n,1)
+  }
 })

@@ -14,11 +14,6 @@ const text=(id,efforts,extra={})=>({id,model:id,displayName:'Test '+id,defaultRe
   supportedReasoningEfforts:efforts.map(reasoningEffort=>({reasoningEffort,description:'fixture'})),
   hidden:false,isDefault:false,inputModalities:['text'],...extra})
 const auth=(account='person')=>({type:'chatgpt',email:account+'@example.invalid',planType:'plus'})
-const params={}
-for(let i=2;i<process.argv.length;i++) if(process.argv[i]==='-c'){
-  const [key,value]=process.argv[++i].split('=')
-  if(key.startsWith('features.')) params[key.slice(9)]=value==='true'
-}
 function catalog(cursor) {
   const m=mode()
   if(m==='empty') return {data:[],nextCursor:null}
@@ -41,17 +36,35 @@ function rpc({id,method,params:p,result,error}) {
   if(method==='initialized'){initialized=true;return}
   if(!initialized)throw Error('missing handshake')
   if(method==='account/read')return ok({account:m==='signed-out'?null:m==='api-key'?{type:'apiKey'}:auth(m==='other'?'second':'person'),requiresOpenaiAuth:true})
-  if(method==='config/read')return ok({config:{model_provider:'openai',approval_policy:'untrusted',approvals_reviewer:'user',
-    ...(m==='custom-base' && {openai_base_url:'https://example.invalid/v1'}),
-    ...(m==='api-only' && {forced_login_method:'api'}),
-    default_permissions:'chatlas',web_search:'disabled',project_doc_max_bytes:0,notify:[],features:params,
-    mcp_servers:m==='external'?{bad:{enabled:true}}:{},permissions:{chatlas:{filesystem:{':workspace_roots':{'.':'read','.env':'deny','.git':'deny','.codex':'deny'}},network:{enabled:false}}}}})
+  if(method==='config/read'){
+    const mcp=['external','both','optional','required','referenced','tool-journey'].includes(m)
+    const write=['write','both','instructions','native','tool-journey'].includes(m)
+    const server={enabled:true,required:m==='required',...(m==='referenced' && {env_vars:['CHATLAS_FIXTURE_TOKEN']})}
+    const config={model_provider:write?null:'openai',approval_policy:m==='native'?'never':'untrusted',approvals_reviewer:write?null:'user',
+      ...(m==='custom-base' && {openai_base_url:'https://example.invalid/v1'}),
+      ...(m==='api-only' && {forced_login_method:'api'}),
+      ...(m==='instructions' && {developer_instructions:'SECRET_DEVELOPER',model_instructions_file:'private-instructions'}),
+      ...(write?{sandbox_mode:'workspace-write'}:{default_permissions:'fixture'}),
+      web_search:write?'live':'cached',features:{hooks:true,shell_tool:true},
+      mcp_servers:mcp?{node_repl:server}:{},permissions:{fixture:{filesystem:{':workspace_roots':{'.':'read'}},network:{enabled:false}}}}
+    if(m==='optional'||m==='required')send('mcpServer/startupStatus/updated',{threadId:null,name:'node_repl',status:'failed',error:'SECRET_TOKEN'})
+    return ok({config,layers:[{name:{type:'user'},config}]})
+  }
+  if(method==='experimentalFeature/list')return ok({data:[{name:'apps',enabled:true}],nextCursor:null})
+  if(method==='modelProvider/capabilities/read')return ok({webSearch:true,imageGeneration:true,namespaceTools:true})
   if(method==='model/list')return ok(catalog(p.cursor))
+  if(method==='thread/turns/list' && m==='paged'){
+    const turns=threads.get(p.threadId).turns
+    const index=Number(p.cursor||0)
+    ok({data:turns.slice(index,index+1),nextCursor:index+1<turns.length?String(index+1):null})
+    return
+  }
   if(method==='thread/start'||method==='thread/resume'||method==='thread/fork'){
     const base=threads.get(p.threadId)
     const fork=method==='thread/fork'
     if(method!=='thread/start' && !base)return emit({id,error:{code:-32600,message:'Invalid'}})
     const thread=method==='thread/resume'?base:{id:'thread-'+(++seq),cwd,modelProvider:'openai',turns:[]}
+    if(p.ephemeral)thread.ephemeral=true
     if(fork){
       thread.forkedFromId=p.threadId
       const end=base.turns.findIndex(t=>t.id===p.lastTurnId)
@@ -62,10 +75,12 @@ function rpc({id,method,params:p,result,error}) {
     if(m==='memory-history' && thread.turns.length)thread.turns[0].items[1].memoryCitation={entries:['SECRET']}
     if(m==='drift' && thread.turns.length)thread.turns[0].items[0].content[0].text='Never approved'
     threads.set(thread.id,thread)
-    ok({thread,model:m==='wrong-model'?'changed':p.model,modelProvider:'openai',cwd:m==='outside'?require('path').dirname(cwd):cwd,
-        instructionSources:[],approvalPolicy:'untrusted',approvalsReviewer:'user',
-        activePermissionProfile:m==='unknown-policy'?null:{id:m==='other-policy'?':read-only':'chatlas',extends:null},
-        sandbox:{type:m==='unsafe'?'dangerFullAccess':'readOnly',networkAccess:false}})
+    const write=['write','both','instructions','native','tool-journey'].includes(m)
+    if(m==='tool-drift' && thread.turns[0])thread.turns[0].items[1].command='changed'
+    ok({thread:m==='paged'?{...thread,turns:thread.turns.slice(-1)}:thread,model:m==='wrong-model'?'changed':p.model,modelProvider:'openai',cwd:m==='outside'?require('path').dirname(cwd):cwd,
+        instructionSources:m==='instructions'?['AGENTS.md']:[],approvalPolicy:p.approvalPolicy??(m==='native'?'never':'untrusted'),approvalsReviewer:p.approvalsReviewer??'user',
+        activePermissionProfile:m==='unknown-policy'||write||p.sandbox?null:{id:m==='other-policy'?':read-only':'fixture',extends:null},
+        sandbox:{type:m==='unsafe'?'dangerFullAccess':p.sandbox==='read-only'?'readOnly':write||p.sandbox==='workspace-write'?'workspaceWrite':'readOnly',networkAccess:false}})
     return
   }
   if(method==='turn/start'){
@@ -74,18 +89,151 @@ function rpc({id,method,params:p,result,error}) {
     const ids={threadId:thread.id,turnId:turn.id}
     const event=(name,body)=>send(name,{...ids,...body})
     const itemId='response-'+turnNumber
-    const echo='Answer '+turnNumber
+    const echo=thread.ephemeral?'Reviewed web evidence':'Answer '+turnNumber
     const delta=delta=>event('item/agentMessage/delta',{itemId,delta})
+    const activity=[]
     const finish=(status='completed')=>{
       if(turn.status!=='inProgress')return
       turn.status=status
-      turn.items=[{id:'user-'+turn.id,type:'userMessage',content:p.input},{id:itemId,type:'agentMessage',text:echo,phase:'final_answer'}]
+      turn.items=[{id:'user-'+turn.id,type:'userMessage',content:p.input},...activity,{id:itemId,type:'agentMessage',text:echo,phase:'final_answer'}]
       thread.turns.push(turn)
-      if(status==='completed' && m!=='no-text')event('item/completed',{item:turn.items[1]})
+      if(status==='completed' && m!=='no-text')event('item/completed',{item:turn.items.at(-1)})
       send('turn/completed',{threadId:thread.id,turn:{...turn,items:[],...(m==='bad-terminal'?{status:undefined}:{})}})
     }
     interrupt=()=>finish('interrupted')
     if(m==='early')send('turn/started',{threadId:thread.id,turn})
+    if(m==='browser'){
+      const steps=JSON.parse(fs.readFileSync('steps.json','utf8'))
+      let n=0
+      const dispatch=()=>{
+        if(turn.status!=='inProgress')return
+        if(!steps.length)return finish()
+        const {wait,...args}=steps.shift()
+        if(wait)return setTimeout(dispatch,wait)
+        const id='browser-'+turnNumber+'-'+(++n)
+        record({browserFixtureSent:id})
+        const item={type:'dynamicToolCall',id,namespace:null,tool:'chatlas_browser',arguments:args,status:'inProgress'}
+        approvals.set(id,result=>{
+          if(!result?.success)return finish('failed')
+          const completed={...item,status:'completed',success:true,contentItems:result.contentItems}
+          event('item/completed',{item:completed})
+          activity.push(completed)
+          dispatch()
+        })
+        event('item/started',{item})
+        emit({id,method:'item/tool/call',params:{...ids,callId:id,namespace:null,tool:item.tool,arguments:args}})
+      }
+      ok({turn})
+      dispatch()
+      return
+    }
+    if(m==='shared' && thread.ephemeral){
+      ok({turn})
+      const item={type:'webSearch',id:'native-one',status:'completed',action:{type:'openPage',url:'https://example.org/garden'}}
+      activity.push(item)
+      event('item/completed',{item})
+      finish()
+      return
+    }
+    if(m==='shared'){
+      const id='shared-'+turnNumber
+      const item={type:'dynamicToolCall',id:'tool-'+turnNumber,namespace:null,tool:'chatlas_search',
+        arguments:{shelf:'orchard',text:'apple'},status:'inProgress'}
+      approvals.set(id,result=>{
+        if(!result.success || !result.contentItems?.[0]?.text?.includes('Reviewed'))return finish('failed')
+        const completed={...item,status:'completed',success:true,contentItems:result.contentItems}
+        event('item/completed',{item:completed})
+        activity.push(completed)
+        finish()
+      })
+      ok({turn})
+      event('item/started',{item})
+      emit({id,method:'item/tool/call',params:{...ids,callId:item.id,namespace:null,tool:item.tool,arguments:item.arguments}})
+      return
+    }
+    if(m==='tool-journey' && turnNumber===1){
+      const command=(name,body,next)=>{
+        const item={id:name,type:'commandExecution',cwd,command:body}
+        event('item/started',{item})
+        approvals.set(name,result=>{
+          const complete={...item,status:result.decision==='accept'?'completed':'declined'}
+          activity.push(complete)
+          event('item/completed',{item:complete})
+          next()
+        })
+        emit({id:name,method:'item/commandExecution/requestApproval',params:{...ids,cwd,itemId:name,
+          command:body,availableDecisions:['accept','decline']}})
+      }
+      ok({turn})
+      command('first-check','node --version',()=>command('second-check','npm --version',()=>{
+        for(const item of [
+          {type:'webSearch',id:'search',status:'completed',action:{type:'openPage',url:'https://example.org/report',title:'Garden report'}},
+          {type:'imageGeneration',id:'picture',status:'completed',
+            result:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg=='}
+        ]){
+          activity.push(item)
+          event('item/completed',{item})
+        }
+        event('thread/tokenUsage/updated',{tokenUsage:{last:{inputTokens:133,outputTokens:25},modelContextWindow:32000}})
+        finish()
+      }))
+      return
+    }
+    if(m==='workers' || m==='unrelated-worker'){
+      ok({turn})
+      event('turn/started',{turn})
+      const child={threadId:'worker-one',turnId:'child-1'}
+      send('thread/started',{thread:{id:child.threadId,parentThreadId:m==='workers'?thread.id:'other-thread',cwd,modelProvider:'openai'}})
+      send('turn/started',{threadId:child.threadId,turn:{...turn,id:child.turnId}})
+      send('item/agentMessage/delta',{...child,itemId:'child-msg',delta:'SECRET_CHILD_TEXT'})
+      send('item/completed',{...child,item:{id:'child-msg',type:'agentMessage',text:'SECRET_CHILD_TEXT',phase:'final_answer'}})
+      send('item/started',{...child,item:{id:'cmd',type:'commandExecution',command:'node --version',cwd}})
+      const id='worker-request'
+      approvals.set(id,response=>{
+        if(response.decision!=='accept')return finish('failed')
+        send('turn/completed',{threadId:child.threadId,turn:{...turn,id:child.turnId,status:'completed'}})
+        approvals.set('worker-stale',result=>{
+          if(result.decision!=='decline')return finish('failed')
+          finish()
+        })
+        emit({id:'worker-stale',method:'item/commandExecution/requestApproval',params:{...child,itemId:'stale',command:'other',cwd}})
+      })
+      emit({id,method:'item/commandExecution/requestApproval',params:{...child,itemId:'cmd',command:'node --version',cwd}})
+      return
+    }
+    if(m==='review-actions'){
+      const command={id:'cmd',type:'commandExecution',cwd,command:'node --version'}
+      const file={id:'file',type:'fileChange',changes:[{path:'public.txt',kind:{type:'update',move_path:null},diff:'-old\n+reviewed'}]}
+      const sequence=[
+        ['item/commandExecution/requestApproval',{itemId:'cmd',cwd,command:command.command,availableDecisions:['accept','decline']},command],
+        ['item/fileChange/requestApproval',{itemId:'file',grantRoot:null},file],
+        ['item/permissions/requestApproval',{itemId:'permission',permissions:{network:{enabled:true}},cwd}],
+        ['mcpServer/elicitation/request',{serverName:'sample',mode:'form',message:'Pick fruit',requestedSchema:
+          {type:'object',properties:{fruit:{type:'string',enum:['Apple','Pear']}},required:['fruit']}}],
+        ['item/tool/requestUserInput',{itemId:'question',questions:[{id:'k',header:'Choose',question:'Colour?',isOther:true,isSecret:false}]}]
+      ]
+      const ask=()=>{
+        if(!sequence.length)return finish()
+        const [method,extra,item]=sequence.shift()
+        const id='native-'+sequence.length
+        if(item)event('item/started',{item})
+        approvals.set(id,result=>{
+          if(item){
+            const status=result.decision==='accept'?'completed':'declined'
+            if(item.id==='cmd' && status==='declined')event('item/completed',{item:{...item,status,exitCode:null}})
+            const completed={...item,status,...(item.id==='cmd' && {exitCode:status==='declined'?-1:0})}
+            if(item.id==='file' && status==='completed')fs.writeFileSync('public.txt','reviewed')
+            event('item/completed',{item:completed})
+            activity.push(completed)
+          }
+          ask()
+        })
+        emit({id,method,params:{...ids,...extra}})
+      }
+      ask()
+      ok({turn})
+      return
+    }
     ok({turn})
     if(m!=='early')send('turn/started',{threadId:thread.id,turn})
     if(m==='malformed')return process.stdout.write('{broken\n')

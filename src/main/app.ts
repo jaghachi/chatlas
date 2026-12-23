@@ -6,6 +6,10 @@ import type { Provider } from '../core/connections'
 import { Turns } from '../core/turns'
 import { AttachedDesktop,HubClient } from '../hub/client'
 import { desktopKey } from './approvals'
+import { OllamaWeb } from './tools/ollamaWeb'
+import { ToolRouter } from './tools/router'
+import { BrowserController } from './browser/controller'
+import { Reviews } from './reviews'
 import { CodexRuntime } from './runtime/codex'
 import { installBridge,standalone } from './ipc'
 import { Vault } from './credentials/vault'
@@ -89,6 +93,7 @@ export function runDesktop(provider: Provider) {
   let servicesHere:ReturnType<typeof services>|undefined
   let turns:Turns|undefined
   let codex:CodexRuntime|undefined
+  let router:ToolRouter|undefined
   let attached:AttachedDesktop|undefined
 
   app.on('second-instance', () => {
@@ -106,6 +111,7 @@ export function runDesktop(provider: Provider) {
       const contents=window.webContents
       if (!contents.isDestroyed() && contents.getURL()===url) contents.send('chatlas:'+channel,value)
     }
+    const reviews=new Reviews(()=>publish('reviews'),target=>shell.openExternal(target))
     if (state?.phase==='active' && state.mode==='hub') {
       const client=new HubClient(root,state,desktopKey(desktopVault,state.workspace))
       attached=new AttachedDesktop(client,event=>{
@@ -122,17 +128,13 @@ export function runDesktop(provider: Provider) {
       servicesHere=services(root,store,provider,vault,target=>shell.openExternal(target),()=>{
         turns?.revalidateSources()
         publish('tools')
-      })
+      },reviews.ask)
       await servicesHere.bridge.sync().catch(()=>{}) // Local chat stays available during bridge recovery.
-      codex=new CodexRuntime({approve:async({path,workspace,model,signal})=>{
-        if(signal.aborted || !window || window.isDestroyed() || window.webContents.getURL()!==url)return false
-        const response=await dialog.showMessageBox(window,{type:'question',title:'Codex project access',
-          buttons:['Deny','Allow this read'],defaultId:0,cancelId:0,signal,
-          message:'Allow Codex to read this project file for this turn?',
-          detail:path+'\n\nProject · '+workspace+'\nModel · '+model+'\nFile contents may be sent to OpenAI.'})
-        return response.response===1 && !signal.aborted
-      }})
-      turns=new Turns(store,servicesHere.connections,change=>publish('change',change),servicesHere.gateway,codex)
+      codex=new CodexRuntime({review:reviews.ask})
+      const browser=new BrowserController(store,()=>window,event=>publish('browser',event),reviews.ask,ref=>turns?.cancel(ref))
+      router=new ToolRouter(store,servicesHere.connections,servicesHere.gateway,()=>codex!.status,reviews.ask,
+        undefined,new OllamaWeb(store,vault),browser)
+      turns=new Turns(store,servicesHere.connections,change=>publish('change',change),servicesHere.gateway,codex,router)
     }
     window = new BrowserWindow({
       width: 1440, height: 920, minWidth: 840, minHeight: 580,
@@ -149,7 +151,7 @@ export function runDesktop(provider: Provider) {
     if (attached) installBridge(window,url,attached)
     else {
       const { store,connections,cloud,studio,gateway,bridge }=servicesHere!
-      installBridge(window,url,standalone(window,url,store,connections,cloud,turns!,studio,gateway,bridge,desktopVault,codex!))
+      installBridge(window,url,standalone(window,url,store,connections,cloud,turns!,studio,gateway,bridge,desktopVault,codex!,reviews,router!))
     }
     await window.loadURL(url)
   }).catch(startupFailed)

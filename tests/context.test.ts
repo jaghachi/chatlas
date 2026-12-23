@@ -96,3 +96,19 @@ test('whole-tree summaries separate interleaved alternatives and keep their link
   assert.doesNotMatch(plan.messages[2]!.content, /Option B|Answer B/)
   assert.equal(plan.messages.at(-1)!.content, turn.text)
 })
+
+test('Context selection and pins keep tool metadata, stored filenames, credentials and node permissions out of the next prompt',()=>{
+  const history=line(['First','A text answer','Other branch','Answer two'])
+  history[2]!.parentId=null
+  const body=request('chat','3','Next question')
+  const before=buildContext(history,body,{pinned:['1']})
+  history[1]!.results={sources:[{title:'Private label',url:'https://example.org/private?signature=private-token'}],
+    files:[{id:'726e8bd7-53b9-4fe0-a81c-e431b0855691',name:'private.png',mime:'image/png',origin:'Private',size:1800}],
+    activity:['Private action'],usage:{requests:1}}
+  body.nodeSettings={choices:{search:{kind:'disabled'}}}
+  const after=buildContext(history,body,{pinned:['1']})
+  assert.deepEqual(after.inputs,before.inputs)
+  const planned=planContext(after,{context:32000,reserve:1024,overhead:0})
+  assert.match(JSON.stringify(planned.messages),/A text answer/)
+  assert.doesNotMatch(JSON.stringify(planned.messages),/private|nodeSettings|disabled|\.png|signature|requests/i)
+})

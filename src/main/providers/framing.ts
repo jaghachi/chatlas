@@ -6,7 +6,7 @@ import { object } from '../guards'
 export async function* sse(body: ReadableStream<Uint8Array>,typed=true) {
   const queue: (EventSourceMessage | null)[] = []
   const parser = createParser({
-    maxBufferSize: 8 * 1024 * 1024,
+    maxBufferSize: 20 * 1024 * 1024,
     onEvent: event => queue.push(event),
     onError: () => queue.push(null)
   })
@@ -45,7 +45,9 @@ export async function* protectCredential(events:AsyncIterable<StreamEvent>,secre
   check(secret.length>0,issue)
   let pending=''
   for await (const event of events) {
+    if(event.result)check(!JSON.stringify(event.result).includes(secret),issue)
     if (event.kind==='end') {
+      if(event.calls || event.continuation)check(!JSON.stringify([event.calls,event.continuation]).includes(secret),issue)
       if (pending) yield { kind:'text',text:pending,reportedModel:event.reportedModel }
       yield event
       return
@@ -56,6 +58,6 @@ export async function* protectCredential(events:AsyncIterable<StreamEvent>,secre
     while (start!==-1 && !secret.startsWith(text.slice(start))) start=text.indexOf(secret[0]!,start+1)
     pending=start<0?'':text.slice(start)
     const ready=start<0?text:text.slice(0,start)
-    if (ready || event.queued!==undefined) yield { ...event,text:ready }
+    if (ready || event.queued!==undefined || event.result) yield { ...event,text:ready }
   }
 }

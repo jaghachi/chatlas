@@ -7,6 +7,8 @@ import { planContext } from '../src/core/contextPlan'
 import type { Capabilities, Input, Route } from '../src/core/contracts'
 import { buildContext, measureContext } from '../src/core/conversations'
 import { summaryBatch } from '../src/core/modelSummaries'
+import { combineServices,emptyPreferences,nativeOffer,resolveTools,type ToolChoices } from '../src/core/routing'
+import { responseOptions } from '../src/main/providers/responseTools'
 import { Turns } from '../src/core/turns'
 import { validate } from '../src/main/ipc/validate'
 import { planModels } from '../src/main/providers/models'
@@ -107,4 +109,32 @@ test('malformed manual settings fail closed and neither input nor output headroo
     assert.equal(inputBudget(modelBudget(caps, false, undefined, bad)), 0)
     assert.throws(() => validate('preview', { ...request(randomUUID()), tuning: { context: bad } }))
   }
+})
+
+
+test('Hosted combinations resolve before sending. Explicit native choices outrank incompatible implicit defaults',()=>{
+  const gemini=(model:string,choices:ToolChoices={},functions=false)=>{
+    const routing=resolveTools(emptyPreferences(),'gemini',{native:['search','maps','fetch','files','code'],functions},{choices})
+    combineServices('gemini',model,routing,functions)
+    return routing
+  }
+  const basic=gemini('gemini-3-flash-preview')
+  assert.deepEqual(basic.native,['search','fetch','code'])
+  assert.match(basic.choices.find(c=>c.family==='maps')!.reason!,/3.5/)
+  assert.deepEqual(gemini('gemini-3-flash-preview',{maps:{kind:'native'}}).native,['fetch','code','maps'])
+  assert.deepEqual(gemini('gemini-3.8-flash',{},true).native,['search','fetch','code','maps'])
+  assert.deepEqual(gemini('gemini-3.8-flash',{files:{kind:'native'}},true).native,['files'])
+  assert.deepEqual(gemini('gemini-2.5-flash-lite',{},true).native,[])
+  const api:Route={...route,profile:{...route.profile,provider:'openai',authorization:'apiKey'},model:'gpt-5',
+    tuning:{effort:'minimal'},capabilities:{hosted:['code','search','files','connectors']}}
+  const result=nativeOffer(api,true)
+  assert.deepEqual(result.native,['code'])
+  assert.match(result.reasons?.search ?? '',/minimal/)
+  assert.match(result.reasons?.files ?? '',/store/)
+  assert.match(result.reasons?.connectors ?? '',/public MCP/)
+  const routing={native:['shell' as const],choices:[],revision:1,resources:{skills:['skill_example@2']}}
+  const {options}=responseOptions('openai',undefined,routing)
+  assert.deepEqual(options.tools,[{type:'shell',environment:{type:'container_auto',
+    skills:[{type:'skill_reference',skill_id:'skill_example',version:'2'}]}}])
+  assert.throws(()=>responseOptions('plan',undefined,routing))
 })

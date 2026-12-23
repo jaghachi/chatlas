@@ -1,3 +1,6 @@
+import { portableResult,type ResultMeta } from '../../core/results'
+import { decode,filename } from '../../core/resultBuffer'
+import { persistResults,fileData } from './results'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
@@ -23,7 +26,7 @@ const card = z.strictObject({
 const record = z.strictObject({
   key:uid,title:bodyText(256),createdAt:revisionNo,updatedAt:revisionNo,selected:uid.nullable(),
   messages:z.array(z.strictObject({ id:uid,parent:uid.nullable(),role:z.enum(['user','assistant']),text:bodyText(),
-    at:revisionNo,edited:revisionNo,model:z.string().max(512),origin:z.enum(['import','local']) })).max(50000),
+    results:portableResult.optional(),at:revisionNo,edited:revisionNo,model:z.string().max(512),origin:z.enum(['import','local']) })).max(50000),
   view:z.custom<View>(v => typeof v === 'object' && !!v),
   materials:z.array(card).max(20000),
   cards:z.record(uid,z.strictObject({ revision:z.int().positive(),box:geometry,members:z.array(uid).max(10000).optional(),collapsed:z.boolean().optional() })),
@@ -70,7 +73,15 @@ export function projectExport(store:SQLiteStore,options:ExportOptions) {
     for (const m of messages) {
       if (m.restricted || m.status !== 'completed' || (m.parentId && !allowed.has(m.parentId))) { manifest.excluded++; continue }
       allowed.add(m.id)
-      selected.push({ id:key(m.id),parent:m.parentId ? key(m.parentId) : null,role:m.role,text:visible(m.text),
+      const results=m.results && {
+        ...m.results,activity:m.results.activity.map(visible),attribution:m.results.attribution?.map(visible),
+        sources:m.results.sources.filter(s=>!s.temporary && !s.expires && visible(s.url)===s.url)
+          .map(s=>({...s,title:visible(s.title),origin:s.origin && visible(s.origin)})),
+        files:options.materials?m.results.files.map(f=>({name:visible(f.name),mime:f.mime,origin:visible(f.origin),
+          data:fileData(db,m.id,f).toString('base64'),size:f.size})):[]
+      }
+      if(m.results && !options.materials)manifest.excluded+=m.results.files.length
+      selected.push({ ...(results && {results}),id:key(m.id),parent:m.parentId ? key(m.parentId) : null,role:m.role,text:visible(m.text),
         at:m.unknownTime ? 0 : m.createdAt,edited:m.updatedAt,model:visible(m.generation?.model ?? ''),origin:m.imported ? 'import':'local' })
     }
     const cleanView:View = { ...view,collapsed:view.collapsed.filter(id => allowed.has(id)),
@@ -134,6 +145,11 @@ export function validatePortable(value:unknown):Portable {
     const messages = new Map<string,string>()
     for (const m of row.messages) {
       unique(m.id)
+      if(m.results){
+        check(m.role==='assistant' && m.results.files.reduce((n,f)=>n+f.size,0)<=24*1024*1024,'importFailed')
+        for(const file of m.results.files)check(file.size===decode(file.data,file.mime).length &&
+          filename(file.name,file.mime)===file.name,'importFailed')
+      }
       check(m.parent ? messages.has(m.parent) && messages.get(m.parent)!==m.role : m.role==='user','importFailed')
       messages.set(m.id,m.role)
     }
@@ -200,6 +216,16 @@ export function restorePortable(store:SQLiteStore,db:DatabaseSync,plan:Plan,row:
   const ids = new Map(plan.map)
   for (const id of Object.keys(row.cards)) ids.set(id,randomUUID())
   const map = (value:string) => { const id = ids.get(value); check(id,'importFailed'); return id }
+  for(const m of row.messages){
+    if(!m.results || !ids.has(m.id))continue
+    const files:ResultMeta['files']=[]
+    const bytes=m.results.files.map(({data,...meta})=>{
+      const id=randomUUID()
+      files.push({...meta,id})
+      return {id,data:decode(data,meta.mime)}
+    })
+    persistResults(db,map(m.id),{...m.results,files},bytes)
+  }
   const ref = <T extends { id:string }>(value:T) => ({ ...value,id:map(value.id) })
   const data:GraphHead = { labels:remap(row.labels,map),
     ...(row.hiddenMessages?.length && { hiddenMessages:row.hiddenMessages.map(map) }),

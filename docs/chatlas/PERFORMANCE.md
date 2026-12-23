@@ -1,5 +1,20 @@
 # Source performance and recovery
 
+## Codex and shared tools · 23 December 2026
+
+The [baseline](benchmarks/tools-before/environment.json) used the clean pushed commit `e566e79`. The [second run](benchmarks/tools-after/environment.json) used the same checkout with the tool changes, before the final filtering of signed citations in tool replies. Both ran three batches on Windows 11 Pro 10.0.26300 x64, Ryzen 9 5950X, 32 GiB, Node 24.24.0, SQLite 3.54.1 and Electron 45.8.2 with GPU acceleration disabled. See the [complete measurements](benchmarks/tools-after/MEASUREMENTS.md).
+
+| Messages | Cold launch median, ms | Warm launch median, ms | Selection median / p95, ms | Idle main / renderer working sets, MiB |
+| --- | --- | --- | --- | --- |
+| 1,000 | 1,642 | 978 | 31.15 / 40.70 | 135.52 / 194.76 |
+| 10,000 | 1,824 | 1,283 | 70.55 / 86.30 | 166.33 / 281.00 |
+
+The separate 1,000-message check passed with zero tree layouts while streaming. A fresh standalone Electron profile made no observed external requests at idle. The provider refresh workload made zero inference requests. These idle checks exclude active sites, connected third-party servers and live account sessions.
+
+Seven of 230 metrics reached the review threshold. They were locating a card and zooming twice at 1,000 messages, then folding, opening the timeline rail and overview, filtering and locating at 10,000. No memory metric crossed it. The cause remains undetermined. No performance tuning was applied.
+
+## Earlier measurements
+
 22 December 2026 · `work` at e97ae874f0a9bf54386e95e6ac790e8d860b988a plus the uncommitted changes in [the source checkpoint](PROGRESS.md).
 
 ## Reproduce the tests

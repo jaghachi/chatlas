@@ -1,3 +1,4 @@
+import { persistResults,resultMetadata } from './results'
 import { interruptDebates } from './debateSchema'
 import { patchPositions, type GraphRequest } from '../../core/graph'
 import { Definitions } from './agents'
@@ -69,6 +70,7 @@ function decodeView(data:unknown):View {
 export class SQLiteStore implements Repository {
   private readonly db: DatabaseSync
   private client?:string
+  private readonly liveLinks=new Map<string,{sources:import('../../core/results').WebSource[];grounded:boolean}>()
 
   // All client views use this owner's connection and transaction boundary.
   // Changes to a client view cannot reset the original desktop selection.
@@ -106,6 +108,7 @@ export class SQLiteStore implements Repository {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 3000; PRAGMA cache_size = -24576')
       this.transaction(() => {
         migrate(this.db)
+        this.db.prepare('DELETE FROM display_answers WHERE expires<=?').run(Date.now())
         this.db.exec(interruptDebates)
         prepareSearch(this.db)
         if (this.migrationBackup) verifyDatabase(this.db)
@@ -212,6 +215,29 @@ export class SQLiteStore implements Repository {
     return decodeView(this.savedView(id)?.data)
   }
 
+  // Keep Google-grounded text out of recall, later prompts, exports, paired
+  // clients and search indexes. Only the owning desktop's view joins it.
+  displayAnswers(id:string,archive:Archive){
+    if(this.client)return
+    if(this.liveLinks.size)for(const message of archive.messages){
+      const entry=this.liveLinks.get(message.id)
+      if(entry && !entry.grounded && message.results && !message.restricted)message.results.sources=entry.sources
+    }
+    if(!archive.messages.some(m=>m.results?.activity.includes('Google grounding · For display in this chat only')))return
+    const messages=new Map(archive.messages.map(m=>[m.id,m]))
+    for(const row of this.db.prepare('SELECT d.* FROM display_answers d JOIN messages m ON d.answer=m.id WHERE m.conversationId=? AND d.expires>?')
+      .iterate(id,Date.now())){
+      const message=messages.get(String(row.answer))
+      if(!message || message.restricted || !message.results)continue
+      message.text=String(row.text)
+      message.results.sources=this.liveLinks.get(message.id)?.sources ?? []
+    }
+  }
+  displaySources(answer:string){
+    const entry=this.liveLinks.get(answer)
+    if(!this.client && entry && (!entry.grounded || this.db.prepare('SELECT 1 FROM display_answers WHERE answer=? AND expires>?').get(answer,Date.now())))
+      return entry.sources
+  }
   read(id: string): Archive {
     const conversation = this.db.prepare(`SELECT ${summary} FROM conversations WHERE id=?`).get(id) as unknown as Conversation
     check(conversation, 'history')
@@ -219,8 +245,10 @@ export class SQLiteStore implements Repository {
     if (this.client) conversation.selectedId=saved?.selectedId as string|null ?? null
     const rows = this.db.prepare(messagesQuery).all(id) as unknown as Row[]
     const hidden = new Set(this.db.prepare('SELECT id FROM restricted_items WHERE conversationId=?').all(id).map(r => r.id))
+    const results=this.client?undefined:resultMetadata(this.db,id)
     const messages = rows.map(row => {
       const message = toMessage(row)
+      if(results?.has(message.id) && !hidden.has(message.id))message.results=results.get(message.id)
       return hidden.has(message.id) ? { ...message,restricted:true as const,text:'Source unavailable' } : message
     })
     const indexed = indexMessages(messages, id)
@@ -277,10 +305,20 @@ export class SQLiteStore implements Repository {
     this.db.prepare('DELETE FROM model_catalogs WHERE profileId=?').run(id)
   }
 
-  private catalogScope({ id, destination, provider, authorization }: Profile) {
+  catalogScope({ id, destination, provider, authorization }: Profile) {
     const ref = this.credentialRef(id)
     if (authorization !== 'none' && !ref) return
     return digest(id, destination, provider, authorization, ref)
+  }
+
+  serviceVersion(profile:Profile,scope:string,at:number){
+    return scope===this.catalogScope(profile) && !!this.db.prepare(
+      'SELECT 1 FROM model_catalogs WHERE profileId=? AND scope=? AND refreshedAt=?').get(profile.id,scope,at)
+  }
+  serviceCatalog(profile:Profile){
+    const scope=this.catalogScope(profile)
+    const catalog=scope && this.savedCatalog(profile,scope)
+    if(catalog)return {scope:scope!,catalog}
   }
 
   private savedCatalog(profile: Profile, scope: string): Catalog | undefined {
@@ -295,8 +333,8 @@ export class SQLiteStore implements Repository {
   }
 
   private saveCatalog(catalog: Catalog, scope: string, at: number) {
-    const { models, capabilities, names, efforts, returned, excluded, studio } = catalog
-    const data = JSON.stringify({ models, capabilities, names, efforts, returned, excluded, studio })
+    const { models, capabilities, names, efforts, returned, excluded, studio,images } = catalog
+    const data = JSON.stringify({ models, capabilities, names, efforts, returned, excluded, studio,images })
     this.db.prepare('INSERT OR REPLACE INTO model_catalogs VALUES (?,?,?,?,?)')
       .run(catalog.profile.id, scope, at, data, digest(scope, at, data))
   }
@@ -513,8 +551,18 @@ export class SQLiteStore implements Repository {
       .run(p.status, p.reportedModel, p.failure, now, p.attemptId, p.answerId, p.conversationId)
     if (!result.changes) return false
     const answer = this.db.prepare('UPDATE messages SET text=?, status=?, updatedAt=? WHERE id=? AND conversationId=?')
-      .run(p.text, p.status, now, p.answerId, p.conversationId)
+      .run(p.grounded?'[Google-grounded answer · available in desktop chat history only]':p.text, p.status, now, p.answerId, p.conversationId)
     check(answer.changes, 'storage')
+    if(p.grounded && p.results){
+      // A common 180-day upper bound for Maps and Search history. Search
+      // suggestions and provider links stay in memory during this session.
+      this.db.prepare('INSERT INTO display_answers VALUES(?,?,?)').run(p.answerId,p.text,now+180*86400000)
+      persistResults(this.db,p.answerId,{...p.results,sources:[]},p.fileBytes ?? [])
+    }else if(p.results)persistResults(this.db,p.answerId,p.results,p.fileBytes ?? [])
+    if(p.results && (p.grounded || p.results.sources.some(s=>s.temporary))){
+      if(this.liveLinks.size>=256)this.liveLinks.delete(this.liveLinks.keys().next().value!)
+      this.liveLinks.set(p.answerId,{sources:p.results.sources,grounded:!!p.grounded})
+    }
     this.db.prepare('UPDATE conversations SET updatedAt=? WHERE id=?').run(now, p.conversationId)
     return true
   }

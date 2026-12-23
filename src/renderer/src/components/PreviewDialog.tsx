@@ -7,6 +7,7 @@ import { publicIssue } from '../../../core/errors'
 import { inputBudget } from '../../../core/capabilities'
 import { summaryInstruction } from '../../../core/modelSummaries'
 import { unwrap } from '../workspace'
+import { ToolSelections } from './ServiceDialog'
 import { Modal } from './Controls'
 
 export function PreviewDialog({ preview, messages: archive, send, close, update, disabled, options, locate, correct, revise }: {
@@ -97,6 +98,7 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
       </details>}
     </div>}
     <div className="preview-list" tabIndex={0}>
+      {route.routing && <ToolSelections route={route}/>}
       {preview.runtime && <details className="summary-instructions"><summary>Exact new text supplied to Codex</summary>
         <code style={{display:'block',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{preview.runtime.supplied}</code></details>}
       {summaryRequests ? <>

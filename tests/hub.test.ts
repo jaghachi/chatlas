@@ -87,6 +87,14 @@ test('P6-02 two independently signed clients reconnect in reverse order, operati
   await assert.rejects(left.invoke('preview',{ ...request(id),profileId:lockedId }))
   assert.equal(calls.length,0)
   await assert.rejects(viewer.invoke('open',id),{ issue:'restricted' })
+  const injected={...request(id),nodeSettings:{choices:{browser:{kind:'service' as const,id:'a'.repeat(64),permission:'automatic' as const}}}}
+  await assert.rejects(left.invoke('preview',injected),{issue:'hubLocal'})
+  for(const method of ['browser','toolSettings','review','resultResource','runtime']){
+    const reply=await owner.handle(publicId(a),{...f.first.session,op:'command',method,
+      operation:randomUUID(),input:{op:'status',chat:id,anchor:null}})
+    assert.equal(reply.ok,false)
+  }
+  assert.equal(calls.length,0)
   const auth=await owner.handle(publicId(a),{ ...f.first.session,version:2,op:'events',after:0 })
   assert.equal(auth.ok,false)
   const stale=await owner.handle(publicId(a),{ ...f.first.session,revision:9,op:'events',after:0 })

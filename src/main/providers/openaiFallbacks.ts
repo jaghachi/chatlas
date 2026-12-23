@@ -1,3 +1,4 @@
+import type { Family } from '../../core/routing'
 import type { Capabilities } from '../../core/contracts'
 
 // /v1/models for API keys typically supplies identity and lifecycle only.
@@ -6,14 +7,29 @@ import type { Capabilities } from '../../core/contracts'
 // not arbitrary dated suffixes. Plan grants have a different catalog.
 const registry = new Map<string, Capabilities>()
 
+// Account eligibility comes from discovery. These rows describe only the
+// documented Responses hosted tools for those exact API snapshots.
+function hosted(id:string):Family[]{
+  if(id.endsWith('-codex'))return ['search','shell']
+  const supported:Family[]=['files','connectors']
+  if(id!=='gpt-5.4-nano' && /^gpt-(6|5\.[456])/.test(id))supported.push('discovery')
+  if(id!=='gpt-4.1-nano')supported.push('search')
+  if(!['gpt-5-mini','gpt-5-nano','o4-mini'].includes(id))supported.push('images')
+  if(!id.endsWith('-pro')){
+    supported.push('code')
+    if(/^gpt-(6|5\.[2456])/.test(id))supported.push('shell')
+  }
+  return supported
+}
+
 function register(id: string, values: Capabilities, ...aliases: string[]) {
   const record: Capabilities = {
     endpoint: 'responses', streaming: true, inputs: ['text', 'image'], outputs: ['text'],
     vision: true, tools: true, structured: true, outputLimit: true, maxOutput: 128_000,
-    ...values,
+    hosted:hosted(id),...values,
     // The Markdown editions include the separate maximum input where published.
     reference: 'https://developers.openai.com/api/docs/models/' + id + '.md',
-    verifiedAt: '2026-12-22'
+    verifiedAt: '2026-12-23'
   }
   for (const model of [id, ...aliases]) registry.set(model, record)
 }

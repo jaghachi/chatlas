@@ -1,0 +1,8 @@
+.decision { width:min(660px,92vw); max-height:85vh; }
+.decision header { gap:10px; justify-content:flex-start; }
+.decision-body { overflow:auto; padding:0 24px 16px; overflow-wrap:anywhere; }
+.decision-origin { color:var(--muted); font-size:13px; white-space:pre-wrap; }
+.decision pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:14px; font:13px/1.55 ui-monospace,monospace; border:var(--line); background:var(--canvas); border-radius:8px; }
+.decision label { display:grid; gap:6px; margin:12px 0; }
+.decision label :is(input,select) { width:100%; min-width:0; padding:8px; border-radius:6px; background:var(--surface); color:inherit; border:var(--line); }
+.decision footer button:first-child { margin-right:auto; }

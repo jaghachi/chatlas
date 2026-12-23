@@ -1,3 +1,4 @@
+import { BrowserPanel,useBrowserPanel } from './components/BrowserPanel'
 import { RunContext,useRunPicker } from './components/RuntimePicker'
 import { MessagesSquare } from 'lucide-react'
 import { DiscussionContext,useDiscussion } from './components/Discussion'
@@ -23,6 +24,7 @@ import { useOrganization } from './organization'
 import Sidebar from './components/Sidebar'
 import Composer from './components/Composer'
 import { useBudget } from './components/ContextMeter'
+import { DecisionDialog } from './components/DecisionDialog'
 import { PreviewDialog } from './components/PreviewDialog'
 import Tree, { DraftContent } from './components/Tree'
 import { FloatingEnvironment } from './components/FloatingPrompt'
@@ -98,6 +100,7 @@ function App() {
   const agents=useAgents(library,scope,base,org)
   const { request }=agents
   const mainRun=runs.forPrompt(request)
+  const browser=useBrowserPanel(id,workspace.host?.mode==='standalone')
   const inspection=useBudget(mainRun.enabled?undefined:workspace.catalogs[request.profileId],request.model,snapshot?.live ? -1 : snapshot?.sequence,request.tuning)
   const budgetIssue=inspection && !inspection.ok ? inspection.issue : undefined
 
@@ -149,7 +152,7 @@ function App() {
     // answered is always the final prompt, never a second copy in history.
     const reply:TurnRequest={...settings,conversationId:id,targetId,action:'answer',text:'',model,profileId,...contextFor(targetId)}
     const run=runs.forPrompt(reply)
-    if(!run.enabled)void send(reply,'send')
+    if(!run.enabled)void send(run.scoped.request,'send')
     else if(run.request)void send(run.request,'send')
   }
 
@@ -163,6 +166,7 @@ function App() {
 
   async function send(turn: TurnRequest, mode: 'preview' | 'send', reviewed?: Preview) {
     const accepted = await submit(turn, mode, reviewed)
+    if(accepted)runs.preferences.used(turn)
     if(accepted && turn.placement) canvas.drafts.started(turn.placement.id,accepted.answerId)
     else if (accepted && turn.runtime && turn.action!=='answer') {
       setTree(true)
@@ -237,6 +241,7 @@ function App() {
           aria-label={tree ? 'Hide tree' : 'Show tree'} aria-expanded={tree}>
           <GitFork/>{tree ? 'Hide tree' : 'Show tree'}<span className="count">{snapshot.messages.length}</span>
         </button>}
+        {browser.button}
         <ToolButton tools={tools}/>
         <button className="icon" aria-label="Debates" title="Debates" onClick={discussion.actions.list}><MessagesSquare/></button>
         <button className="tree-switch" onClick={()=>agents.launch()}>Agents</button>
@@ -267,11 +272,13 @@ function App() {
           busy={!!snapshot.live || working || (mainRun.enabled?!mainRun.ready:!org.ready || !!budgetIssue)}/>
       </DraftContent></FloatingEnvironment>
     </main>
+    {browser.open && <BrowserPanel chat={id} messages={snapshot.messages} selected={selectedId} run={mainRun} close={browser.close}/>}
     {library.tab && <LibraryDialog library={library}/>}
     <CanvasDialog library={library} canvas={canvas} workspace={workspace} org={org} request={request} root={root}/>
     {!workspace.prefs.provider && <FirstConnection workspace={workspace}/>}
     {discussion.view && <DebateDialog actions={discussion.actions} view={discussion.view} library={library} agents={agents} org={org}/>}
     {agents.show && <AgentsDialog agents={agents} library={library} used={()=>used(request)}/>}
+    {workspace.host?.mode==='standalone' && <DecisionDialog/>}
     {tools.view && <ToolsDialog library={library} view={tools.view} version={tools.version} open={tools.open}/>}
     {showSettings && <Settings workspace={workspace} tools={()=>tools.open({ tab:'Access' })} org={org} data={() => library.open('Import')} close={() => setShowSettings(false)}/>}
     {preview && <PreviewDialog key={preview.data.stamp} preview={preview.data} messages={snapshot.messages}

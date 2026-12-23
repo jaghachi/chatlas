@@ -7,6 +7,7 @@ import { Connections,type Provider } from '../src/core/connections'
 import { Turns } from '../src/core/turns'
 import { versionOf,type Agent,type Group,type Personality,type VersionRef } from '../src/core/agents'
 import type { Input } from '../src/core/contracts'
+import { ToolRouter } from '../src/main/tools/router'
 import { ToolGateway } from '../src/main/tools/gateway'
 import { Comparisons,Participants } from '../src/main/participants'
 import { PromptFiles } from '../src/main/storage/prompts'
@@ -41,12 +42,15 @@ function setup(t:TestContext) {
   }
   const gateway=new ToolGateway(store)
   const connections=new Connections(store,provider)
-  const turns=new Turns(store,connections,()=>{},gateway)
+  const router=new ToolRouter(store,connections,gateway,()=>({state:'idle'}),undefined,()=>[{
+    service:{id:'d'.repeat(64),family:'browser',name:'Shared browser',destination:'desktop',account:'guest',usage:'local',execution:'desktop'},
+    tool:{name:'chatlas_browser',description:'Browser',inputSchema:{}},stamp:'desktop',invoke:async()=>assert.fail('agent browser dispatch')}])
+  const turns=new Turns(store,connections,()=>{},gateway,undefined,router)
   const participants=new Participants(store,connections,gateway)
   const compare=new Comparisons(participants,turns)
   const files=new PromptFiles(store)
   t.after(()=>{ gateway.close();turns.shutdown() })
-  return { ...env,projectId,defs,style,create,quine,calls,gateway,connections,turns,participants,compare,files }
+  return { ...env,projectId,defs,style,create,quine,calls,gateway,connections,router,turns,participants,compare,files }
 }
 const use=(ref:VersionRef,model?:string)=>({ ref,role:'answer' as const,...(model && { override:{ model } }) })
 
@@ -177,4 +181,27 @@ test('P4-03 duplicate slots get independent participants, pinned history and liv
   const restored=reopen()
   assert.equal(restored.definitions.list({ kind:'group' })[0]!.revision,2)
   assert.equal(calls.length,0)
+})
+
+
+test('A global browser choice leaves agents and independent comparisons inside their own allowlists',async t=>{
+  const {id,router,turns,compare,quine,calls}=setup(t)
+  const choices={browser:{kind:'service' as const,id:'d'.repeat(64),permission:'automatic' as const}}
+  router.act({op:'tools',provider:null,chat:id,revision:0,choices})
+  const direct=request(id)
+  const selected=await turns.preview(direct)
+  assert.deepEqual(selected.tools?.map(t=>t.name),['chatlas_browser'])
+  const agent={...direct,agent:use(quine)}
+  await assert.rejects(turns.preview({...agent,nodeSettings:{choices}}),{issue:'toolAccess'})
+  const scoped=await turns.preview(agent)
+  assert.deepEqual(scoped.agent?.authorized,[])
+  assert.equal(scoped.route.routing,undefined)
+  const comparison=await compare.preview({request:direct,agents:[use(quine),use(quine,'test:2')]})
+  for(const preview of comparison.previews){
+    assert.equal(preview.route.routing,undefined)
+    assert.equal(preview.tools,undefined)
+  }
+  assert.deepEqual((await compare.run(comparison.stamp,true)).map(r=>r.status),['completed','completed'])
+  assert.equal(calls.length,2)
+  assert.doesNotMatch(JSON.stringify(calls),/chatlas_browser/)
 })

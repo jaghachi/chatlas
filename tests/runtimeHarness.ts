@@ -6,8 +6,8 @@ import type { Locator,Page } from 'playwright-core'
 import { desktop,temporaryProfile } from './harness'
 import { stub } from './stub'
 
-export async function environment(t:TestContext,localEfforts?:string[]) {
-  const dir=realpathSync.native(temporaryProfile(t)),project=join(dir,'Design studio')
+export async function environment(t:TestContext,localEfforts?:string[],folder='Design studio') {
+  const dir=realpathSync.native(temporaryProfile(t)),project=join(dir,folder)
   mkdirSync(project)
   writeFileSync(join(project,'public.txt'),'Synthetic test note')
   const scenario=(name:string)=>writeFileSync(join(project,'scenario.txt'),name)
@@ -53,7 +53,7 @@ export async function review(page:Page,mode:string,base=direct(page)){
   const dialog=page.getByRole('dialog',{name:'Preview context'})
   await dialog.waitFor()
   assert.match(await dialog.innerText(),new RegExp(mode))
-  assert.match(await dialog.innerText(),/Project read-only/)
+  assert.match(await dialog.innerText(),/Approvals untrusted/)
   assert.match(await dialog.innerText(),/Signed-in Codex plan usage/)
   assert.match(await dialog.innerText(),/New input/)
   if(!mode.includes('Fresh'))assert.match(await dialog.innerText(),/Retained in Codex/)

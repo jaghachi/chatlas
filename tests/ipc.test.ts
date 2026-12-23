@@ -82,3 +82,24 @@ test('IPC rejects forged IDs, origins, malformed views, extra fields, raw SQL an
     assert.throws(() => validate('saveView', { conversationId: id, view: { collapsed: [], positions: {}, viewport } }), Fault)
   }
 })
+
+
+test('Tool, review, browser and result IPC reject executable content, reflected credentials and forged authority',()=>{
+  const chat=randomUUID(),session=randomUUID(),tab=randomUUID()
+  const target={chat,session,tab,anchor:null}
+  validate('browser',{...target,op:'visit',url:'https://example.org/'})
+  validate('toolSettings',{op:'read',chat})
+  validate('review',{op:'reply',id:session,allow:true,values:['yes']})
+  validate('resultResource',{op:'source',conversationId:chat,answerId:session,index:0})
+  for(const url of ['file:///tmp/file','javascript:alert(1)','https://user:pw@host.invalid','data:text/plain,Hello'])
+    assert.throws(()=>validate('browser',{...target,op:'visit',url}))
+  for(const action of [{...target,op:'control',action:'script',text:'alert(1)'},{...target,op:'tab',action:'cookies'},
+    {...target,op:'show',bounds:{x:-1,y:0,width:500,height:400}},{chat,session,anchor:null,op:'erase',id:tab,confirmed:false}])
+    assert.throws(()=>validate('browser',action))
+  assert.throws(()=>validate('toolSettings',{op:'web',revision:0,chat,key:'sk-unrelated-api-key'}))
+  assert.throws(()=>validate('toolSettings',{op:'resources',revision:0,chat,scope:'a'.repeat(64),
+    value:{endpoint:'https://example.org/mcp?access_token=secret'}}))
+  assert.throws(()=>validate('preview',{...request(chat),nodeSettings:{choices:{search:{kind:'native'}},approval:'accept'}}))
+  assert.throws(()=>validate('review',{op:'reply',id:session,allow:true,applyToAll:true}))
+  assert.throws(()=>validate('resultResource',{op:'save',conversationId:chat,answerId:session,id:tab,path:'arbitrary.exe'}))
+})

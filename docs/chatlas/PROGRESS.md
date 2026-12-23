@@ -1,6 +1,17 @@
 # Chatlas source checkpoint
 
-## Direct canvas editing and native Codex runs
+## Codex and shared tools · 23 December 2026
+
+Built on `work` at `e566e79`. The standalone desktop reads native Codex settings and applies optional per-run overrides without rewriting the global configuration. Both composers share the order **Node → Global override → Provider global → Native**. The [tool guide](TOOLS.md) covers permissions, scope, fallback, browsing and external services. The [connection matrix](PROVIDERS.md) lists supported combinations, result formats and remaining live checks.
+
+Schema 12 adds service choices, scoped Codex settings, browser profiles and tool results. Existing profiles inherit native behavior. Use [verified recovery](HUB.md#desktop-boundaries-and-schema-12) to restore into a clean profile. To suspend a tool, choose **Disabled** or revoke its grant. For a runtime issue, disconnect Codex and use Direct chat. Check external effects before resubmitting an interrupted task.
+
+- **Installed CLI** · Version 0.146.0 discovered the signed-in catalog for `test` with `workspace-write`, `node_repl` and web search available. The Codex settings file hash was unchanged. No live generation was requested.
+- **Isolated CLI** · `node --import tsx --test tests/codexCli.ts` passed using a loopback model, one selected search, no duplicate native search and verified history on resume and fork. Separate disposable checks exercised native search fallback and one approved `node --version` command. The Windows test profile reported a stricter read-only sandbox at thread start. Runtime policy has the final say.
+- **Automated checks** · Build and typecheck passed. All 254 unit and integration tests passed. All 83 desktop tests then present passed, along with the additional two-global restart test run separately. The six journey cases include a local login site, guest fork, named profile, handoff, restart, a simulated Codex project and Direct chat. The export test now waits for consistent preview digests before approving one write. Changing a reviewed camera or project still invalidates the save. See [performance results](PERFORMANCE.md).
+- **Recovery and limits** · Disposable archives covered migrations from schemas 1–11, encrypted restore from 10, 11 and 12, generated file ownership and removal, and exclusion of browser state. Live cloud inference, paid services, installed local inference models, third-party browser connectors and real MCP pairing were not tested. No installer, deployment or publication was performed.
+
+## Earlier checkpoint · Direct canvas editing and native Codex runs
 
 23 December 2026 UTC · [work](https://github.com/jaghachi/chatlas/tree/work) · Windows x64 · source only
 

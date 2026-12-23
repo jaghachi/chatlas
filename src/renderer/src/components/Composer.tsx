@@ -1,3 +1,4 @@
+import { ServiceButton } from './ServiceDialog'
 import { RuntimePicker,RunContext } from './RuntimePicker'
 import { reasoningState } from '../../../core/capabilities'
 import { AgentContext,UseAgentButton } from './AgentUse'
@@ -35,7 +36,7 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
   const run=useContext(RunContext)!.forPrompt(request)
   const native=run.enabled
   const submit=(mode:'preview'|'send')=>{
-    if(!native)dispatch(mode,request)
+    if(!native)dispatch(mode,run.scoped.request)
     else if(run.request)dispatch(mode,run.request)
   }
   const { profileId,model }=request
@@ -155,6 +156,7 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
           title={reasoning === 'configurable' ? 'Reasoning effort · ' + (request.tuning?.effort ?? 'Provider default') : 'Model settings'}>
           {reasoning === 'configurable' ? request.tuning?.effort ?? 'Default' : 'Tune'}
         </button></>}
+        {!request.agent && run.preferences.active && <ServiceButton run={run} profile={profile} disabled={working || !!live}/>}
         <button className="context" title="Preview context" aria-label="Preview context"
           disabled={previewBlocked} onClick={() => submit('preview')}><Eye/><span>Preview context</span></button>
         {live && !live.saveFailed
@@ -164,11 +166,11 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
       </div>
     </div>
     {native ? <div className="destination"><span className={run.ready?'dot online':'dot'}/>
-      <span>Codex · OpenAI · Project read-only</span><strong className="privacy">Codex plan usage</strong>
+      <span>Codex · OpenAI · {run.customPolicy?'Chatlas overrides':'Native permissions'}</span><strong className="privacy">Codex plan usage</strong>
     </div>:<div className="destination">
       <span className={missing ? 'dot' : 'dot online'} />
       <span>{profile?.destination ?? (plan ? 'ChatGPT plan · Sign in required' : 'Choose a connection to send')}</span>
-      {local ? <span className="privacy"><Check size={13}/> {profileId === 'lmstudio' ? 'LM Studio server' : 'Local only'}</span>
+      {local ? <span className="privacy"><Check size={13}/> {run.external?'Local model · Tool services':profileId === 'lmstudio' ? 'LM Studio server' : 'Local only'}</span>
         : profile && <strong className="privacy">{plan && !profile.available ? 'ChatGPT plan' : profile.usage}</strong>}
       {plan && profile && <button className="usage-link" onClick={workspace.manageUsage}>Manage usage</button>}
     </div>}

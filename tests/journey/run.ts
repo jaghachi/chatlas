@@ -9,6 +9,8 @@ import { visual } from './visual'
 import { offline } from './offline'
 import { handoff } from './handoff'
 import { fixture } from './fixture'
+import { site } from '../browserDesktop'
+import { serviceJourney } from './services'
 import { nativeJourney } from './native'
 
 test(fixture.fixture+' · continuous source workflow',{timeout:600000},async t=>{
@@ -30,3 +32,5 @@ test(fixture.fixture+' · continuous source workflow',{timeout:600000},async t=>
 })
 
 test('Canvas and Codex · direct prompts, explicit permission and reopen',{timeout:60000},nativeJourney)
+
+test('Codex and Direct chat tool choices · review, run, restart and reopen',{timeout:90000},async t=>serviceJourney(t,await site(t)))

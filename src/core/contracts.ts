@@ -104,6 +104,8 @@ export interface Capabilities {
   topP?: boolean
   topK?: boolean
   tools?: boolean
+  hosted?:import('./routing').Family[]
+  limitations?:Partial<Record<import('./routing').Family,string>>
   vision?: boolean
   structured?: boolean
   outputLimit?: boolean
@@ -113,6 +115,7 @@ export interface Capabilities {
 }
 
 export interface Route {
+  routing?:import('./routing').Routing
   runtime?:import('./runtime').RuntimeBinding
   capabilities?: Capabilities
   catalogAt?: number
@@ -133,6 +136,7 @@ export type ContextBudget = Pick<Route, 'context' | 'reserve' | 'overhead' | 'ma
 }
 
 export interface Message {
+  results?:import('./results').ResultMeta
   restricted?:true
   imported?: true
   unknownTime?: true
@@ -193,6 +197,7 @@ export interface Archive {
 }
 
 export interface TurnRequest {
+  nodeSettings?:import('./routing').NodeSettings
   runtime?:import('./runtime').RuntimeSelection
   placement?:Point & { id:string; width:number; height:number }
   draftSources?:{ id:string; text:string }[]
@@ -254,6 +259,7 @@ export interface AttemptRef {
 }
 
 export interface Change extends AttemptRef {
+  results?:import('./results').ResultMeta
   activity?:string
   restricted?:true
   queued?:boolean
@@ -276,6 +282,7 @@ export interface Snapshot extends Archive {
 }
 
 export interface Catalog {
+  images?:string[]
   capabilities?: Record<string, Capabilities>
   returned?: number
   excluded?: { id: string; reason: string; malformed?: true }[]
@@ -338,6 +345,10 @@ export type Requests = {
   stopComparison: { input: { stamp:string;index:0|1 }; output: void }
   promptFile: { input: undefined; output: PromptStage|null }
   importStyles: { input: ImportStyles; output: { imported:number;duplicates:number } }
+  resultResource:{input:import('./results').ResultAction;output:string|null}
+  browser:{input:import('./browser').BrowserAction;output:import('./browser').BrowserState}
+  toolSettings:{input:import('./routing').SettingsAction;output:import('./routing').Preferences}
+  review:{input:import('./reviews').ReviewAction;output:import('./reviews').PendingReview|null}
   runtime:{input:import('./runtime').RuntimeAction;output:import('./runtime').RuntimeStatus}
   exportSelection: { input:{ conversationId:string; entries:(SourceRef | {id:string;text:string})[] };output:boolean }
   exportStyles: { input: VersionRef[]; output: boolean }
@@ -396,7 +407,7 @@ export type Method = keyof Requests
 export type Result<T> = { ok: true; value: T } | { ok: false; issue: Issue }
 export type ChatlasBridge = {
   [K in Method]: (input: Requests[K]['input']) => Promise<Result<Requests[K]['output']>>
- } & { subscribeHost:(listener:(online:boolean)=>void)=>()=>void; subscribeDebates:(listener:(chat:string)=>void)=>()=>void; subscribeTools:(listener:()=>void)=>()=>void; subscribe: (listener: (event: Change) => void) => () => void }
+ } & { subscribeBrowser:(listener:(event:import('./browser').BrowserEvent)=>void)=>()=>void; subscribeReviews:(listener:()=>void)=>()=>void; subscribeHost:(listener:(online:boolean)=>void)=>()=>void; subscribeDebates:(listener:(chat:string)=>void)=>()=>void; subscribeTools:(listener:()=>void)=>()=>void; subscribe: (listener: (event: Change) => void) => () => void }
 
 // Only these public diagnostics may leave the trusted side or enter the archive.
 export const issues = {
@@ -411,6 +422,9 @@ export const issues = {
   promptRights:'Choose a reviewed, shareable personality. Remove credentials or verify its source rights first.',
   comparison:'Both agents need identical authorized evidence. Align their memory scope or reduce the selected context.',
   identity:'A saved identity, revision or model is unresolved. Review the selection and choose a replacement.',
+  toolDenied:'Tool permission was declined. No further requests were sent.',
+  toolUncertain:'The external change may have completed. Check the destination and reconcile it in Tool activity before trying again.',
+  toolUnavailable:'The selected tool service is unavailable. Check Tool services and review the prompt again.',
   toolAccess:'This tool or its resource is unavailable. Review project policy, grants, expiry and the approved destination.',
   toolChanged:'The reviewed program or its file arguments changed. Reconnect after reviewing the new version.',
   toolTarget:'Could not verify this server. Check the exact executable, arguments, working directory and permitted variables.',
@@ -429,7 +443,7 @@ export const issues = {
   tuning: 'These model settings are unavailable. Reset them or select another model.',
   runtimeSignin:'Sign in to the Codex CLI with ChatGPT, then recheck Codex.',
   runtimeUnavailable:'Codex is unavailable or the account, model or project changed. Recheck Codex and review the input.',
-  runtimePolicy:'Codex could not verify the project and read-only policy. Check the Codex configuration.',
+  runtimePolicy:'The Codex folder, service or effective permissions changed. Recheck Codex and review this turn.',
   runtimeProtocol:'Codex returned an inconsistent response. Recheck the local runtime before starting a new run.',
   runtimeTimeout:'Codex stopped responding. Review any partial output before starting a new run.',
   runtimeRerouted:'Codex reported a different model. Chatlas stopped the run. Review the partial output before trying again.',
@@ -497,6 +511,9 @@ export const issues = {
   signInClock: 'Your device clock differs from OpenAI’s. Sync your date and time, then reconnect.',
   signInAccount: 'This sign-in doesn’t match the selected ChatGPT registration. Choose the matching account.',
   signInExpired: 'The ChatGPT session expired or was revoked. Sign in again.',
+  browserChanged:'The browser tab or control changed. Check the active branch and hand control back before trying again.',
+  browserLimit:'Close an unused tab or profile before opening another.',
+  browserProfile:'This browser profile is missing, in use or already exists. Check the name and try again.',
   browser: 'Could not open the system browser. Check your default browser and try again.',
   noPlan: 'Signed in without plan access. Enable ChatGPT plan usage in Manage connections.',
   planUnsupported: 'ChatGPT plan usage is unavailable for this account, workspace or region.',

@@ -17,12 +17,15 @@ export const sha=(s:string)=>createHash('sha256').update(s).digest('hex')
 export const maxSize=8*1024**3
 const tables=['conversations','messages','attempts','effective_inputs','definitions','projects','memory',
   'card_revisions','graph_states','debate_runs','debate_members','debate_attempts','peer_deliveries','invocations','deletion_log']
-export const counts=(db:DatabaseSync)=>Object.fromEntries(tables.map(table=>[table,Number(db.prepare('SELECT count(*) AS n FROM '+table).get()!.n)]))
+export const counts=(db:DatabaseSync,version=schemaVersion)=>{
+  const current=version>=12?[...tables,'answer_results','answer_files']:tables
+  return Object.fromEntries(current.map(table=>[table,Number(db.prepare('SELECT count(*) AS n FROM '+table).get()!.n)]))
+}
 
 const sum=z.hash('sha256')
 const file=z.strictObject({ name:z.literal(archiveFile),bytes:z.int().positive().max(maxSize),sha256:sum })
 export const manifest=z.strictObject({
-  format:z.literal('chatlas.recovery.1'),version:z.string().min(1).max(60),schema:z.literal(schemaVersion),
+  format:z.literal('chatlas.recovery.1'),version:z.string().min(1).max(60),schema:z.union([z.literal(10),z.literal(11),z.literal(schemaVersion)]),
   workspace:z.uuid(),generation:z.int().nonnegative(),at:z.int().positive(),
   assets:z.tuple([file]),counts:z.record(z.string(),z.int().nonnegative()),
   transfer:z.strictObject({ destination:z.uuid(),proof:sum }).optional()
@@ -83,7 +86,9 @@ const cleanup=`
     ${discardShadow}
     DROP TABLE IF EXISTS search_fts;
     DELETE FROM search_items; DELETE FROM model_catalogs;
-    DELETE FROM registrations;
+    DELETE FROM registrations; DELETE FROM runtime_runs;
+    DELETE FROM display_answers; DELETE FROM browser_profiles;
+    DELETE FROM service_rules WHERE owner='ollama-web' OR owner LIKE 'resources/%';
     UPDATE profiles SET credentialRef=NULL, available=0, account=NULL;
     UPDATE workspace SET hostId=NULL,currentId=NULL;
     UPDATE owner_state SET mode='quarantine',settings=NULL;

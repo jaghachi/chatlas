@@ -216,15 +216,17 @@ export class Registry {
         const old=this.bindings().find(b=>b.name===name)
         check(tool && !name.toLowerCase().startsWith('chatlas_') && Object.values(constraints).every(v=>v===scrub(v)) && (!old || !old.enabled) &&
           this.get('connector',id).enabled && resource===scrub(resource),'toolSchema')
-        constrain(tool,constraints)
+        if(input.family==='browser')check(!/(?:evaluate|execute|javascript|script|upload|cookie|storage|password)/i.test(original),'toolSchema')
+        constrain(tool,constraints,input.family==='browser' && effect==='write')
         this.put('binding',name,{ ...tool,name,connector:id,original,effect,resource,constraints,limit,enabled:true,
+          ...(input.family && {family:input.family}),
           revision:(old?.revision ?? 0)+1 })
         break
       }
       case 'grant': {
         const { projectId,subject,binding,revision,permission,sources,expires }=input
         const row=this.bindings().find(b=>b.name===binding)
-        check(row?.enabled && this.policy(projectId)?.enabled && revision===row.revision &&
+        check(row?.enabled && (row.family!=='browser'||subject==='model') && this.policy(projectId)?.enabled && revision===row.revision &&
           (row.effect==='read' ? permission==='read' : permission==='request'),'toolAccess')
         if (subject!=='model' && subject!=='owner') {
           const client=this.get('client',subject)

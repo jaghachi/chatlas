@@ -6,6 +6,7 @@ export const fixtureKey = 'sk-unsloth-fixture-only'
 
 export async function studioStub(t: TestContext) {
   const state = {
+    frames:undefined as ((body:Record<string,unknown>)=>object[]) | undefined,
     reply: 'Hello 🌱', port: 0, health: true, denied: false, context: 8192 as number | null, model: 'studio-a' as string | null,
     loaded: undefined as string | undefined, loading: false, fail: false, cached: false, redirect: false,
     requests: [] as { model: string; messages: Input[]; stream: boolean; max_tokens: number; enable_tools: boolean }[],
@@ -60,6 +61,10 @@ export async function studioStub(t: TestContext) {
       state.requests.push(body)
       if (state.chatError) return send(state.chatError.body, state.chatError.status)
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+      if(state.frames){
+        for(const row of state.frames(body))res.write('data: '+JSON.stringify(row)+'\n\n')
+        return res.end('data: [DONE]\n\n')
+      }
       const event = (content: string, finish_reason: string | null = null) => 'data: ' + JSON.stringify({
         model: state.model, choices: [{ delta: { content }, finish_reason }]
       }) + '\n\n'

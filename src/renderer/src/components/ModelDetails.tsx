@@ -1,3 +1,4 @@
+import { familyNames } from '../../../core/routing'
 import { isVendor,vendors } from '../../../core/developer'
 import { memo, useRef, useState } from 'react'
 import { contextCeiling, contextSource, inputBudget, minimumInput, modelBudget,
@@ -123,6 +124,7 @@ const CatalogDetails = memo(function CatalogDetails({ catalog }: { catalog: Cata
           </>}
       </section>}
     <h4>Available models · Reasoning</h4>
+    {!!catalog.images?.length && <p>Image services · {catalog.images.join(', ')}. Select them under Tool services.</p>}
     {catalog.models.length ? <ul className="reasoning-list">
       {catalog.models.map(id => {
         const caps = catalog.capabilities?.[id] ?? {}
@@ -135,6 +137,8 @@ const CatalogDetails = memo(function CatalogDetails({ catalog }: { catalog: Cata
           {state !== 'configurable' && !!caps.advertisedEfforts?.length &&
             <span>Advertised · {caps.advertisedEfforts.join(', ')}</span>}
           {caps.defaultEffort && <span>Default · {caps.defaultEffort}</span>}
+          <span>Tool calls · {caps.tools===true?'Available':caps.tools===false?'Unsupported':'Unverified'}</span>
+          {!!caps.hosted?.length && <span>Provider tools · {caps.hosted.map(f=>familyNames[f]).join(', ')}</span>}
         </li>
       })}
     </ul> : <p>None</p>}
@@ -162,7 +166,7 @@ export function DiscoveryDetails({ org, catalog, model, scope }: Props & { scope
       <dt>Connection</dt><dd>{type}</dd>
       <dt>Last successful refresh</dt><dd>{refreshed}{catalog.cached && ' · Cached'}</dd>
       <dt>Last discovery error</dt><dd>{catalog.issue ? issues[catalog.issue] : 'None'}</dd>
-      <dt>Catalog</dt><dd>{catalog.returned ?? 'Unknown'} returned · {catalog.models.length} compatible · {catalog.excluded?.length ?? 0} excluded</dd>
+      <dt>Catalog</dt><dd>{catalog.returned ?? 'Unknown'} returned · {catalog.models.length} compatible{catalog.images?.length ? ' · '+catalog.images.length+' image services':''} · {catalog.excluded?.length ?? 0} excluded</dd>
       {model && <><dt>Model identifier</dt><dd>{model}{!available && ' · Unavailable'}</dd></>}
       {available && caps && <>
         {caps.routeVersion && <><dt>Route version</dt><dd>{caps.routeVersion} · {caps.verification}</dd></>}

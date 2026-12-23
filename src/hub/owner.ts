@@ -200,7 +200,7 @@ export class Hub {
     const { editor }=c
     check(editor,'restricted')
     validate(method,input)
-    if(method==='preview'||method==='start')check(!(input as StartRequest).runtime,'hubLocal')
+    if(method==='preview'||method==='start')check(!(input as StartRequest).runtime && !(input as StartRequest).nodeSettings,'hubLocal')
     if (method==='execution') return execution(this.db,'hub')
     if (method==='toolState') {
       const state=this.runtime.gateway.state(input as Requests['toolState']['input'])

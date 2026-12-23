@@ -19,7 +19,40 @@ export function runtimeEstimate(items:readonly ContextInput[],budget:ContextBudg
 }
 
 export type RuntimeSelection = {kind:'codex'; scope:string; discovery:string}
+export type SandboxMode='read-only'|'workspace-write'|'danger-full-access'
+export type ApprovalMode='untrusted'|'on-request'|'never'
+export type Reviewer='user'|'auto_review'|'guardian_subagent'
+export type WebSearchMode='live'|'cached'|'disabled'
+export type RuntimeOverrides={
+  sandbox?:SandboxMode
+  approval?:ApprovalMode
+  reviewer?:Reviewer
+  search?:WebSearchMode
+  effort?:string
+  context?:number
+}
+export type NativeDetails={
+  sandbox?:SandboxMode
+  profile?:string
+  approval?:ApprovalMode|'granular'
+  reviewer?:Reviewer
+  search?:WebSearchMode
+  servers:{name:string;required:boolean;status?:'starting'|'ready'|'failed'|'cancelled'}[]
+  features:Record<string,boolean>
+  capabilities:{webSearch?:boolean;imageGeneration?:boolean;dynamicTools:boolean;paginatedHistory?:boolean}
+}
+export function describePolicy(policy:NativeDetails,settings:RuntimeOverrides={},effectiveSearch?:string) {
+  const mode=settings.sandbox ?? policy.profile ?? policy.sandbox ?? 'Codex default'
+  const approval=settings.approval ?? policy.approval
+  const reviewer=settings.reviewer ?? policy.reviewer
+  const search=effectiveSearch ?? (policy.capabilities.webSearch===false?'unavailable':settings.search ?? policy.search)
+  return [mode,approval==='never'?'No approval prompts':approval?'Approvals '+approval:'Native approvals',
+    reviewer && approval!=='never'?'Reviewer '+reviewer:undefined,search?'Web search '+search:undefined,
+    policy.servers.length?policy.servers.length+' MCP server'+(policy.servers.length===1?'':'s'):undefined].filter(Boolean).join(' · ')
+}
 export interface RuntimeStatus {
+  native?:NativeDetails
+  detail?:string
   state:'idle'|'ready'|'missing'|'incompatible'|'signin'|'empty'|'blocked'|'offline'|'hub'|'project'
   workspace?:string
   version?:string
@@ -42,6 +75,10 @@ export interface RuntimeBinding {
 }
 export type RuntimeEvent=StreamEvent | {kind:'thread';binding:RuntimeBinding} | {kind:'activity';label:string}
 export interface RuntimePlan {
+  settings?:RuntimeOverrides
+  searchLabel?:string
+  services?:import('./routing').ServiceSession
+  tools?:import('./tools').Tool[]
   request:TurnRequest
   messages:ContextInput[]
   grant:string

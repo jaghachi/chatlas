@@ -9,7 +9,7 @@ import { Ollama } from '../src/main/providers/ollama'
 import { temporary } from './helpers'
 
 async function fixture(t: TestContext) {
-  const state = { catalog: {} as object, status: 200, requests: [] as Record<string, unknown>[], headers: [] as unknown[] }
+  const state = { frames:undefined as object[]|undefined,catalog: {} as object, status: 200, requests: [] as Record<string, unknown>[], headers: [] as unknown[] }
   const server = createServer(async (req, res) => {
     state.headers.push(req.headers.authorization ?? req.headers.cookie)
     if (req.method === 'GET' && req.url === '/api/v1/models') {
@@ -21,6 +21,10 @@ async function fixture(t: TestContext) {
     const request = JSON.parse(Buffer.concat(parts).toString())
     state.requests.push(request)
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    if(state.frames){
+      for(const row of state.frames)res.write('data: '+JSON.stringify(row)+'\n\n')
+      return res.end('data: [DONE]\n\n')
+    }
     res.write('data: ' + JSON.stringify({ model: request.model,
       choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }) + '\n\n')
     res.end('data: {"choices":[],"usage":{"prompt_tokens":12}}\n\ndata: [DONE]\n\n')
@@ -156,4 +160,38 @@ test('LM Studio discovery validates IPC identifiers, retains a stale catalog on 
   assert.equal((await connections.catalog(profileId)).issue, 'lmDenied')
   state.status = 503
   assert.deepEqual((await connections.catalog(profileId)).models, [])
+})
+
+test('LM Studio associates interleaved fragments by ID on the same loaded instance and rejects incomplete JSON',async t=>{
+  const {lm,state}=await fixture(t)
+  state.catalog={models:[loaded]}
+  const route=await lm.resolve(id)
+  const tools=[{name:'lookup',description:'Read',inputSchema:{type:'object'}}]
+  const delta=(tool_calls:unknown[],finish_reason:string|null=null)=>({model:id,choices:[{index:0,delta:{tool_calls},finish_reason}]})
+  const open=(index:number,id:string)=>({index,id,type:'function',function:{name:'lookup',arguments:'{"text":'}})
+  const tail=(index:number,args:string)=>({index,function:{arguments:args}})
+  const a=delta([open(0,'call_a'),open(1,'call_b')])
+  const b=delta([tail(1,'"🌱"}'),tail(0,'"first"}')],'tool_calls')
+  const run=async(history:import('../src/core/toolLoop').Step[]=[])=>{
+    const events=[]
+    for await(const event of lm.stream(route,[],new AbortController().signal,{tools,history}))events.push(event)
+    return events
+  }
+  state.frames=[a,b]
+  const end=(await run()).at(-1)!
+  assert.ok(end.kind==='end' && end.calls)
+  assert.deepEqual(end.calls.map(c=>[c.id,JSON.parse(c.arguments).text]),[['call_a','first'],['call_b','🌱']])
+  state.frames=undefined
+  await run([{text:'',calls:end.calls,outputs:['one','two']}])
+  const messages=state.requests[1]!.messages as Record<string,unknown>[]
+  assert.deepEqual(messages.slice(1),[{role:'tool',tool_call_id:'call_a',content:'one'},{role:'tool',tool_call_id:'call_b',content:'two'}])
+  state.frames=[a,delta([tail(1,'invalid'),tail(0,'"first"}')],'tool_calls')]
+  await assert.rejects(run(),{issue:'toolSchema'})
+  state.frames=[delta([open(0,'same'),open(1,'same')]),b]
+  await assert.rejects(run(),{issue:'toolSchema'})
+  state.frames=[{model:id,choices:[{delta:{content:'{"tool_calls":[{"name":"lookup"}]}'},finish_reason:'stop'}]}]
+  const text=(await run()).at(-1)!
+  assert.ok(text.kind==='end' && !text.calls)
+  state.catalog={models:[]}
+  await assert.rejects(run(),{issue:'lmChanged'})
 })

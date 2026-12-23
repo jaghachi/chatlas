@@ -1,3 +1,4 @@
+import { chatFunctions } from './functionCalls'
 import { createHash } from 'node:crypto'
 import { modelBudget, positive } from '../../core/capabilities'
 import type { StreamEvent, StudioConnection } from '../../core/connections'
@@ -101,6 +102,7 @@ function discover(body: Record<string, unknown>) {
 }
 
 export class LMStudio implements StudioConnection {
+  readonly functions=true
   private available = false
 
   // The process always uses the standard port. Tests bind a free loopback port.
@@ -139,17 +141,19 @@ export class LMStudio implements StudioConnection {
       digest, capabilities, overhead: 0, ...modelBudget(capabilities, true) }
   }
 
-  async *stream(route: Route, messages: readonly Input[], signal: AbortSignal, _tools?:ToolRound, guard?:()=>void): AsyncGenerator<StreamEvent> {
+  async *stream(route: Route, messages: readonly Input[], signal: AbortSignal, tools?:ToolRound, guard?:()=>void): AsyncGenerator<StreamEvent> {
     check(route.profile.id === 'lmstudio' && route.profile.destination === this.profile().destination, 'profile')
     const current = await this.resolve(route.model)
     check(current.digest === route.digest, 'lmChanged')
     guard?.()
+    check(!tools || current.capabilities?.tools,'toolAccess')
+    const extra=tools && chatFunctions(tools)
     const options = route.tuning
     try {
       yield* studioChat(this.port, undefined, route.model, {
-        model: route.model, messages, stream: true, stream_options: { include_usage: true },
+        model:route.model,messages:extra?[...messages,...extra.history]:messages,tools:extra?.tools,stream:true, stream_options: { include_usage: true },
         max_tokens: options?.limit, temperature: options?.temperature, top_p: options?.topP, top_k: options?.topK
-      }, signal)
+      },signal,tools)
     } catch (error) { throw new Fault(lmIssue(error)) }
   }
 }

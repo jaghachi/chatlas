@@ -153,4 +153,33 @@ export function migrate(db: DatabaseSync, target = schemaVersion) {
     ) STRICT;
     PRAGMA user_version=11;
   `)
+  if(target>=12 && version<12)db.exec(`
+    CREATE TABLE service_rules (
+      owner TEXT PRIMARY KEY, choices TEXT NOT NULL CHECK(json_valid(choices))
+    ) STRICT;
+    CREATE TABLE run_preferences (
+      id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      chat TEXT REFERENCES conversations(id) ON DELETE CASCADE, branch TEXT REFERENCES messages(id) ON DELETE CASCADE,
+      owner TEXT NOT NULL, model TEXT NOT NULL, scope TEXT NOT NULL,
+      settings TEXT NOT NULL CHECK(json_valid(settings))
+    ) STRICT;
+    CREATE INDEX run_scope ON run_preferences(project,chat);
+    CREATE TABLE tool_revision (singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL) STRICT;
+    INSERT INTO tool_revision VALUES (1,0);
+    CREATE TABLE answer_results (
+      answer TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      data TEXT NOT NULL CHECK(json_valid(data))
+    ) STRICT;
+    CREATE TABLE answer_files (
+      id TEXT PRIMARY KEY, answer TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      mime TEXT NOT NULL, data BLOB NOT NULL
+    ) STRICT;
+    CREATE INDEX files_by_answer ON answer_files(answer);
+    CREATE TABLE display_answers (
+      answer TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+      text TEXT NOT NULL, expires INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE browser_profiles (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL) STRICT;
+    PRAGMA user_version=12;
+  `)
 }

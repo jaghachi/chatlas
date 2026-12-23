@@ -1,3 +1,5 @@
+import type { RoutingPlan,ServiceSession } from './routing'
+import { ResultBuffer } from './resultBuffer'
 import { runtimeEstimate,type AgentRuntime,type RuntimePlan,type RuntimePreview } from './runtime'
 import { byIdentity } from './agents'
 import { toolCost,toolReply,type FunctionTools,type ToolPlan } from './toolLoop'
@@ -20,6 +22,8 @@ interface ReplayHooks {
   done:(status:Progress['status'], failure:Progress['failure']) => void
 }
 interface Live {
+  results:ResultBuffer
+  grounding?:boolean
   restricted?:true
   queued?:boolean
   activity?:string
@@ -52,6 +56,7 @@ function fingerprint(r: TurnRequest) {
   return hash([r.conversationId, r.action, r.targetId, r.text, r.profileId, r.model, r.tuning,
     ...(r.placement || r.draftSources || r.sourceOrder ? [{placement:r.placement,draftSources:r.draftSources,sourceOrder:r.sourceOrder}] : []),
     ...(r.runtime ? [r.runtime]:[]),
+    ...(r.nodeSettings ? [r.nodeSettings]:[]),
     ...(r.agent ? [{ agent:r.agent }] : []),
     ...(r.recall ? [{ recall:r.recall }] : []),
     ...(r.materials ? [{ materials: r.materials }] : []),
@@ -77,13 +82,15 @@ export class Turns {
     private readonly connections: Connections,
     private readonly publish: (change: Change) => void,
     private readonly tools?:FunctionTools,
-    private readonly runtime?:AgentRuntime
+    private readonly runtime?:AgentRuntime,
+    private readonly router?:import('./routing').RoutingEngine
   ) {}
 
   open(id: string): Snapshot {
     const pending=this.active.get(id)
     if (pending) this.revalidate(pending)
     const archive = this.store.read(id)
+    if(this.router)this.store.displayAnswers?.(id,archive)
     this.store.activate(id)
     const live = this.active.get(id)
     return { ...archive, graph: this.store.graphState(id), sequence: this.sequence, live: live ? this.change(live) : null }
@@ -105,12 +112,18 @@ export class Turns {
     const evidence = this.store.materials(request.conversationId, request.materials ?? [])
     const context = buildContext(messages, effective, view, reviewing && view.summaryMode === 'model', evidence)
     const defaults = request.runtime ? this.runtime!.resolve(request):await this.connections.resolve(request.profileId, request.model, { context: request.tuning?.context })
-    const route = configuredRoute(defaults, request.tuning)
+    if(request.nodeSettings)check(this.router && !noTools && !identity,'toolAccess')
+    const routing=!noTools && !identity ? this.router?.prepare(request,defaults,messages,context.parentId):undefined
+    const run=routing?.routing.run
+    const route = configuredRoute(defaults, {...request.tuning,...(run?.context && {context:run.context}),
+      ...(run?.effort && {effort:run.effort})})
+    if(routing)route.routing=routing.routing
     // A runtime check may finish after an edit to the pinned set or summary policy.
     // Selection and geometry stay independent of authorization.
     const materialDigest=evidence.length ? hash(evidence) : undefined
     const settings=contextSettings(view)
     const guard=()=>{
+      routing?.guard()
       check(policy === this.store.policy(request.conversationId),'changed')
       check(settings===contextSettings(this.store.view(request.conversationId)),'changed')
       if (identity) check(hash(this.store.identity?.(request))===hash(identity),'changed')
@@ -121,29 +134,33 @@ export class Turns {
     const plan = planContext(context, budget)
     const batch = summaryBatch(plan.messages, context.history, defaults)
     if(request.runtime && batch)throw new Fault('runtimeSummary')
-    const toolPlan = !request.runtime && !noTools && this.connections.supportsFunctions(route) ? this.tools?.model(request.conversationId,route,identity?.tools) : undefined
+    const toolPlan = !routing && !request.runtime && !noTools && this.connections.supportsFunctions(route) ? this.tools?.model(request.conversationId,route,identity?.tools) : undefined
+    const tools=routing?.tools ?? toolPlan?.tools ?? []
     const key = batch && hash([policy,request.conversationId,request.materials,request.recall,identity,toolPlan,route,
       plan.messages.filter(m => m.modelSummary).map(m => m.summaryOf), batch])
     const texts = key && summaries?.key === key && summaries.expires>Date.now() ? summaries.texts : undefined
     const prepared = texts ? fillSummaries(plan.messages, texts) : plan.messages
     const query=recallQuery(effective,context,prepared,budget)
-    query.room-=toolCost(toolPlan?.tools ?? [])
+    query.room-=toolCost(tools)
     if (identity && identity.memory!=='personal') query.projectOnly=true
     const recall = this.store.recall(query,route)
     const input = withEvidence(prepared,recall)
-    const estimate = request.runtime ? runtimeEstimate(input,budget) : measureContext(input,budget) + toolCost(toolPlan?.tools ?? [])
+    const estimate = (request.runtime ? runtimeEstimate(input,budget) : measureContext(input,budget)) + toolCost(tools)
     check(context.inputs.at(-1)!.content.trim() || (reviewing && batch), 'draft')
     // Permit edits to an oversized generated summary. Sending always verifies
     // the exact final size and refuses unfinished placeholders.
     if (!reviewing) check(!batch || texts, 'changed')
     if (!reviewing || !texts) check(estimate <= inputBudget(route), 'budget')
+    const search=routing?.routing.choices.find(s=>s.family==='search')
     const runtimePlan:RuntimePlan|undefined=request.runtime ? {
-      request,messages:input,grant:hash([request.conversationId,policy,settings,request.runtime,route.model,route.digest])
+      request,settings:run,messages:input,tools,
+      searchLabel:!search||search.state==='native'?undefined:search.state==='service'?search.service?.name:search.state,
+      grant:hash([request.conversationId,policy,settings,request.runtime,route.model,route.digest,route.routing,routing?.fingerprint])
     }:undefined
     const runtime=runtimePlan && this.runtime!.plan(runtimePlan)
-    const stamp = hash([fingerprint(request),input,route,estimate,context.auto,key,policy,recall,toolPlan,identity,...(runtime?[runtime]:[])])
+    const stamp = hash([fingerprint(request),input,route,estimate,context.auto,key,policy,recall,toolPlan,identity,routing?.fingerprint,...(runtime?[runtime]:[])])
     const preview: Preview = { messages: input, route, estimate, stamp,...(runtime && {runtime}) }
-    if (toolPlan) preview.tools=toolPlan.tools
+    if (tools.length) preview.tools=tools
     if (identity) {
       const authorized=toolPlan?.tools.map(t=>t.name) ?? []
       preview.agent={ ...identity,authorized,missing:identity.tools.filter(t=>!authorized.includes(t)),
@@ -151,7 +168,7 @@ export class Turns {
     }
     if (recall.included.length || recall.omitted.length) preview.recall = recall
     if (batch && !texts) preview.summaryRequests = batch.groups.reduce((n, group) => n + group.length, 0)
-    return { preview, context, runtimePlan,toolPlan, selectionAtStart: conversation.selectedId, batch, key, guard }
+    return { preview, context, runtimePlan,toolPlan,routing, selectionAtStart: conversation.selectedId, batch, key, guard }
   }
 
   async preview(request: TurnRequest,noTools = false) {
@@ -248,7 +265,7 @@ export class Turns {
     const duplicate = this.existing(request)
     if (duplicate) return duplicate
     this.available(request.conversationId)
-    const { preview, context, selectionAtStart, batch, toolPlan, guard,runtimePlan } = await this.prepare(request,false,this.summaries,!!replay)
+    const { preview, context, selectionAtStart, batch, toolPlan, guard,runtimePlan,routing } = await this.prepare(request,false,this.summaries,!!replay)
     // Metadata lookup is asynchronous. Recheck the operation and slot at the
     // commit boundary. No await is permitted between this check and the claim.
     const raced = this.existing(request)
@@ -276,7 +293,7 @@ export class Turns {
         agent:preview.agent,tools:preview.tools,recall:preview.recall,messages: preview.messages, estimate: preview.estimate, digest: preview.stamp, route: preview.route,
         sources: [...(request.materials ?? []), ...attempt.inputIds.map(id => ({ id,revision:0 }))], policy: 1,
         ...(replay?.prior && { replayOf:replay.prior }),
-        request: { runtime:request.runtime,agent:request.agent,conversationId: request.conversationId, action: request.action, targetId: request.targetId,
+        request: { nodeSettings:request.nodeSettings,runtime:request.runtime,agent:request.agent,conversationId: request.conversationId, action: request.action, targetId: request.targetId,
           profileId: request.profileId, model: request.model, text: request.text, tuning: request.tuning,
           draftSources:request.draftSources, sourceOrder:request.sourceOrder,
           contextIds: request.contextIds, summaryIds: request.summaryIds, materials: request.materials, recall:request.recall },
@@ -288,6 +305,9 @@ export class Turns {
     })
     const ref = identity(attempt)
     const live: Live = {
+      results:new ResultBuffer(),
+      grounding:preview.route.profile.provider==='gemini' && preview.route.routing?.choices.some(
+        s=>s.native && s.state!=='disabled' && (s.family==='search'||s.family==='maps')),
       replay, profileId: request.profileId,
       model: request.model,
       catalogAt: attempt.route.catalogAt,
@@ -305,7 +325,7 @@ export class Turns {
       check(this.store.canRetry(attempt.conversationId,attempt.answerId),'restricted')
     }
     const reusable=preview.messages.every(m => !m.summaryOf && !m.source && !m.draftSource && !m.evidence && m.role !== 'system')
-    void this.dispatch(live,attempt,input,reusable,authorize,toolPlan,runtimePlan,preview.runtime)
+    void this.dispatch(live,attempt,input,reusable,authorize,toolPlan,runtimePlan,preview.runtime,routing)
     return ref
   }
 
@@ -314,13 +334,20 @@ export class Turns {
   }
 
   private async dispatch(live: Live, attempt: Attempt, input: Input[], reusable: boolean,guard:()=>void,toolPlan?:ToolPlan,
-                         plan?:RuntimePlan,preview?:RuntimePreview) {
+                         plan?:RuntimePlan,preview?:RuntimePreview,routing?:RoutingPlan) {
+    let session:ServiceSession|undefined
     try {
       check(!plan || preview && this.runtime,'runtimeUnavailable')
+      if(routing){
+        session=await routing.activate(attempt,live.controller.signal,guard)
+        guard()
+        for(const note of session.activity)live.results.activity(note)
+        if(plan)plan.services=session
+      }
       const events = plan ? this.runtime!.stream(plan,preview!,attempt,live.controller.signal,guard)
-        : toolPlan && this.tools
-        ? toolReply(this.tools,toolPlan,this.connections,attempt,input,live.controller.signal,guard)
-        : this.connections.stream(attempt.route, input, live.controller.signal,undefined,guard)
+        : (toolPlan || session?.tools.length) && this.tools
+        ? toolReply(this.tools,toolPlan,this.connections,attempt,input,live.controller.signal,guard,session)
+        : this.connections.stream(session?.route ?? attempt.route, input, live.controller.signal,undefined,guard)
       for await (const event of events) {
         if (!this.owns(live)) return
         if(event.kind==='thread'){
@@ -328,14 +355,25 @@ export class Turns {
           this.store.bindRuntime(event.binding)
           continue
         }
-        if(event.kind==='activity'){live.activity=event.label;this.emit(live);continue}
+        if(event.kind==='activity'){
+          live.activity=event.label
+          live.results.activity(event.label)
+          this.emit(live)
+          continue
+        }
+        if(event.result){
+          if(event.result.grounded)live.progress.grounded=true
+          live.results.push(event.result)
+          const activity=event.result.activity?.at(-1)
+          if(activity){live.activity=activity;this.emit(live)}
+        }
         if (event.kind === 'end') {
           if (event.failure === 'reasoningRejected' && isLocal(attempt.route.profile)) this.store.rejectEffort(attempt.route)
           const tokens = positive(event.inputTokens)
           if (tokens && event.status === 'completed' && tokens <= inputBudget(attempt.route)) {
             // IDs refer to the exact wire inputs only without summaries or
             // extra system guidance. Keep a bounded, session-only sample.
-            if (!toolPlan && reusable && attempt.inputIds.length === input.length) {
+            if (!toolPlan && !routing?.tools.length && !session?.route.routing?.native.length && reusable && attempt.inputIds.length === input.length) {
               if (this.usage.size >= 16) this.usage.delete(this.usage.keys().next().value!)
               this.usage.set(usageKey(attempt.route), { ids: attempt.inputIds, tokens })
             }
@@ -353,7 +391,7 @@ export class Turns {
       if (failure === 'reasoningRejected' && isLocal(attempt.route.profile) && this.owns(live)) this.store.rejectEffort(attempt.route)
       const lost = failure === 'disconnected' || failure === 'cloudOffline'
       this.finish(live, { kind: 'end', status: lost ? 'interrupted' : 'failed', failure })
-    }
+    } finally {session?.close?.()}
   }
 
   private append(live: Live, text: string) {
@@ -368,6 +406,9 @@ export class Turns {
       }, 48)
     }
     if (!this.owns(live)) return
+    // Grounding can be disclosed only in the last stream event. Avoid a
+    // durable text checkpoint until we know whether this answer is display-only.
+    if(live.grounding)return
     if (live.progress.text.length - live.savedLength >= 4096) this.checkpoint(live)
     else live.checkpoint ??= setTimeout(() => this.checkpoint(live), 250)
   }
@@ -411,6 +452,21 @@ export class Turns {
   private complete(live:Live,end:End) {
     clearTimeout(live.uiTimer)
     clearTimeout(live.checkpoint)
+    if(!live.restricted){
+      if(live.grounding && end.status!=='completed' && live.progress.text)live.progress.grounded=true
+      if(live.progress.grounded)live.results.activity('Google grounding · For display in this chat only')
+      const results=live.results.finish(live.progress.text)
+      if(results){
+        live.progress.results=results
+        if(results.files.length){
+          live.progress.fileBytes=live.results.bytes
+          // Keep existing text-only archives and context builders compatible.
+          // File bytes never become model input implicitly.
+          if(!live.progress.text.trim())live.progress.text+='[Generated '+(results.files.length===1?'file':'files')+
+            ' · '+results.files.map(f=>f.name).join(', ')+' · contents omitted from text context]'
+        }
+      }
+    }
     const empty = end.status === 'completed' && !live.progress.text.trim()
     live.progress.status = empty ? 'incomplete' : end.status
     live.progress.failure = empty ? 'empty' : end.failure ?? null
@@ -463,7 +519,8 @@ export class Turns {
   }
 
   private change(live: Live): Change {
-    return { ...live.progress,...(live.restricted && { restricted:true as const,text:'Source unavailable' }),
+    const {fileBytes:_bytes,grounded:_grounded,results,...progress}=live.progress
+    return { ...progress,...(!live.restricted && !live.saveFailed && results && {results}),...(live.restricted && { restricted:true as const,text:'Source unavailable' }),
       ...(live.queued && { queued:true }),...(live.activity && {activity:live.activity}), sequence: this.sequence, saveFailed: live.saveFailed,
       ...(live.progress.failure && { catalogAt: live.catalogAt }),
       ...(live.progress.failure === 'reasoningRejected' && { reasoningRejected: { profileId: live.profileId, model: live.model } }),

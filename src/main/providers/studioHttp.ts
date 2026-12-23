@@ -1,3 +1,7 @@
+import { ChatCalls } from './functionCalls'
+import type { ToolRound } from '../../core/toolLoop'
+import { citation,type WebSource } from '../../core/results'
+import { tokens } from './assets'
 import { request, type IncomingMessage } from 'node:http'
 import { createParser } from 'eventsource-parser'
 import { positive } from '../../core/capabilities'
@@ -67,7 +71,11 @@ export async function studioHealth(port: number) {
 }
 
 export async function* studioChat(port: number, key: string | undefined, model: string, body: object,
-                                 signal: AbortSignal): AsyncGenerator<StreamEvent> {
+                                 signal: AbortSignal,round?:ToolRound,server?:string): AsyncGenerator<StreamEvent> {
+  check(!round || !server,'toolAccess')
+  const calls=round && new ChatCalls(round)
+  let running:string|undefined,complete=0,output:number|undefined
+  const sources:WebSource[]=[]
   const response = await call(port, '/v1/chat/completions', key, body, signal)
   if (!response.headers['content-type']?.toLowerCase().startsWith('text/event-stream')) {
     response.destroy()
@@ -90,19 +98,53 @@ export async function* studioChat(port: number, key: string | undefined, model: 
       check(data, 'studioStream')
       if (data === '[DONE]') {
         check(reason, 'disconnected')
-        if (reason === 'stop') yield { kind: 'end', status: 'completed', inputTokens }
-        else yield { kind: 'end', status: 'incomplete', inputTokens, failure: reason === 'length' ? 'length' : 'reason' }
+        const actions=calls?.finish(reason)
+        const result=server || actions || output!==undefined?{result:{
+          ...(sources.length && {sources}),usage:{requests:1,input:inputTokens,output}}}:{}
+        if(server && (running!==undefined || !complete))yield {kind:'end',status:'incomplete',failure:'toolUnavailable',...result}
+        else if(reason==='stop' || actions?.length)yield {kind:'end',status:'completed',inputTokens,...result,...(actions && {calls:actions})}
+        else yield {kind:'end',status:'incomplete',inputTokens,failure:reason==='length'?'length':'reason',...result}
         return
       }
       const event = parse(data, body)
       check(!event.model || event.model === model, 'studioChanged')
-      if (object(event.usage)) inputTokens = positive(event.usage.prompt_tokens) ?? inputTokens
+      if(event.type==='tool_status' || event.type==='tool_start'||event.type==='tool_end'){
+        check(server && !reason && !calls,'toolAccess')
+        if(event.type==='tool_status')continue
+        check(event.tool_name===server && typeof event.tool_call_id==='string','toolAccess')
+        const label='Unsloth Studio · '+server
+        if(event.type==='tool_start'){
+          check(running===undefined && complete<8,'studioStream')
+          running=event.tool_call_id
+          yield {kind:'text',text:'',result:{activity:[label+' · Running']}}
+        }else{
+          check(running===event.tool_call_id && typeof event.result==='string' && event.result.length<=262144,'studioStream')
+          running=undefined
+          complete++
+          if(server==='web_search')for(const match of event.result.matchAll(/https?:\/\/[^\s<>"'()\[\]]+/gi)){
+            const source=citation(match[0].replace(/[.,;:!?]+$/,''),undefined,undefined,undefined,'Unsloth Studio')
+            if(source)sources.push(source)
+            if(sources.length>=32)break
+          }
+          yield {kind:'text',text:'',result:{activity:[label+' · Completed']}}
+        }
+        continue
+      }
+      if(object(event.usage)){
+        inputTokens=positive(event.usage.prompt_tokens) ?? inputTokens
+        output=tokens(event.usage.completion_tokens) ?? output
+      }
       check(Array.isArray(event.choices), 'studioStream')
       if (!event.choices.length && event.usage) continue
       const choice = event.choices[0]
       check(!reason && event.choices.length === 1 && object(choice) && object(choice.delta), 'studioStream')
       const delta = choice.delta
-      check(!delta.tool_calls && choice.finish_reason !== 'tool_calls', 'tool')
+      check((choice.index===undefined || choice.index===0) && !delta.function_call,'studioStream')
+      if(delta.tool_calls!=null){
+        check(calls,'tool')
+        calls.add(delta.tool_calls)
+      }
+      if(choice.finish_reason==='tool_calls')check(calls,'tool')
       check(!delta.refusal, 'refused')
       if (delta.content != null) {
         const text = delta.content

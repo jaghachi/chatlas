@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, realpathSync,readFileSync, writeFileSync } from 
 import { dirname,join,resolve } from 'node:path'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
+import { Reviews } from '../src/main/reviews'
+import type { Ask,Review } from '../src/core/reviews'
 import { Connections } from '../src/core/connections'
 import { Turns } from '../src/core/turns'
 import type { Change, TurnRequest } from '../src/core/contracts'
@@ -15,7 +17,7 @@ import { request, route, temporary } from './helpers'
 import { isolatedHome } from './home'
 
 const server=resolve('tests/fixtures/codex.cjs')
-function rig(t:TestContext,approve:boolean|'pending'=false) {
+function rig(t:TestContext,approve:boolean|'pending'=false,review?:Ask) {
   // Release Windows working-directory handles before temporary() removes its directory.
   t.after(async()=>{
     turns.shutdown()
@@ -32,7 +34,7 @@ function rig(t:TestContext,approve:boolean|'pending'=false) {
   const children:ChildProcessWithoutNullStreams[]=[]
   const reviews:string[]=[]
   const runtime=new CodexRuntime({
-    locate:()=>process.execPath,
+    locate:()=>process.execPath,review,
     launch:(file,args,options)=>{
       const child=spawn(file,[server,...args],{...options,env:{...isolatedHome(dir),...options.env,HOME:dir,USERPROFILE:dir}})
       children.push(child)
@@ -71,7 +73,7 @@ test('Runtime-01 · missing, incompatible, signed out, hidden, removed, paging a
   assert.equal((await missing.connect(project)).state,'missing')
   missing.close()
   for(const [scenario,state] of [['incompatible','incompatible'],['signed-out','signin'],['api-key','signin'],
-      ['external','blocked'],['custom-base','blocked'],['api-only','blocked'],['empty','empty'],['loop','incompatible'],['normal','ready']] as const) {
+      ['external','ready'],['custom-base','blocked'],['api-only','blocked'],['empty','empty'],['loop','incompatible'],['normal','ready']] as const) {
     mode(scenario)
     assert.equal((await runtime.connect(project)).state,state,scenario)
   }
@@ -86,7 +88,8 @@ test('Runtime-01 · missing, incompatible, signed out, hidden, removed, paging a
   assert.deepEqual(last.slice(1,3).map(m=>m.method),['initialize','initialized'])
   assert.deepEqual(last.filter(m=>m.method==='model/list').map(m=>[m.params.includeHidden,m.params.cursor]),[[false,undefined],[false,'second']])
   const req=input('Hello')
-  await assert.rejects(turns.preview({...req,tuning:{effort:'xhigh'}}),{issue:'unknownBudget'})
+  assert.equal((await turns.preview({...req,tuning:{effort:'xhigh'}})).route.context,16_384)
+  assert.equal(status.catalog?.capabilities?.['atlas-v2']?.runtimeContext,undefined)
   await assert.rejects(turns.preview({...req,tuning:{effort:'low',context:32000}}),{issue:'tuning'})
   await assert.rejects(turns.preview({...req,model:'codex-auto-review'}))
   const preview=await turns.preview(req)
@@ -103,6 +106,32 @@ test('Runtime-01 · missing, incompatible, signed out, hidden, removed, paging a
   assert.notEqual((await runtime.connect(second)).catalog!.profile.id,status.catalog!.profile.id)
   assert.equal(direct(),0)
   assert.equal(log().some(row=>row.method==='turn/start'),false)
+})
+
+test('Codex discovers native policies, tools and instructions without a task or config write',async t=>{
+  const {runtime,mode,project,log,run,input}=rig(t)
+  assert.equal((await runtime.connect(join(project,'missing'))).state,'project')
+  for(const scenario of ['normal','write','external','both','instructions','optional','required','native']) {
+    mode(scenario)
+    const status=await runtime.connect(project)
+    assert.equal(status.state,scenario==='required'?'blocked':'ready',scenario)
+    assert.doesNotMatch(JSON.stringify(status),/SECRET/)
+    if(scenario==='required'){assert.match(status.detail!,/Required MCP server node_repl/);continue}
+    if(['write','both','native'].includes(scenario))assert.equal(status.native?.sandbox,'workspace-write')
+    if(['external','both','optional'].includes(scenario))assert.equal(status.native?.servers[0]?.name,'node_repl')
+    if(scenario==='optional')assert.equal(status.native?.servers[0]?.status,'failed')
+    assert.equal(status.native?.features.apps,true)
+    assert.equal(status.native?.capabilities.webSearch,true)
+  }
+  assert.ok(log().every(m=>!m.method || !/^thread|^turn|write|set/i.test(m.method)))
+  assert.ok(log().filter(m=>m.launch).every(m=>m.args.join(' ')==='app-server --listen stdio://'))
+  const {message,review}=await run(input('Native policy'))
+  assert.equal(message.status,'completed')
+  assert.match(review.runtime!.policy,/workspace-write · No approval prompts/)
+  for(const {params} of log().filter(m=>['thread/start','turn/start'].includes(m.method))){
+    assert.equal(params.approvalPolicy,undefined)
+    assert.equal(params.sandbox,undefined)
+  }
 })
 
 test('Runtime-02 · execute, resume, fork through an earlier turn, exclude a cut source and verify effective inputs',async t=>{
@@ -260,4 +289,80 @@ test('Runtime-02 · refuse partial, augmented and sibling histories before sendi
   assert.equal(disconnected,runtime.status.catalog!.scope)
   assert.equal((await run(input('After disconnect',changed.ref.answerId))).review.runtime?.mode,'fresh')
   assert.equal(direct(),0)
+})
+for(const allow of [true,false])test('Native requests before turn/start, scoped command, edit, MCP and questions · '+allow,async t=>{
+  const questions:Review[]=[]
+  const {project,mode,input,runtime,log,run}=rig(t,false,async q=>{
+    questions.push(q)
+    return {allow,values:q.fields?[q.title.includes('connector')?'Pear':'Blue']:undefined}
+  })
+  mode('review-actions')
+  await runtime.connect(project)
+  const first=await run(input('Actions'))
+  assert.equal(first.message.status,'completed')
+  assert.equal(log().find(m=>m.method==='thread/start').params.historyMode,'paginated')
+  assert.match(questions[0]!.detail,/node --version/)
+  assert.match(questions[1]!.detail,/public\.txt[\s\S]*\+reviewed/)
+  assert.match(questions[2]!.detail,/network/)
+  assert.match(questions[3]!.origin,/MCP · sample/)
+  assert.equal(questions[4]?.fields?.length,1)
+  const responses=log().filter(m=>String(m.id).startsWith('native-')).map(m=>m.result)
+  assert.deepEqual(responses.slice(0,2),Array(2).fill({decision:allow?'accept':'decline'}))
+  assert.equal(readFileSync(join(project,'public.txt'),'utf8'),allow?'reviewed':'Synthetic project document')
+  assert.equal(responses[2].scope,'turn')
+  assert.equal(responses[3].action,allow?'accept':'decline')
+  assert.deepEqual(responses[4].answers,allow?{k:{answers:['Blue']}}:{})
+  mode('normal')
+  const second=await run(input('Continue after edits',first.ref.answerId))
+  assert.equal(second.review.runtime?.mode,'resume')
+  assert.equal(second.message.status,'completed')
+  mode('paged')
+  const third=await run(input('Verify all pages',second.ref.answerId))
+  assert.equal(third.message.status,'completed')
+  assert.equal(log().filter(m=>m.method==='thread/turns/list').length,2)
+  mode('tool-drift')
+  const changed=await run(input('Never transmit',first.ref.answerId))
+  assert.equal(changed.review.runtime?.mode,'fork')
+  assert.notEqual(changed.message.status,'completed')
+  assert.equal(log().filter(m=>m.method==='turn/start').length,3)
+})
+
+test('Review receipts expire on cancellation, cannot be guessed, replayed or reused on another request',async()=>{
+  const reviews=new Reviews(()=>{},async()=>assert.fail('Unexpected link'))
+  const c=new AbortController()
+  const task=reviews.ask({origin:'Fixture',allow:'Send',title:'Question',detail:'Choose',
+    fields:[{prompt:'Fruit',choices:['Pear'],type:'text',required:true}]},c.signal)
+  const q=await reviews.act({op:'status'})
+  const reply={op:'reply' as const,id:q!.id,allow:true,values:['Pear']}
+  assert.throws(()=>validate('review',{...reply,permission:'session'}))
+  await assert.rejects(reviews.act({...reply,id:randomUUID()}),{issue:'changed'})
+  await assert.rejects(reviews.act({...reply,values:['other']}),{issue:'invalid'})
+  await reviews.act(reply)
+  assert.deepEqual(await task,{allow:true,values:['Pear']})
+  const next=reviews.ask(q!,c.signal)
+  await assert.rejects(reviews.act(reply),{issue:'changed'})
+  c.abort()
+  await assert.rejects(next)
+  assert.equal(await reviews.act({op:'status'}),null)
+})
+
+
+test('Codex worker approvals require a linked parent and live turn. Only the parent writes the answer',async t=>{
+  const reviews:Review[]=[]
+  const {project,mode,input,runtime,run,changes,log}=rig(t,false,async q=>{reviews.push(q);return {allow:true}})
+  mode('workers')
+  await runtime.connect(project)
+  const first=await run(input('Helper'))
+  assert.equal(first.message.status,'completed')
+  assert.equal(first.message.text,'Answer 1')
+  assert.equal(reviews.length,1)
+  assert.match(reviews[0]!.origin,/Subagent/)
+  assert.match(reviews[0]!.detail,/node --version/)
+  assert.equal(log().find(m=>m.id==='worker-stale').result.decision,'decline')
+  assert.match(JSON.stringify(changes),/Subagent · Terminal command/)
+  assert.doesNotMatch(JSON.stringify({changes,message:first.message}),/SECRET_CHILD_TEXT/)
+  mode('unrelated-worker')
+  const other=await run(input('Refuse other thread'))
+  assert.notEqual(other.message.status,'completed')
+  assert.equal(reviews.length,1)
 })

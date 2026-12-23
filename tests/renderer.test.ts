@@ -25,8 +25,14 @@ test('renderer ignores reversed, forged, duplicate and late events without chang
   assert.equal(next.conversation.selectedId, a.promptId)
   assert.equal(next.messages[0], snapshot.messages[0])
   assert.equal(applyChange(next, change), next)
-  const finished = applyChange(next, { ...change, sequence: 14, status: 'cancelled' })
+  const results={activity:['Search completed'],files:[],sources:[{url:'https://example.org/article',title:'Article'}]}
+  const finished = applyChange(next, { ...change, sequence: 14, status: 'cancelled',results })
   assert.equal(finished.live, null)
+  assert.deepEqual(finished.messages[1]?.results,results)
+  const other={...change,sequence:15,results:{...results,activity:['Wrong attempt']},attemptId:randomUUID()}
+  assert.equal(applyChange(next,other),next)
+  assert.equal(applyChange(finished,{...other,attemptId:change.attemptId}),finished)
+  assert.deepEqual(finished.messages[1]?.results,results)
   assert.equal(applyChange(finished, { ...change, sequence: 16 }), finished)
 })
 

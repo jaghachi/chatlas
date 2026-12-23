@@ -116,7 +116,7 @@ test('restart interrupts streaming and pending attempts once with no automatic r
   assert.equal(reopen().read(id).messages.length, 2)
 })
 
-for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) test(`schema ${version} upgrades preserve the archive across two opens`, t => {
+for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) test(`schema ${version} upgrades preserve the archive across two opens`, t => {
   const { store, id, filename, reopen } = temporary(t)
   const a = pending(id)
   store.commit({ attempt: a, newPrompt: { parentId: null, text: 'Original question' }, selectionAtStart: null })

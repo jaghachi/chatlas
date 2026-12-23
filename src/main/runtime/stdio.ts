@@ -4,7 +4,7 @@ import type { Issue } from '../../core/contracts'
 import { object } from '../guards'
 
 type Fields=Record<string,unknown>
-export type Notification={method:string;params:Fields;id?:string|number}
+export type Notification={method:string;params:Fields;id?:string|number;browserEpoch?:number}
 type Pending={resolve:(result:Fields)=>void;reject:(reason:Fault)=>void;timer:NodeJS.Timeout}
 const maxLine=16*1024*1024
 

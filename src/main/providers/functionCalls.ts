@@ -45,7 +45,7 @@ export class ResponseCalls {
     else check(this.items.size<8 && ![...this.items.values()].some(r=>r.call.id===call_id || r.id===id),'cloudStream')
     this.items.set(index,{ id,call:{ id:call_id,name,arguments:args },done })
   }
-  finish(output:unknown) {
+  finish(output:unknown,hosted:(type:unknown)=>boolean=()=>false) {
     const final=Array.isArray(output) && output.length ? output : [...this.replay].sort(([a],[b])=>a-b).map(([,item])=>item)
     let count=0
     const continuation:Data[]=[]
@@ -59,7 +59,7 @@ export class ResponseCalls {
           check(item.encrypted_content.length<=262144 && !item.encrypted_content.includes(this.token),'cloudStream')
           continuation.push({ type:'reasoning',encrypted_content:item.encrypted_content,summary:[] })
         }
-      } else check(item.type==='message','tool')
+      } else check(item.type==='message'||hosted(item.type),'tool')
     }
     check(count===this.items.size && [...this.items.values()].every(r=>r.done),'cloudStream')
     const calls=[...this.items].sort(([a],[b])=>a-b).map(([,item])=>item.call)
@@ -71,7 +71,7 @@ export function responseFunctions(round:ToolRound,plan:boolean) {
   const functions=round.tools.map(t=>({ type:'function',name:t.name,description:t.description,parameters:t.inputSchema,strict:false }))
   const scope=plan ? { namespace:planNamespace } : {}
   return {
-    tools:plan ? [{ type:'namespace',name:planNamespace,description:'Approved Chatlas tools.',tools:functions }] : functions,
+    tools:plan && functions.length ? [{ type:'namespace',name:planNamespace,description:'Approved Chatlas tools.',tools:functions }] : functions,
     history:round.history.flatMap(step=>[
       ...(step.continuation ?? []),...(step.text ? [{ role:'assistant',content:step.text }] : []),
       ...step.calls.map(c=>({ type:'function_call',...scope,call_id:c.id,name:c.name,arguments:c.arguments })),
@@ -92,8 +92,65 @@ export function localCalls(calls:Call[],raw:unknown[]) {
   for (const row of raw) {
     check(object(row) && object(row.function) && typeof row.function.name==='string' &&
       toolName.safeParse(row.function.name).success && object(row.function.arguments) && calls.length<8,'tool')
+    check(row.id===undefined || validId(row.id) && !calls.some(c=>c.id===row.id),'tool')
     const args=JSON.stringify(row.function.arguments)
     check(Buffer.byteLength(args)<=16384,'toolSchema')
     calls.push({ name:row.function.name,arguments:args,...(validId(row.id) && { id:row.id }) })
+  }
+}
+
+
+// LM Studio and Studio's client-handled path both speak Chat Completions.
+// A native server execution never passes through this accumulator.
+export function chatFunctions(round:ToolRound){
+  return {
+    tools:round.tools.map(t=>({type:'function',function:{name:t.name,description:t.description,parameters:t.inputSchema}})),
+    history:round.history.flatMap(step=>[
+      {role:'assistant',content:step.text||null,tool_calls:step.calls.map(c=>{
+        check(c.id && validId(c.id),'toolSchema')
+        return {id:c.id,type:'function',function:{name:c.name,arguments:c.arguments}}
+      })},
+      ...step.calls.map((call,index)=>({role:'tool',tool_call_id:call.id,content:step.outputs[index]}))
+    ])
+  }
+}
+export class ChatCalls {
+  private readonly calls=new Map<number,Call>()
+  constructor(private readonly round:ToolRound){}
+  add(raw:unknown){
+    check(Array.isArray(raw) && raw.length<=8,'toolSchema')
+    for(const item of raw){
+      check(object(item) && object(item.function) && (item.type==null||item.type==='function'),'toolSchema')
+      const {index,id}=item
+      check(typeof index==='number' && Number.isInteger(index) && index>=0 && index<8,'toolSchema')
+      const current=this.calls.get(index) ?? {name:'',arguments:''}
+      if(id!=null && id!==''){
+        check(validId(id) && (!current.id || current.id===id) &&
+          ![...this.calls].some(([i,c])=>i!==index && c.id===id),'toolSchema')
+        current.id=id
+      }
+      const {name,arguments:delta}=item.function
+      if(name!=null){
+        check(typeof name==='string' && (current.name+=name).length<=64,'toolSchema')
+      }
+      if(delta!=null)check(typeof delta==='string' && (current.arguments+=delta).length<=16384,'toolSchema')
+      this.calls.set(index,current)
+    }
+  }
+  finish(reason:string){
+    if(reason!=='tool_calls'){
+      check(!this.calls.size || reason==='length','toolSchema')
+      return
+    }
+    check(this.calls.size,'toolSchema')
+    return Array.from({length:this.calls.size},(_,index)=>{
+      const call=this.calls.get(index)
+      check(call && validId(call.id) && this.round.tools.some(t=>t.name===call.name) &&
+        Buffer.byteLength(call.arguments)<=16384,'toolSchema')
+      let args:unknown
+      try{args=JSON.parse(call.arguments)}catch{check(false,'toolSchema')}
+      check(object(args),'toolSchema')
+      return call
+    })
   }
 }

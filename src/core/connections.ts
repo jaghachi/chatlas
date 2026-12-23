@@ -10,9 +10,9 @@ export const LOCAL: Profile = {
   authorization: 'none', usage: 'Local', account: null, available: false
 }
 
-export type StreamEvent =
+export type StreamEvent = (
   | { kind: 'text'; text: string; queued?:boolean; reportedModel?: string }
-  | { kind: 'end'; status: Terminal; reportedModel?: string; failure?: Issue; inputTokens?: number; calls?:Call[]; continuation?:unknown[] }
+  | { kind: 'end'; status: Terminal; reportedModel?: string; failure?: Issue; inputTokens?: number; calls?:Call[]; continuation?:unknown[] }) & {result?:import('./results').ResultPart}
 
 export interface Provider {
   catalog?(): Promise<Catalog>
@@ -28,7 +28,9 @@ export interface RemoteConnections {
   profiles(): Profile[]
   catalog(id: string): Promise<Catalog>
   resolve(id: string, model: string): Route
-  functions?(id:string):boolean
+  functions?(id:string,route?:Route):boolean
+  restoreService?(id:string,at:number):void
+  image?(id:string,model:string,prompt:string,signal:AbortSignal,guard:()=>void):Promise<import('./results').ResultPart>
   stream: Provider['stream']
 }
 
@@ -132,18 +134,40 @@ export class Connections {
     return { ...info, profile: { ...profile, available: true }, model }
   }
 
+  async verifyLocal(route:Route){
+    if(!isLocal(route.profile))return
+    const id=route.profile.id
+    const live=await this.lookup(id,route.model)
+    this.verify(id,live.profile)
+    check(live.model===route.model && live.digest===route.digest && live.capabilities?.tools===true,'changed')
+  }
+  restoreService(id:string,at:number){
+    this.remote?.restoreService?.(id,at)
+  }
+  async image(id:string,model:string,prompt:string,signal:AbortSignal,guard:()=>void){
+    check(this.remote?.image,'toolUnavailable')
+    return this.remote.image(id,model,prompt,signal,guard)
+  }
+
   supportsFunctions(route:Route) {
     if (route.capabilities?.tools!==true) return false
     const id=route.profile.id
     const instance=id===LOCAL.id ? this.local : this.instances.get(id)
-    return instance ? instance.functions===true : this.remote?.functions?.(id)===true
+    return instance ? instance.functions===true : this.remote?.functions?.(id,route)===true
+  }
+
+  private async *localRound(route:Route,input:readonly Input[],signal:AbortSignal,tools:ToolRound,guard:()=>void){
+    await this.verifyLocal(route)
+    guard()
+    yield* this.local.stream(route,input,signal,tools,guard)
   }
 
   stream(route: Route, input: readonly Input[], signal: AbortSignal, tools?:ToolRound, guard?:()=>void) {
     const authorize=()=>{ signal.throwIfAborted(); this.verify(route.profile.id,route.profile); guard?.() }
     authorize()
     check(!tools || this.supportsFunctions(route),'toolAccess')
-    if (route.profile.id === LOCAL.id) return this.local.stream(route, input, signal, tools, authorize)
+    if (route.profile.id === LOCAL.id) return tools?this.localRound(route,input,signal,tools,authorize):
+      this.local.stream(route,input,signal,undefined,authorize)
     const instance = this.instances.get(route.profile.id)
     if (instance) return instance.stream(route, input, signal, tools, authorize)
     check(this.remote, 'profile')

@@ -10,6 +10,9 @@ import { type GraphEdit, refOf } from '../src/core/graph'
 import { chronology, localDay, tickLabel, ticks } from '../src/core/timeline'
 import { readLocalDocument } from '../src/main/storage/document'
 import { scan } from '../src/renderer/src/components/stroke'
+import { branchAnchor } from '../src/core/browser'
+import { ToolRouter } from '../src/main/tools/router'
+import { ToolGateway } from '../src/main/tools/gateway'
 import { Replay } from '../src/core/replay'
 import { check } from '../src/core/errors'
 import { Synthesis } from '../src/core/synthesis'
@@ -534,4 +537,59 @@ test('Canvas-01 · an independent root starts without automatic project recall a
   assert.doesNotMatch(JSON.stringify(independent.messages),/AUTO_RECALL_MARKER|Earlier user question/)
   assert.equal(independent.messages.filter(m=>m.content==='EXPLICIT_PIN').length,1)
   assert.equal(independent.messages.at(-1)?.content,base.text)
+})
+
+
+test('A visual edit and a refresh keep the original tool choice without replaying a browser command',async t=>{
+  const {id,store,edit,reopen}=fixture(t)
+  const gateway=new ToolGateway(store)
+  const calls:string[]=[]
+  const connections=new Connections(store,{functions:true,async models(){return [route.model]},
+    async inspect(){return {...route,capabilities:{tools:true,defaultContext:16000}}},
+    async *stream(r,_messages,_signal,round){
+      if(!round){
+        assert.equal(r.routing,undefined)
+        calls.push('text-only')
+        yield {kind:'text',text:'Refreshed'}
+      }else if(!round.history.length){
+        calls.push('writer')
+        yield {kind:'end',status:'completed',calls:[{name:'chatlas_browser',id:'call',arguments:'{"action":"read"}'}]}
+        return
+      }else{
+        calls.push('answer')
+        yield {kind:'text',text:'Original'}
+      }
+      yield {kind:'end',status:'completed'}
+    }})
+  const service={id:'a'.repeat(64),name:'Fixture browser',family:'browser' as const,account:'Test',
+    destination:'local',usage:'test',execution:'online' as const}
+  const router=new ToolRouter(store,connections,gateway,()=>({state:'idle'}),undefined,()=>[{service,stamp:'browser',
+    tool:{name:'chatlas_browser',description:'read',inputSchema:{}},invoke:async()=>{
+      calls.push('browser')
+      return {text:'Page read'}
+    }}])
+  const turns=new Turns(store,connections,()=>{},gateway,undefined,router)
+  t.after(()=>{turns.shutdown();gateway.close()})
+  const choices={browser:{kind:'service' as const,id:service.id,permission:'automatic' as const}}
+  const input={...request(id),nodeSettings:{choices}}
+  const first=await turns.start({...input,stamp:(await turns.preview(input)).stamp,operationId:randomUUID()})
+  await t.waitFor(()=>assert.ok(!turns.busy))
+  const before=store.graph.sent(id,first.answerId)!
+  assert.deepEqual(before.request.nodeSettings,{choices})
+  const prompt=store.read(id).messages[0]!.id
+  edit({op:'messageVisibility',id:prompt,hidden:true})
+  edit({op:'undo'})
+  const replay=new Replay(store,connections,turns)
+  const plan=await replay.plan({conversationId:id,ids:[first.answerId]})
+  assert.equal(plan.steps[0]!.route?.routing,undefined)
+  const [result]=await replay.run(plan.stamp,true)
+  assert.equal(result!.issue,undefined)
+  const sibling=result!.output!.id
+  const rows=store.read(id).messages
+  assert.equal(rows.find(r=>r.id===sibling)?.parentId,prompt)
+  assert.equal(branchAnchor(rows,first.answerId),prompt)
+  assert.equal(branchAnchor(rows,sibling),sibling)
+  assert.equal(store.graph.sent(id,sibling)?.request.nodeSettings,undefined)
+  assert.deepEqual(reopen().graph.sent(id,first.answerId),before)
+  assert.deepEqual(calls,['writer','browser','answer','text-only'])
 })

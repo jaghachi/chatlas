@@ -1,8 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
-import { isLocal, type Conversation, type Filing, type Issue, type Organizer, type Tuning } from '../../core/contracts'
+import { isLocal, type Message,type TurnRequest,type Conversation, type Filing, type Issue, type Organizer, type Tuning } from '../../core/contracts'
 import { inputBudget, minimumInput, modelBudget, reasoningState, validTuning } from '../../core/capabilities'
 import { unwrap, type Workspace } from './workspace'
 import { publicIssue } from '../../core/errors'
+
+// Run settings follow reply parents. Pins, graph edges and selected context
+// do not introduce a new path. Editing a prompt creates a sibling.
+export function replyPath(messages:Message[],r:TurnRequest,byId=new Map(messages.map(m=>[m.id,m]))){
+  if(!r.targetId)return []
+  let id:string|null=r.action==='edit'?byId.get(r.targetId)?.parentId ?? null:r.targetId
+  const ids:string[]=[]
+  while(id && ids.length<messages.length){ids.push(id);id=byId.get(id)?.parentId ?? null}
+  return ids.reverse()
+}
 
 export function filing(data: Organizer, chat: Conversation): Filing {
   return { state: chat.importedArchive ? 'archive' : '', ...data.chats[chat.id] }

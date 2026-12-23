@@ -16,6 +16,7 @@ interface StubRequest {
 export function stub(t: TestContext) {
   const sockets=new WeakSet<object>()
   const state = {
+    tools:false,callBrowser:undefined as string|undefined,
     metadataRequests:0, metadataSockets:0, reusedChatSockets:0,
     release:undefined as Promise<void>|undefined,
     respond:undefined as ((messages:Input[])=>string|undefined)|undefined,
@@ -52,7 +53,7 @@ export function stub(t: TestContext) {
       state.shows++
       if (state.pause) await state.pause
       const values = state.efforts.get(body.model)
-      res.end(JSON.stringify({ capabilities: ['completion'], model_info: { 'general.architecture': 'test', 'test.context_length': state.context },
+      res.end(JSON.stringify({ capabilities: state.tools ? ['completion','tools']:['completion'], model_info: { 'general.architecture': 'test', 'test.context_length': state.context },
         ...(values && { thinking: { values, default: values[0] } }) }))
     } else if (req.url === '/api/chat' && req.method === 'POST') {
       const request: StubRequest = body
@@ -66,6 +67,15 @@ export function stub(t: TestContext) {
       const record = (content: string) => JSON.stringify({ model: body.model, done: false,
         message: { role: 'assistant', content, thinking: 'INTERNAL_ONLY' } }) + '\n'
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson' })
+      if (state.callBrowser && Array.isArray(body.tools) && body.tools.some((tool:{function?:{name?:string}})=>tool.function?.name==='chatlas_browser')) {
+        const index=body.messages.filter((m:{role:string})=>m.role==='tool').length
+        if(index<2){
+          const args=index===0?{action:'open',url:state.callBrowser}:{action:'read'}
+          res.end(JSON.stringify({model:body.model,done:false,message:{role:'assistant',content:'',
+            tool_calls:[{function:{name:'chatlas_browser',arguments:args}}]}})+'\n'+JSON.stringify({done:true,done_reason:'stop',model:body.model}))
+          return
+        }
+      }
       if (prompt.includes('[slow]') || state.suspended?.(request.messages)) {
         const timer = setInterval(() => res.write(record('Partial ')), 25)
         res.on('close', () => { clearInterval(timer); state.aborts++ })

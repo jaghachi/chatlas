@@ -1,22 +1,21 @@
-import { createHash } from 'node:crypto'
 import type { Catalog, Capabilities } from '../../core/contracts'
 import { positive,reasoningLevels } from '../../core/capabilities'
 import { check } from '../../core/errors'
 import { cloudModelName,object,sensitiveModelText } from '../guards'
-import { configuration } from './launch'
+import { configuration,digest,type Configuration } from './policy'
+export { digest } from './policy'
 import type { Stdio } from './stdio'
 
-export const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 export async function scopeFor(io:Stdio,cwd:string,file:string) {
-  const workspace=await configuration(io,cwd)
+  const config=await configuration(io,cwd)
   const {account}=await io.call('account/read',{refreshToken:false})
   check(object(account) && account.type==='chatgpt' && typeof account.email==='string' && account.email.trim(),'runtimeSignin')
   // No account email or credentials cross the process boundary to the UI.
-  return digest(['codex',file,cwd,account.email,account.accountId,account.workspaceId,account.planType,workspace])
+  return {scope:digest(['codex',file,cwd,account.email,account.accountId,account.workspaceId,account.planType,config.workspace]),config}
 }
 export type Discovery={catalog:Catalog;primary?:string;bindings:Map<string,string>}
-export async function list(io:Stdio,scope:string):Promise<Discovery> {
+export async function list(io:Stdio,scope:string,config:Configuration):Promise<Discovery> {
   const bindings=new Map<string,string>()
   const names:Record<string,string>=Object.create(null)
   const capabilities:Record<string,Capabilities>=Object.create(null)
@@ -34,18 +33,19 @@ export async function list(io:Stdio,scope:string):Promise<Discovery> {
       const levels=reasoningLevels(Array.isArray(raw.supportedReasoningEfforts)?
         raw.supportedReasoningEfforts.flatMap(v=>object(v) && typeof v.reasoningEffort==='string'?[v.reasoningEffort]:[]):[])
       const preferred=reasoningLevels([raw.defaultReasoningEffort])?.[0]
-      const defaultEffort=preferred && (!levels?.length || levels.includes(preferred))?preferred:undefined
+      const defaultEffort=typeof config.effort==='string' && levels?.includes(config.effort)?config.effort:
+        preferred && (!levels?.length || levels.includes(preferred))?preferred:undefined
       const cap:Capabilities={
         reasoning:levels?.length?'configurable':defaultEffort?'fixed':'unknown',reasoningSource:'catalog',
         ...(levels?.length && {efforts:levels}),...(defaultEffort && {defaultEffort}),
-        ...(positive(raw.contextWindow) && {runtimeContext:positive(raw.contextWindow)}),
+        ...((config.context ?? positive(raw.contextWindow)) && {runtimeContext:config.context ?? positive(raw.contextWindow)}),
         ...(positive(raw.maxOutputTokens) && {maxOutput:positive(raw.maxOutputTokens)}),
         streaming:true,inputs:['text'],outputs:['text'],routeVersion:'codex-app-server'
       }
       names[model]=typeof raw.displayName==='string' && raw.displayName.length<=128 &&
         !/[\p{C}]/u.test(raw.displayName) && !sensitiveModelText(raw.displayName)?raw.displayName:model
       capabilities[model]=cap
-      bindings.set(model,digest([raw.id,model,cap]))
+      bindings.set(model,digest([raw.id,model,cap,config.revision]))
       if(raw.isDefault===true && !primary)primary=model
     }
     if(page.nextCursor==null)break

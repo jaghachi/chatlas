@@ -1,8 +1,10 @@
+import { offsetSources } from './results'
+import type { ServiceSession } from './routing'
 import { randomUUID } from 'node:crypto'
 import { inputBudget } from './capabilities'
 import type { Connections,StreamEvent } from './connections'
 import { measureContext } from './conversations'
-import { check } from './errors'
+import { check }  from './errors'
 import type { Input,Route } from './contracts'
 import type { Attempt } from './repository'
 import { invocation,toolName,type Caller,type Invocation,type Outcome,type Tool } from './tools'
@@ -27,26 +29,34 @@ export const toolCost=(tools:Tool[])=>tools.length ? 128+Buffer.byteLength(JSON.
 
 // The provider finishes the step before we even parse proposed actions.
 // This iterator produces one terminal event for the original answer card.
-export async function* toolReply(tools:FunctionTools,plan:ToolPlan,connections:Connections,
-  attempt:Attempt,input:Input[],signal:AbortSignal,guard:()=>void):AsyncGenerator<StreamEvent> {
-  const { route,attemptId }=attempt
-  const caller={ ...plan.caller,attempt:attemptId }
+export async function* toolReply(tools:FunctionTools,plan:ToolPlan|undefined,connections:Connections,
+  attempt:Attempt,input:Input[],signal:AbortSignal,guard:()=>void,session?:ServiceSession):AsyncGenerator<StreamEvent> {
+  const { attemptId }=attempt
+  const route=session?.route ?? attempt.route
+  const definitions=session?.tools ?? plan?.tools
+  check(definitions,'toolAccess')
+  const caller=plan && { ...plan.caller,attempt:attemptId }
+  const verify=()=>{guard();if(plan)tools.verify(plan)}
   const history:Step[]=[]
   const ids=new Set<string>()
-  let count=0
+  let count=0,media=false
   for (;;) {
-    tools.verify(plan)
-    if (!history.length) {
+    verify()
+    if (!history.length && plan && caller) {
       const live=await tools.list(caller,signal)
       check(plan.tools.every(t=>live.some(v=>v.name===t.name)),'toolAccess')
     }
-    tools.verify(plan)
+    verify()
     signal.throwIfAborted()
-    if (measureContext(input,route)+toolCost(plan.tools)+Buffer.byteLength(JSON.stringify(history))+history.length*128>inputBudget(route))
+    if (measureContext(input,route)+toolCost(definitions)+Buffer.byteLength(JSON.stringify(history))+history.length*128>inputBudget(route))
       return yield { kind:'end',status:'incomplete',failure:'toolBudget' }
     let text=''
+    const browserEpoch=session?.browserEpoch?.()
+    const offset=history.reduce((n,h)=>n+h.text.length,0)
     let end:Extract<StreamEvent,{ kind:'end' }>|undefined
-    for await (const event of connections.stream(route,input,signal,{ tools:plan.tools,history },()=>{ guard(); tools.verify(plan) })) {
+    for await (const event of connections.stream(route,input,signal,{ tools:definitions,history },verify)) {
+      if(event.result?.files?.length)media=true
+      if(offset && event.result?.sources?.length)event.result={...event.result,sources:offsetSources(event.result.sources,offset)}
       if (event.kind==='end') { end=event; break }
       text+=event.text
       yield event
@@ -63,17 +73,26 @@ export async function* toolReply(tools:FunctionTools,plan:ToolPlan,connections:C
       if (call.id) ids.add(call.id)
     }
     tools.step(id,attemptId,history.length,calls)
-    if (!calls.length) return yield text.trim() ? end : { kind:'end',status:'incomplete',failure:'empty' }
+    if (!calls.length) return yield text.trim() || media ? end : { kind:'end',status:'incomplete',failure:'empty' }
+    if(end.result)yield {kind:'text',text:'',result:end.result}
     const outputs:string[]=[]
     for (const [ordinal,call] of calls.entries()) {
       signal.throwIfAborted()
-      guard()
-      tools.verify(plan)
+      verify()
       let result:string|undefined
-      try {
-        const args=JSON.parse(call.arguments)
-        const operation=id+'-'+ordinal
-        const request=invocation.parse({ name:call.name,operation,args })
+      const operation=id+'-'+ordinal
+      if(session){
+        check(definitions.some(t=>t.name===call.name),'toolAccess')
+        let args:unknown
+        try{args=JSON.parse(call.arguments)}catch{check(false,'toolSchema')}
+        yield {kind:'text',text:'',result:{activity:['Calling '+call.name]}}
+        const outcome=await session.send(call.name,args,operation,{browserEpoch})
+        verify()
+        if(outcome.result?.files?.length)media=true
+        if(outcome.result)yield {kind:'text',text:'',result:outcome.result}
+        result=outcome.text
+      }else if(caller)try {
+        const request=invocation.parse({ name:call.name,operation,args:JSON.parse(call.arguments) })
         const outcome=await tools.invoke(caller,request,signal)
         if (outcome.status==='success') result=outcome.text
       } catch { /* Return a safe, associated error to the same model. */ }

@@ -21,7 +21,7 @@ export function applyChange(snapshot: Snapshot, change: Change): Snapshot {
   if (!isOpen(message.status) && !(snapshot.live?.saveFailed && snapshot.live.attemptId === change.attemptId)) return snapshot
   const messages = snapshot.messages.slice()
   messages[index] = {
-    ...message, text: change.text, status: change.status, ...(change.restricted && { restricted:true }),
+    ...message, results:change.results, text: change.text, status: change.status, ...(change.restricted && { restricted:true }),
     generation: { ...message.generation, reportedModel: change.reportedModel, failure: change.failure }
   }
   return {
@@ -314,7 +314,8 @@ export function useWorkspace() {
       }
       // AI summaries always stop for source approval or final review, even
       // when entered from Send, Enter, Retry or a node shortcut.
-      if (mode === 'preview' || (!reviewed && (hasSummary || data.recall?.review || (remote && data.agent) || data.runtime))) {
+      if (mode === 'preview' || (!reviewed && (hasSummary || data.recall?.review || (remote && data.agent) || data.runtime ||
+        data.route.routing?.choices.some(s=>s.state==='service'||(s.source!=='native' && s.state==='unavailable'))))) {
         setPreview({ request, data })
         return false
       }

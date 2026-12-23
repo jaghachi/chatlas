@@ -8,6 +8,7 @@ import type { DebateInput,Debate } from '../src/core/debate'
 import { disposition,privateInput,rollup } from '../src/core/rounds'
 import { DebateCoordinator } from '../src/main/debate'
 import { Participants } from '../src/main/participants'
+import { SettingsStore } from '../src/main/storage/settings'
 import { ToolGateway } from '../src/main/tools/gateway'
 import type { SQLiteStore } from '../src/main/storage'
 import { pending,route,temporary } from './helpers'
@@ -53,7 +54,8 @@ function fixture(t:TestContext,count=4,parallel=false) {
     return { ...route,model,context:config.context,capabilities:{ defaultContext:config.context,streaming:true } }
   }
   const finished=Array.from({length:5},()=>Array.from({length:count},()=>Promise.withResolvers<void>()))
-  async function *stream(_route:Route,input:readonly Input[],signal:AbortSignal):AsyncGenerator<StreamEvent> {
+  async function *stream(currentRoute:Route,input:readonly Input[],signal:AbortSignal):AsyncGenerator<StreamEvent> {
+    assert.equal(currentRoute.routing,undefined,'a peer cannot inherit Direct chat services')
     const { marker,peer,round }=task(input)!
     calls.push({ marker,input })
     config.onCall?.(marker)
@@ -422,4 +424,20 @@ test('Canvas-04 · a debate can review ordered prompt quotes without saving draf
     assert.doesNotMatch(body,/A1 base|U1 base|NEVER_SIBLING/)
   }
   assert.deepEqual(store.graphState(id).materials.find(m=>m.id===run.cardId)!.sources,[])
+})
+
+
+test('Private peer rounds keep their five-round limit without picking up desktop globals',async t=>{
+  const {store,id,launch,coordinator,calls}=fixture(t,2)
+  const settings=new SettingsStore(store)
+  const service={id:'9'.repeat(64),family:'browser' as const,name:'Shared browser',execution:'desktop' as const,
+    destination:'desktop',account:'guest',usage:'local'}
+  settings.change({op:'tools',chat:id,provider:null,revision:0,choices:{browser:{kind:'service',id:service.id,
+    permission:'automatic'}}},{state:'idle'},[service])
+  const ref=await launch()
+  await coordinator.settled(ref.id)
+  inspect(coordinator.view(ref),2)
+  assert.equal(calls.length,10)
+  assert.doesNotMatch(JSON.stringify(calls),/Shared browser|chatlas_browser/)
+  assert.equal(store.library.db.prepare('SELECT count(*) n FROM invocations').get()!.n,0)
 })

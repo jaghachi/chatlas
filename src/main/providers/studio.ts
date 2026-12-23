@@ -1,3 +1,4 @@
+import { chatFunctions } from './functionCalls'
 import { protectCredential } from './framing'
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -22,6 +23,7 @@ function profile(port = 8888, available = false): Profile {
 }
 
 export class Studio implements StudioConnection {
+  readonly functions=true
   private changing = false
   private loading = false
   private replies = 0
@@ -204,7 +206,7 @@ export class Studio implements StudioConnection {
     return (await this.inspect(model)).route
   }
 
-  async *stream(route: Route, messages: readonly Input[], signal: AbortSignal, _tools?:ToolRound, guard?:()=>void): AsyncGenerator<StreamEvent> {
+  async *stream(route: Route, messages: readonly Input[], signal: AbortSignal, round?:ToolRound, guard?:()=>void): AsyncGenerator<StreamEvent> {
     check(!this.changing, 'studioBusy')
     this.replies++
     try {
@@ -218,12 +220,21 @@ export class Studio implements StudioConnection {
       const reasoning = !effort ? {} : caps.booleanEfforts?.includes(effort)
         ? { enable_thinking: effort === 'true' }
         : { reasoning_effort: effort, ...(gate && { enable_thinking: true }) }
+      const wanted=route.routing?.required
+      const server=wanted==='code'?'python':wanted==='shell'?'terminal':wanted==='search'?'web_search':undefined
+      check(!round || caps.tools,'toolAccess')
+      check(!wanted || server && !round && caps.hosted?.includes(wanted) &&
+        route.routing?.native.length===1 && route.routing.native[0]===wanted,'toolAccess')
+      // Studio's server loop and OpenAI-compatible function forwarding are
+      // mutually exclusive. A scoped server job can expose only one tool.
+      const extra=round && chatFunctions(round)
       yield* protectCredential(studioChat(session.port, session.key, identifier, {
-        model: identifier, messages, stream: true, stream_options: { include_usage: true }, max_tokens: options?.limit,
+        model:identifier,messages:extra?[...messages,...extra.history]:messages,tools:extra?.tools,stream:true, stream_options: { include_usage: true }, max_tokens: options?.limit,
         temperature: options?.temperature, top_p: options?.topP, top_k: options?.topK,
         ...reasoning,
-        enable_tools: false, enabled_tools: [], max_tool_calls_per_message: 0
-      }, signal), session.key, 'studioStream')
+        enable_tools:!!server,enabled_tools:server?[server]:[],max_tool_calls_per_message:server?1:0,
+        ...(server && {auto_heal_tool_calls:false})
+      },signal,round,server), session.key, 'studioStream')
     } catch (error) {
       if (error instanceof Fault) throw error
       throw new Fault('disconnected')

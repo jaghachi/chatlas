@@ -13,7 +13,8 @@ interface Protection {
   decryptString(value: Buffer): string
 }
 
-type Credential = { kind:'desktop';profileId:string; key:string }
+type Credential = {kind:'web';profileId:'ollama-web';key:string}
+  | { kind:'desktop';profileId:string; key:string }
   | { kind: 'apiKey'; profileId: string; key: string }
   | { kind:'developer';profileId:string;provider:import('../../core/developer').Vendor;key:string;workspace?:string }
   | { kind: 'studio'; profileId: 'unsloth'; port: number; key: string }

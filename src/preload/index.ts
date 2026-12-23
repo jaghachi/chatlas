@@ -8,6 +8,20 @@ function operation<K extends Method>(method: K) {
 const bridge: ChatlasBridge = {
   execution:operation('execution'),
   runtime:operation('runtime'),
+  resultResource:operation('resultResource'),
+  browser:operation('browser'),
+  subscribeBrowser(listener) {
+    const receive=(_event:IpcRendererEvent,value:import('../core/browser').BrowserEvent)=>listener(value)
+    ipcRenderer.on('chatlas:browser',receive)
+    return ()=>{ipcRenderer.off('chatlas:browser',receive)}
+  },
+  toolSettings:operation('toolSettings'),
+  review:operation('review'),
+  subscribeReviews(listener) {
+    const receive=()=>listener()
+    ipcRenderer.on('chatlas:reviews',receive)
+    return ()=>{ ipcRenderer.off('chatlas:reviews',receive) }
+  },
   authorizeDesktop:operation('authorizeDesktop'),
   planRefresh: operation('planRefresh'),
   runRefresh: operation('runRefresh'),

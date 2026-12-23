@@ -315,3 +315,84 @@ test('Ollama reuses validated cached thinking only for the same model digest', a
   assert.equal(disabled.capabilities?.reasoning, 'unsupported')
   assert.equal(disabled.capabilities?.efforts, undefined)
 })
+
+test('Tool-enabled Ollama requests recheck the local digest before dispatch and reject duplicate action IDs',async t=>{
+  const {store}=temporary(t)
+  const requested:string[]=[]
+  let digest=valid.digest
+  const ollama=new Ollama(async(path)=>{
+    requested.push(path)
+    if(path==='/api/tags')return chunks(JSON.stringify({models:[{...valid,digest}]}))
+    if(path==='/api/show')return chunks(JSON.stringify({...details,capabilities:['completion','tools'],serving_context_length:8192}))
+    if(path==='/api/ps')return chunks(JSON.stringify({models:[]}))
+    return chunks(token('literal {"tool_calls":[]}')+'\n'+end('stop'))
+  })
+  const connections=new Connections(store,ollama)
+  const selected=await connections.resolve('ollama',valid.name)
+  const tools=[{name:'lookup',description:'Read',inputSchema:{type:'object'}}]
+  const events=await collect(connections.stream(selected,[],signal(),{tools,history:[]}))
+  assert.equal(events[0]?.kind,'text')
+  assert.ok(requested.every(path=>['/api/tags','/api/ps','/api/show','/api/chat'].includes(path)))
+  digest='c'.repeat(64)
+  await assert.rejects(collect(connections.stream(selected,[],signal(),{tools,history:[]})),{issue:'changed'})
+  assert.equal(requested.filter(p=>p==='/api/chat').length,1)
+  const call={id:'same',function:{name:'lookup',arguments:{}}}
+  await assert.rejects(collect(parseOllama(chunks(token('',{tool_calls:[call,call]})+'\n'+end('stop')),{tools})),{issue:'tool'})
+})
+
+test('Ollama online services require an explicit selection, independent key and scoped permission',async t=>{
+  const {ToolRouter}=await import('../src/main/tools/router')
+  const {ToolGateway}=await import('../src/main/tools/gateway')
+  const {OllamaWeb}=await import('../src/main/tools/ollamaWeb')
+  const {Vault}=await import('../src/main/credentials/vault')
+  const {id,store}=temporary(t)
+  const key='ollama-test-fixture'
+  const vault=new Vault('',{isEncryptionAvailable:()=>false,getSelectedStorageBackend:()=>'',
+    encryptString:()=>{throw Error()},decryptString:()=>{throw Error()}})
+  const urls:string[]=[]
+  const web=new OllamaWeb(store,vault,async(url,init)=>{
+    urls.push(url)
+    assert.equal(new Headers(init.headers).get('Authorization'),'Bearer '+key)
+    assert.deepEqual(JSON.parse(String(init.body)),{query:'one',max_results:5})
+    return Response.json({results:[{url:'https://one.example/article?sig=private-signed',content:'Answer',title:'One'}]})
+  })
+  const connections=new Connections(store,{functions:true,async inspect(){return {...route,
+    capabilities:{tools:true,runtimeContext:32000}}},async models(){return [route.model]},async *stream(_r,_msg,_s,round){
+    if(round && !round.history.length){
+      yield {kind:'end',status:'completed',calls:[{id:'lookup',name:'chatlas_search',arguments:'{"query":"one"}'}]}
+      return
+    }
+    if(round){
+      assert.match(round.history[0]!.outputs[0]!,/Answer/)
+      assert.doesNotMatch(round.history[0]!.outputs[0]!,/private-signed/)
+    }
+    yield {kind:'text',text:round?'Used external result':'Offline'}
+    yield {kind:'end',status:'completed'}
+  }})
+  let allow=false
+  const gateway=new ToolGateway(store)
+  const router=new ToolRouter(store,connections,gateway,()=>({state:'idle'}),async()=>({allow}),undefined,web)
+  const turns=new Turns(store,connections,()=>{},gateway,undefined,router)
+  t.after(()=>{turns.shutdown();gateway.close()})
+  const send=async(body:import('../src/core/contracts').TurnRequest)=>{
+    const preview=await turns.preview(body)
+    const answer=await turns.start({...body,stamp:preview.stamp,operationId:randomUUID()})
+    await t.waitFor(()=>assert.equal(turns.busy,false))
+    return store.read(id).messages.find(m=>m.id===answer.answerId)!
+  }
+  const prefs=router.act({op:'web',chat:id,revision:0,key})
+  assert.equal(prefs.web?.connected,true)
+  assert.ok(!JSON.stringify(prefs).includes(key))
+  assert.equal((await send(request(id))).text,'Offline')
+  const search=prefs.services.find(s=>s.family==='search')!
+  const req={...request(id,null,'Only local'),nodeSettings:{choices:{search:{id:search.id,kind:'service',permission:'ask'}}}} as const
+  assert.equal((await send(req)).generation?.failure,'toolDenied')
+  assert.equal(urls.length,0)
+  allow=true
+  assert.equal((await send(req)).results?.sources.length,1)
+  const stamp=(await turns.preview(req)).stamp
+  router.act({op:'web',chat:id,revision:prefs.revision,key:null})
+  await assert.rejects(turns.start({...req,stamp,operationId:randomUUID()}),{issue:'changed'})
+  assert.deepEqual(urls,['https://ollama.com/api/web_search'])
+  assert.equal(web.status().connected,false)
+})

@@ -1,3 +1,7 @@
+import { browserAction } from '../../core/browser'
+import { resultAction } from '../../core/results'
+import { settingsAction,nodeSettings } from '../../core/routing'
+import { reviewAction } from '../../core/reviews'
 import { debateInput,runControl,runRef,launchDebate,extractDebate,saveExcerpt,debateAction } from '../../core/debate'
 import { developerKey } from '../../core/developer'
 import { targetSettings,tuningInput,versionRef,definitionChange,findDefinitions,groupCheck,agentCard,compareStop } from '../../core/agents'
@@ -63,6 +67,10 @@ function validateIds(ids: unknown) {
 export function validate<K extends Method>(method: K, value: unknown): asserts value is Requests[K]['input'] {
   switch (method) {
     case 'execution': return check(value===undefined)
+    case 'resultResource':return check(resultAction.safeParse(value).success)
+    case 'browser': return check(browserAction.safeParse(value).success)
+    case 'toolSettings': return check(settingsAction.safeParse(value).success)
+    case 'review': return check(reviewAction.safeParse(value).success)
     case 'runtime': return check(z.enum(['status','choose','recheck','disconnect']).safeParse(value).success)
     case 'authorizeDesktop': return check(z.strictObject({ confirmed:z.literal(true),
       profileId:z.enum(['ollama','lmstudio']).optional(),model:z.string().min(1).max(512).optional() }).safeParse(value).success)
@@ -271,8 +279,10 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       const registered = typeof value === 'object' && value && 'profileId' in value && !builtinProfileId(value.profileId)
       record(value, ['conversationId','targetId','action','text','model','profileId',
         ...(method === 'start' ? ['operationId','stamp', ...(registered ? ['confirmed'] : [])] : [])],
-        ['contextIds','summaryIds','tuning','materials','recall','agent','runtime','placement','sourceOrder','draftSources',...(method === 'start' ? ['shared'] : [])])
+        ['contextIds','summaryIds','tuning','materials','recall','agent','runtime','nodeSettings','placement','sourceOrder','draftSources',...(method === 'start' ? ['shared'] : [])])
       if ('shared' in value) check(value.shared === true)
+      if ('nodeSettings' in value)check(!('agent' in value) && nodeSettings.safeParse(value.nodeSettings).success &&
+        ('runtime' in value || !(value.nodeSettings as {run?:unknown}).run),'toolAccess')
       if ('runtime' in value) check(!('agent' in value) && z.strictObject({kind:z.literal('codex'),
         scope:z.string().regex(/^[a-f0-9]{64}$/),discovery:uid}).safeParse(value.runtime).success,'runtimeUnavailable')
       if ('agent' in value) check(agentUse.safeParse(value.agent).success)

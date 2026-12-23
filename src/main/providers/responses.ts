@@ -1,5 +1,9 @@
+import { generateImage,imageModel } from './media'
+import { ResponseTools,responseOptions } from './responseTools'
+import type { Ask } from '../../core/reviews'
+import type { Routing } from '../../core/routing'
 import type { ToolRound } from '../../core/toolLoop'
-import { ResponseCalls,responseFunctions } from './functionCalls'
+import { ResponseCalls } from './functionCalls'
 import { protectCredential, sse } from './framing'
 import type { StreamEvent } from '../../core/connections'
 import type { Input, Issue, Tuning } from '../../core/contracts'
@@ -45,15 +49,19 @@ function failure(value: unknown, plan: boolean, status?: number, sentEffort = fa
     case 'insufficient_quota':
     case 'billing_hard_limit_reached': return 'quota'
     case 'rate_limit_exceeded':
+    case 429:
     case 'rate_limit_error': return 'rate'
     case 'model_not_found':
     case 'model_not_available':
     case 'model_not_supported': return 'cloudModel'
     case 'context_length_exceeded': return 'budget'
+    case 'overloaded_error':
     case 'server_error': return 'cloudBusy'
     case 'content_filter':
     case 'content_policy_violation': return 'refused'
   }
+  if(code==='authentication_error')return 'keyInvalid'
+  if(code==='permission_error')return 'apiDenied'
   if (status === 401) return plan ? 'signIn' : 'keyInvalid'
   if (status === 403) return plan ? 'planUnsupported' : 'apiDenied'
   if (status === 404) return 'cloudModel'
@@ -68,21 +76,21 @@ async function accepted(response: Response, plan: boolean, sentEffort = false) {
   throw new Fault(failure(body, plan, response.status, sentEffort))
 }
 
-function visible(output: unknown) {
+function visible(output: unknown,hosted:ResponseTools) {
   check(Array.isArray(output), 'cloudStream')
   let text = ''
   let refused = false
   let tool = false
   for (const item of output) {
     check(object(item), 'cloudStream')
-    if (item.type === 'reasoning') continue
+    if (item.type === 'reasoning'||hosted.accepts(item.type)) continue
     if (item.type !== 'message') { tool = true; continue }
     check(item.role === 'assistant' && Array.isArray(item.content), 'cloudStream')
     for (const part of item.content) {
       check(object(part), 'cloudStream')
       if (part.type === 'output_text' && typeof part.text === 'string') text += part.text
-      else if (part.type === 'refusal' && typeof part.refusal === 'string') {
-        text += part.refusal
+      else if (part.type==='refusal' && (typeof part.refusal==='string' || hosted.ctx.endpoint==='grok' && typeof part.text==='string')) {
+        text += String(part.refusal ?? part.text)
         refused = true
       } else throw new Fault('cloudStream')
     }
@@ -96,7 +104,9 @@ function safeText(value: unknown): asserts value is string {
 
 const maxTextBytes = 4 * 1024 * 1024
 
-async function* events(body: ReadableStream<Uint8Array>, plan: boolean, sentEffort: boolean, token: string,functions=false): AsyncGenerator<StreamEvent> {
+export async function* responseEvents(body: ReadableStream<Uint8Array>,hosted:ResponseTools,sentEffort=false,functions=false):AsyncGenerator<StreamEvent> {
+  const {token,endpoint}=hosted.ctx
+  const plan=endpoint==='plan'
   const pending=functions ? new ResponseCalls(token,plan) : undefined
   let text = ''
   let bytes = 0
@@ -111,6 +121,8 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean, sentEffo
       reportedModel = response.model
     }
     pending?.add(event)
+    const progress=hosted.add(event)
+    if(progress)yield {kind:'text',text:'',reportedModel,result:{activity:[progress]}}
     switch (event.type) {
       case 'response.output_text.delta':
       case 'response.refusal.delta':
@@ -125,7 +137,7 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean, sentEffo
         if (!plan) break
         // Plan streams can leave response.output empty. Keep only the visible
         // snapshot of each item until the terminal event confirms the result.
-        const item = visible([event.item])
+        const item = visible([event.item],hosted)
         refused ||= item.refused
         tool ||= item.tool
         if (!item.text) break
@@ -155,7 +167,7 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean, sentEffo
             if (!completed && text.startsWith(snapshot)) snapshot = undefined
           }
         } else if (completed || output !== undefined) {
-          const final = visible(output)
+          const final = visible(output,hosted)
           snapshot = final.text
           refused ||= final.refused
           tool ||= final.tool
@@ -168,22 +180,32 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean, sentEffo
           if (snapshot.length > text.length) yield { kind: 'text', text: snapshot.slice(text.length), reportedModel }
           text = snapshot
         }
-        const structured = completed && !refused ? pending?.finish(output) : undefined
+        const result=await hosted.finish(response,completed && !refused)
+        const structured = completed && !refused ? pending?.finish(output,hosted.accepts) : undefined
+        if(hosted.failed){
+          yield {kind:'end',status:'incomplete',failure:'toolUnavailable',reportedModel,...result}
+          return
+        }
+        if(hosted.approvals.length){
+          check(!structured?.calls.length && !tool && !refused && completed,'tool')
+          yield {kind:'end',status:'completed',reportedModel,...result}
+          return
+        }
         if (structured?.calls.length) {
-          yield { kind:'end',status:'completed',reportedModel,...structured }
+          yield { kind:'end',status:'completed',reportedModel,...structured,...result }
           return
         }
         if (tool) {
-          yield { kind: 'end', status: 'incomplete', failure: 'tool', reportedModel }
+          yield { kind: 'end', status: 'incomplete', failure: 'tool', reportedModel,...result }
           return
         }
         const reason = object(response.incomplete_details) ? response.incomplete_details.reason : null
         const issue = refused || reason === 'content_filter' ? 'refused'
           : !completed ? (reason === 'max_output_tokens' ? 'length' : 'reason')
-          : !text.trim() ? 'empty' : undefined
+          : !text.trim() && !result.result?.files?.length && !(hosted.ctx.routing?.required && result.result?.sources?.length) ? 'empty' : undefined
         const inputTokens = object(response.usage) && positive(response.usage.input_tokens)
         yield { kind: 'end', status: issue ? 'incomplete' : 'completed', failure: issue, reportedModel,
-          ...(inputTokens && { inputTokens }) }
+          ...(inputTokens && { inputTokens }),...result }
         return
       }
       // Lifecycle events and hidden reasoning never become visible text.
@@ -193,7 +215,7 @@ async function* events(body: ReadableStream<Uint8Array>, plan: boolean, sentEffo
 }
 
 export class Responses {
-  constructor(private readonly transport: Transport = fetch) {}
+  constructor(private readonly transport: Transport = fetch,private readonly ask?:Ask) {}
 
   async models(token: string, signal: AbortSignal, plan = false) {
     return (await this.discover(token, signal, plan)).choices
@@ -221,33 +243,71 @@ export class Responses {
       query = '?after=' + encodeURIComponent(cursor)
     }
     const excluded: Exclusion[] = []
-    const choices = plan ? planModels({ models: rows }, excluded) : apiModels({ data: rows }, excluded)
+    const images=plan?[]:[...new Set(rows.flatMap(row=>object(row) && typeof row.id==='string' && imageModel('openai',row.id,row)?[row.id]:[]))]
+    const choices = plan ? planModels({ models: rows }, excluded) : apiModels({ data: rows }, excluded).filter(c=>!images.includes(c.id))
     // A malformed catalog might reflect the submitted credential in a
     // normally public field. Never persist or forward reflected secrets.
-    if (token.length >= 10) check(!JSON.stringify([choices, excluded]).includes(token), 'malformedCatalog')
-    return { choices, excluded, returned: rows.length }
+    if (token.length >= 10) check(!JSON.stringify([choices, excluded,images]).includes(token), 'malformedCatalog')
+    return { choices, excluded:excluded.filter(row=>!images.includes(row.id)),images, returned: rows.length }
   }
 
-  async *stream(token: string, model: string, input: readonly Input[], signal: AbortSignal, plan = false, tuning?: Tuning,round?:ToolRound) {
-    const extra=round && responseFunctions(round,plan)
-    // Exactly one fetch, with explicit history. Do not replay an uncertain POST.
-    const response = await request(this.transport, API + '/responses', {
-      method: 'POST', signal,
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ model, input: [...input.map(({ role, content }) =>
-        ({ role: plan && role === 'system' ? 'developer' : role, content })),...(extra?.history ?? [])], stream: true, store: false,tools:extra?.tools,
-        reasoning: tuning?.effort ? { effort: tuning.effort } : undefined,
-        ...(!plan && { max_output_tokens: tuning?.limit, temperature: tuning?.temperature, top_p: tuning?.topP }) })
-    }, 10 * 60_000)
-    const sentEffort = Boolean(tuning?.effort)
-    await accepted(response, plan, sentEffort)
-    // The ChatGPT plan route can omit Content-Type on a valid SSE response.
-    // An explicit incompatible type is still an error on either route.
-    const type = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
-    if (!response.body || (type !== 'text/event-stream' && !(plan && type === undefined))) {
-      await discardBody(response)
-      throw new Fault('cloudStream')
+  image(profile:import('../../core/contracts').Profile,model:string,prompt:string,token:string,signal:AbortSignal,guard:()=>void){
+    check(profile.destination===API && profile.provider==='openai','profile')
+    return generateImage(this.transport,profile,model,prompt,{Authorization:'Bearer '+token},token,
+      signal,guard,response=>accepted(response,false))
+  }
+
+  async *stream(token:string,model:string,input:readonly Input[],signal:AbortSignal,plan=false,tuning?:Tuning,round?:ToolRound,
+      routing?:Routing,guard?:()=>void,origin=plan?'ChatGPT sign-in':'OpenAI API'):AsyncGenerator<StreamEvent>{
+    const endpoint=plan?'plan':'openai'
+    const {options,history}=responseOptions(endpoint,round,routing)
+    const messages:unknown[]=[...input.map(({role,content})=>({role:plan && role==='system'?'developer':role,content})),...history]
+    const authorized=new Set<string>(),seen=new Set<string>()
+    let offset=0
+    // A second POST is only a continuation with a reviewed MCP response.
+    // Stop on transport ambiguity. Never replay a previous approval.
+    for(;;){
+      const hosted=new ResponseTools({endpoint,origin,signal,token,transport:this.transport,routing,
+        ask:this.ask,guard,authorized,seen,offset})
+      signal.throwIfAborted()
+      guard?.()
+      try{
+        const response=await request(this.transport,API+'/responses',{
+          method:'POST',signal,
+          headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'text/event-stream'},
+          body:JSON.stringify({model,input:messages,stream:true,store:false,...options,
+            reasoning:tuning?.effort?{effort:tuning.effort}:undefined,
+            ...(!plan && {max_output_tokens:tuning?.limit,temperature:tuning?.temperature,top_p:tuning?.topP})})
+        },600_000)
+        await accepted(response,plan,!!tuning?.effort)
+        // Some valid plan streams have no Content-Type header.
+        const type=response.headers.get('content-type')?.split(';',1)[0]?.trim().toLowerCase()
+        if(!response.body || type!=='text/event-stream' && !(plan && type===undefined)){
+          await discardBody(response)
+          throw new Fault('cloudStream')
+        }
+        const events=responseEvents(response.body,hosted,!!tuning?.effort,!!round)
+        for await(const event of protectCredential(events,token)){
+          signal.throwIfAborted()
+          if(event.kind==='text'){
+            offset+=event.text.length
+            yield event
+            continue
+          }
+          if(authorized.size)throw new Fault('toolUncertain')
+          if(!hosted.approvalOutput){
+            yield event
+            return
+          }
+          check(event.status==='completed' && !event.failure,'cloudStream')
+          yield {kind:'text',text:'',result:event.result}
+        }
+      }catch(error){
+        if(authorized.size)throw new Fault('toolUncertain')
+        throw error
+      }
+      check(hosted.approvalOutput && seen.size<8,'cloudStream')
+      messages.push(...await hosted.review(hosted.approvalOutput))
     }
-    yield* protectCredential(events(response.body, plan, sentEffort, token,!!round), token)
   }
 }

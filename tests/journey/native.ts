@@ -7,7 +7,7 @@ import { choose,direct,environment,field,review } from '../runtimeHarness'
 // Start with the ordinary blank renderer. Both placement and attachment use
 // hit-tested pointer input. Only the system dialogs and the CLI are doubles.
 export async function nativeJourney(t:TestContext) {
-  const {app,page,dir,db,rows,log,service,scenario,close}=await environment(t)
+  const {page,dir,db,rows,log,service,scenario,close}=await environment(t)
   const text='Only in this editor'
   const run='Plan a reading corner'
   const note='Keep the west wall clear'
@@ -43,19 +43,18 @@ export async function nativeJourney(t:TestContext) {
     await page.locator('.manual-wire').waitFor()
     assert.equal(await page.locator('dialog[open]').count(),0)
     scenario('approvals')
-    await app.evaluate(({dialog})=>{
-      const seen:string[]=[]
-      dialog.showMessageBox=async(first:Electron.MessageBoxOptions|Electron.BaseWindow,second?:Electron.MessageBoxOptions)=>{
-        const options=second ?? first as Electron.MessageBoxOptions
-        if(options.defaultId!==0 || options.cancelId!==0 || options.buttons?.[0]!=='Deny' ||
-          !options.detail?.includes('public.txt') || /SECRET|never execute/.test(options.detail))throw Error('Unsafe approval prompt')
-        seen.push(options.message)
-        if(seen.length!==1)throw Error('Unexpected permission review')
-        return {response:1,checkboxChecked:false}
-      }
-    })
     await choose(second)
     await review(page,'Fresh thread',second)
+    const decision=page.locator('dialog.decision')
+    // The malformed file request and unregistered dynamic tool are denied
+    // without asking. Explicitly decline each broader grant in the desktop.
+    for(const text of [/never execute/,/"network"/,/"fileSystem"/,/"write"/]){
+      await decision.locator('pre').filter({hasText:text}).waitFor()
+      assert.doesNotMatch(await decision.innerText(),/SECRET_TOOL_BODY/)
+      await button(page,'Deny').click()
+    }
+    await decision.getByText(/public\.txt/).waitFor()
+    await button(page,'Allow this turn').click()
     await t.waitFor(()=>assert.equal(rows()[1]?.status,'completed'))
     await t.waitFor(async()=>assert.equal(await cards.count(),1))
     await settleCanvas(page)

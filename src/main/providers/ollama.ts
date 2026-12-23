@@ -120,6 +120,8 @@ export async function* parseOllama(chunks: AsyncIterable<Uint8Array>, body?: obj
     check(!remote(record), 'remote')
     check(typeof record.done === 'boolean', 'stream')
     if (typeof record.model === 'string' && localName(record.model.replace(/:local$/, ''))) {
+      if(body && 'tools' in body && 'model' in body && typeof body.model==='string')
+        check(record.model.replace(/:local$/,'')===body.model.replace(/:local$/,''),'changed')
       reportedModel = record.model
     }
     const message = record.message
@@ -140,7 +142,8 @@ export async function* parseOllama(chunks: AsyncIterable<Uint8Array>, body?: obj
     } else check(record.done, 'stream')
     if (record.done) {
       const inputTokens = positive(record.prompt_eval_count)
-      const usage = inputTokens ? { inputTokens } : {}
+      const usage = {...(inputTokens && {inputTokens}),...(positive(record.eval_count) &&
+        {result:{usage:{requests:1,input:inputTokens,output:positive(record.eval_count)}}})}
       if (record.done_reason === 'stop') yield { kind: 'end', status: 'completed', reportedModel, ...usage,...(calls.length && { calls }) }
       else yield {
         kind: 'end', status: 'incomplete', reportedModel, ...usage,
@@ -238,12 +241,17 @@ export class Ollama implements Provider {
     return this.describe(entry, await this.running())
   }
 
-  async *stream(route: Route, messages: readonly Input[], signal: AbortSignal,round?:ToolRound) {
+  async *stream(route: Route, messages: readonly Input[], signal: AbortSignal,round?:ToolRound,guard?:()=>void) {
     check(route.profile.destination === LOCAL.destination && route.profile.id === LOCAL.id, 'profile')
     const level = route.tuning?.effort
     const caps = route.capabilities && freshReasoning(route.capabilities, Date.now())
     const sendLevel = level && caps?.reasoning === 'configurable' && caps.efforts?.includes(level) &&
       caps.reasoningIdentity === route.digest
+    if(round){
+      check(caps?.tools,'toolAccess')
+      signal.throwIfAborted()
+      guard?.()
+    }
     const extra=round && ollamaFunctions(round)
     const body = {
       model: localRef(route.model), messages:extra ? [...messages,...extra.history] : messages, stream: true,

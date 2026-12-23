@@ -570,3 +570,50 @@ test('project data search, correction and per-draft recall share the exact seria
     assert.equal(service.requests.length,2)
   } finally { await close() }
 })
+
+test('Both global tool settings survive restart, resetting one leaves the other and no review or provider calls are made',async t=>{
+  const root=temporaryProfile(t)
+  const server=await stub(t)
+  for(const previous of [false,true]){
+    const {page,close}=await desktop(root)
+    try{
+      await page.getByRole('meter').first().waitFor()
+      await button(page,'Settings').click()
+      await button(page,'Connections').click()
+      await button(page,'Configure tools').click()
+      const dialog=page.getByRole('dialog',{name:'Tool services'})
+      const browser=dialog.getByLabel('Interactive browser service',{exact:true})
+      const permission=dialog.getByLabel('Interactive browser permission',{exact:true})
+      const save=async()=>{
+        await dialog.getByRole('button',{name:'Save choices'}).click()
+        await dialog.waitFor({state:'detached'})
+        await button(page,'Configure tools').click()
+      }
+      if(!previous){
+        await browser.selectOption({label:'Chatlas browser'})
+        assert.equal(await permission.inputValue(),'ask')
+        await permission.selectOption('session')
+        await save()
+      }
+      await t.waitFor(async()=>assert.equal(await permission.inputValue({timeout:500}),'session'))
+      await dialog.getByRole('button',{name:'Provider global'}).click()
+      await dialog.getByLabel('Provider',{exact:true}).selectOption('codex')
+      assert.equal(await browser.inputValue(),previous?'disabled':'')
+      if(!previous){
+        await browser.selectOption('disabled')
+        await save()
+      }else{
+        await dialog.getByRole('button',{name:'Global override'}).click()
+        await dialog.getByRole('button',{name:'Reset to inherit'}).click()
+        await save()
+        assert.equal(await browser.inputValue(),'')
+        await dialog.getByRole('button',{name:'Provider global'}).click()
+        await dialog.getByLabel('Provider',{exact:true}).selectOption('codex')
+        assert.equal(await browser.inputValue(),'disabled')
+      }
+      await dialog.getByRole('button',{name:'Cancel'}).click()
+      await button(page,'Done').click()
+      assert.equal(server.requests.length,0)
+    }finally{await close()}
+  }
+})
