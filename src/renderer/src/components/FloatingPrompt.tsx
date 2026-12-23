@@ -39,7 +39,7 @@ function Editor({id,data}:NodeProps<FloatingNode>) {
   const caps=catalog?.capabilities?.[model] ?? {}
   const tuning=validTuning(caps,p.tuning)
   const budget=modelBudget(caps,isLocal(catalog?.profile),tuning.context,tuning.limit)
-  const inspection=useBudget(catalog,model,w.snapshot?.live?-1:w.snapshot?.sequence,tuning)
+  const inspection=useBudget(p.kind==='chat'?catalog:undefined,model,w.snapshot?.live?-1:w.snapshot?.sequence,tuning)
   const changed=!!p.binding && p.binding!==catalog?.scope
   const budgetIssue=changed ? 'changed':!budget.context?'unknownBudget':inputBudget(budget)<minimumInput?'tuning':null
   function choose(provider:string,name:string) {
@@ -65,7 +65,7 @@ function Editor({id,data}:NodeProps<FloatingNode>) {
   }
   const parent=p.targetId && w.snapshot?.messages.find(m=>m.id===p.targetId)
   return <section className="draft-node floating-prompt nopan nowheel nodrag" ref={card} data-fixed={data.fixed}
-    data-active={c.drafts.active===id} aria-label="Unsent prompt" onFocusCapture={()=>c.drafts.focus(id)}>
+    data-active={c.drafts.active===id} aria-label={p.kind==='chat'?'Unsent prompt':'New card'} onFocusCapture={()=>c.drafts.focus(id)}>
     <Handle type="target" position={Position.Top} isConnectableStart={false}/>
     <NodeEditor id={id}>
       <div className="draft-heading">

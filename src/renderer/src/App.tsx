@@ -91,7 +91,8 @@ function App() {
   const parent = editing || retry ? path.at(-2) : selected
   const base: TurnRequest = {
     ...settings, ...contextFor(selection.promptId), conversationId: id, targetId, action,
-    text: answering ? '' : editing ? drafts[key] ?? '' : canvas.drafts.primary.text, model, profileId
+    text: answering ? '' : editing ? drafts[key] ?? '' :
+      canvas.drafts.primary.kind==='chat' ? canvas.drafts.primary.text : '', model, profileId
   }
 
   const agents=useAgents(library,scope,base,org)
@@ -180,7 +181,7 @@ function App() {
     if(result.status==='completed') {
       if((canvas.drafts.board.primary[pending.scope]?.text ?? drafts[pending.key])===pending.text){
         dismissDraft(pending.key)
-        canvas.drafts.reset(pending.scope)
+        canvas.drafts.reset(pending.scope,true)
         setRecalls(prev=>{const next={...prev};delete next[pending.scope];return next})
       }
     } else if(selectedId===pending.answer) {
@@ -197,7 +198,7 @@ function App() {
       return
     }
     if (turn.action !== 'answer') dismissDraft(turn.targetId ?? turn.conversationId)
-    canvas.drafts.reset()
+    canvas.drafts.reset(scope,turn.action!=='answer')
     if (turn.recall) setRecall()
     if (turn.agent) agents.clear()
   }

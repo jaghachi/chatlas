@@ -45,8 +45,8 @@ function Cards({ canvas:c }: { canvas:Canvas }) {
         <input type="checkbox" aria-label={'Select '+c.label(p.id)} disabled={!!p.archived || !!p.sending} checked={c.picked.includes(p.id)} onChange={()=>c.toggle(p.id)}/>
         <span>{c.label(p.id)}</span>
         {p.archived?<button onClick={()=>c.drafts.batch([p.id],'restore')}>Restore prompt</button>:
-          <><button onClick={()=>c.locate(p.id)}>Locate prompt</button>
-          <button disabled={!!p.sending} onClick={()=>c.connect({source:p.id,target:c.drafts.active===p.id?draftId:c.drafts.active})}>Link prompt</button></>}
+          <><button onClick={()=>c.locate(p.id)}>{p.kind==='chat'?'Locate prompt':'Locate card'}</button>
+          {p.kind==='chat' && <button disabled={!!p.sending} onClick={()=>c.connect({source:p.id,target:c.drafts.active===p.id?draftId:c.drafts.active})}>Link prompt</button>}</>}
       </div>)}
       {!c.items.size && <p>Create a card or read a document to start. Nothing is sent when you browse.</p>}
       {rows.length > limit && <button onClick={() => more(limit + 60)}>Show more</button>}
@@ -58,7 +58,7 @@ function Cards({ canvas:c }: { canvas:Canvas }) {
           · {l.kind} · {l.enabled ? 'Enabled' : 'Disabled'}</button>)}</details>}
     </div>
     <footer><span>{c.picked.length} selected · Ctrl+click cards or use the list</span>
-      <button onClick={()=>{c.close();c.spawn(c.viewpoint.current({width:500,height:260}))}}>New prompt</button>
+      <button onClick={()=>{c.close();c.newPrompt()}}>New prompt</button>
       <button onClick={() => c.pick([])}>Clear selection</button>
       <button className="primary" onClick={() => c.synthesize(c.picked)}>Summarize into new node</button></footer>
   </>

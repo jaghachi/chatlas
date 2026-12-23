@@ -128,7 +128,7 @@ export function useCanvasGestures(work:Canvas,local:(p:Point)=>Point,cards:Bound
       }
       void w.wire(from,to,d.old).catch(w.failed)
     } else if(!d.old && !d.reverse && pane(hit)) {
-      if (!w.drafts.prompt(d.from) && !w.eligible(d.from)) { w.say('This card cannot supply context.');return }
+      if (w.drafts.prompt(d.from)?.kind!=='chat' && !w.eligible(d.from)) { w.say('This card cannot supply context.');return }
       w.spawn(local(point),[d.from])
     }
   }

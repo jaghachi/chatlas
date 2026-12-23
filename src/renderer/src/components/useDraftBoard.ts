@@ -77,7 +77,10 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
   function activateBranch() {
     focus(draftId)
     arrive('')
-    if(session.board.primary[scope]?.closed) changeEntry(draftId,{...emptyEntry})
+    if(session.board.primary[scope]?.closed) {
+      const data=session.board
+      write({...data,primary:{...data.primary,[scope]:emptyEntry}})
+    }
     if (session.mainThrough === session.promptOrder) return
     session.mainThrough=session.promptOrder
     render()
@@ -146,12 +149,14 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
         const primary={...session.board.primary}
         for(const key of Object.keys({...item.before.primary,...item.after.primary})) {
           if(item.before.primary[key]===item.after.primary[key]) continue
-          if(state.primary[key]) primary[key]=state.primary[key]
+          const entry=state.primary[key]
+          if(!!entry?.closed===!!primary[key]?.closed) continue
+          if(entry) primary[key]=entry
           else delete primary[key]
         }
         return {...state,primary,prompts:state.prompts.map(p=>{
-        const now=live.get(p.id)
-        return now ? {...now,position:p.position,size:p.size,archived:p.archived}:p
+          const now=live.get(p.id)
+          return now ? {...now,position:p.position,size:p.size,archived:p.archived}:p
         })}
       }
       const before=restore(item.before),after=restore(item.after)
@@ -307,11 +312,11 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     focus(to)
   }
   function cut(ids:Set<string>,saved?:Graph) { write(unlink(session.board,ids),true,saved) }
-  function reset(key=scope) {
+  function reset(key=scope,consume=false) {
     const inputs={...session.board.inputs}
     const primary={...session.board.primary}
     delete inputs[key]
-    delete primary[key]
+    if(consume) delete primary[key]
     session.undo=[];session.redo=[]
     write({...session.board,inputs,primary},false)
   }
@@ -392,6 +397,18 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
   const links=useMemo<LocalLink[]>(()=>[draftId,...placements.map(p=>p.id)]
     .flatMap(target=>(board.inputs[keyFor(target,scope)] ?? []).filter(s=>!s.inherited).map(s=>({...s,target}))),
     [board.inputs,placements,scope])
+  // An empty editor may feed a different branch or an archived draft whose
+  // wires aren't currently drawn. Confirm before detaching those inputs too.
+  const linked=useMemo(()=>{
+    const ids=new Set<string>()
+    for(const [target,list] of Object.entries(board.inputs)) {
+      for(const source of list) if(!source.inherited) {
+        ids.add(source.source)
+        ids.add(target===scope?draftId:target)
+      }
+    }
+    return ids
+  },[board.inputs,scope])
   function valid(source:string,target:string,old?:LocalLink|Link,kind=old?.kind ?? 'context') {
     if (source===target) return 'A card cannot link to itself.'
     if(board.inputs[keyFor(target,scope)]?.some(s=>s.source===source && !s.inherited && s.id!==old?.id)) return 'This input is already connected.'
@@ -403,7 +420,7 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     }
     return ''
   }
-  const main=useMemo(()=>inputs(draftId),[session,scope,board,view,question,working,graph,items,path,w.saveView])
-  return {active,focus,arrival,arrive,board,placements,inputId,activateBranch,main,primary,closed,changeEntry,discard,inputs,create,update,prompt,move,links,valid,connect,cut,reset,started,batch,
+  const main=useMemo(()=>inputs(draftId),[session,scope,board.inputs,board.prompts,view,question,working,graph,items,path,w.saveView])
+  return {active,focus,arrival,arrive,board,placements,inputId,activateBranch,main,primary,closed,changeEntry,discard,inputs,create,update,prompt,move,links,linked,valid,connect,cut,reset,started,batch,
     history,undo:!!step(true) || !!graph?.undo,redo}
 }

@@ -17,6 +17,7 @@ export function SelectionToolbar({work:w,align}:{work:Canvas;align:()=>void}) {
   const picked=w.picked
   if (picked.length<2) return null
   const sources=picked.filter(w.eligible)
+  const explorable=picked.filter(id=>w.eligible(id) || w.drafts.prompt(id)?.kind==='chat')
   const editable=picked.filter(id=>w.graph?.cards[id] || w.drafts.prompt(id))
   const copies=editable.filter(id=>{
     const item=w.items.get(id)
@@ -73,8 +74,7 @@ export function SelectionToolbar({work:w,align}:{work:Canvas;align:()=>void}) {
       <button className="primary" disabled={!sources.length} onClick={()=>merge(false)}>Merge Summary</button>
       <button className="wide-action" disabled={!sources.length || !sources.some(id=>editable.includes(id))}
         onClick={()=>merge(true)}>Merge &amp; Delete</button>
-      <button onClick={()=>w.newPrompt(picked.filter(id=>w.eligible(id)||w.drafts.prompt(id)))}
-        disabled={!sources.length && !picked.some(id=>w.drafts.prompt(id))}><GitBranch/>Explore</button>
+      <button onClick={()=>w.newPrompt(explorable)} disabled={!explorable.length}><GitBranch/>Explore</button>
       <button ref={trigger} aria-expanded={open} aria-controls="selection-menu" onClick={()=>show(!open)}>More<ChevronDown/></button>
       <button aria-label="End canvas action" onClick={w.clear}><X/></button>
       {open && <div className="selection-menu" id="selection-menu" role="group" aria-label="More selection actions">

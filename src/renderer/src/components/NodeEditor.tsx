@@ -28,10 +28,11 @@ export function NodeEditor({ id, children }: { id:string; children:ReactNode }) 
   const body = useRef<HTMLDivElement>(null)
   const [saving, lock] = useState(false)
   const [error, report] = useState('')
-  const busy = saving || c.workspace.working || !!c.workspace.snapshot?.live
+  const busy = saving || c.workspace.working || (main && !!c.workspace.snapshot?.live)
   const members = kind === 'frame' ? c.picked.filter(key => c.graph?.cards[key]) : []
-  const linked = drafts.links.some(link => link.source === id || link.target === id)
-  const canSave = kind === 'frame' ? !!title.trim() : !!text.trim() && text.length <= (kind === 'reviewer' ? 4000 : 200000)
+  const linked = drafts.linked.has(id)
+  const limit = kind === 'reviewer' ? 4000 : 200000
+  const canSave = text.length <= limit && (kind === 'frame' ? !!title.trim() : !!text.trim())
   const changed = useRef(false)
   useLayoutEffect(() => {
     if (!changed.current && drafts.arrival !== id) return
@@ -58,7 +59,8 @@ export function NodeEditor({ id, children }: { id:string; children:ReactNode }) 
       if (kind === 'document') c.workspace.applyGraph(c.chat,graph)
       drafts.discard(id,graph)
       c.clear()
-      if (main) c.workspace.snapshot && c.reveal(graph.activity[0]!.affected[0]!)
+      const saved = graph.activity[0]?.affected[0]
+      if (main && saved) c.reveal(saved)
       c.say(names[kind] + ' saved')
     } catch (err) { report(issues[publicIssue(err)]) }
     finally { lock(false) }
@@ -76,7 +78,8 @@ export function NodeEditor({ id, children }: { id:string; children:ReactNode }) 
             drafts.changeEntry(id,{kind:type})
           }}>{names[type]}</button>)}
       </div>
-      <NodeTrash label={main ? 'Delete chat node' : 'Delete node'} disabled={busy}
+      <NodeTrash label={main && kind === 'chat' ? 'Delete chat node' : 'Delete node'} disabled={busy}
+        description="This deletes the draft and detaches its connections. Undo will restore both."
         immediate={!text && !title && !linked} onDelete={() => c.deleteNode(id)}/>
     </div>
     <div className="draft-scroll" ref={body}>
@@ -103,9 +106,9 @@ export function NodeEditor({ id, children }: { id:string; children:ReactNode }) 
                 kind === 'reviewer' ? 'Review criteria' : 'Write here…'}
               disabled={saving} onChange={e => drafts.changeEntry(id,{text:e.target.value})}/>
             <div className="node-save">
-              <span>{kind === 'frame' ? 'Group '+members.length+' selected material cards' :
+              <span>{text.length > limit ? 'Limit of '+limit.toLocaleString()+' characters' :
+                kind === 'frame' ? members.length ? 'Selected cards to group · '+members.length : 'Select material cards to group them.' :
                 kind === 'reviewer' ? text.length.toLocaleString()+' / 4,000 characters' :
-                text.length > 200000 ? 'Limit of 200,000 characters' :
                 kind === 'instruction' ? 'Enable this instruction when attaching it to a draft.' :
                 kind === 'link' ? 'Reference only. No page will be fetched.' : 'Unattached cards use no context.'}</span>
               <button className="primary" type="submit" disabled={busy || !canSave}>

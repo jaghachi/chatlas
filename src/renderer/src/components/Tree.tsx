@@ -106,13 +106,13 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     actions.current.select(id)
     setFocus(n => n + 1)
   }, [])
-  const [peek,setPeek] = useState<{ id: string; read: boolean; viewport: NonNullable<View['viewport']> }>()
+  const [peek,setPeek] = useState<{ id: string; read: boolean; removed: boolean; viewport: NonNullable<View['viewport']> }>()
   const count = messages.length
   const prompts=work.drafts.placements
   const inputId = work.drafts.inputId
-  const closed = work.drafts.closed && showTree && !work.workspace.snapshot?.live
+  const closed = work.drafts.closed && !work.workspace.snapshot?.live
   const materials = graph?.materials
-  const virtual = count + (materials?.length ?? 0) > 150
+  const virtual = count + (materials?.length ?? 0) + prompts.length > 150
   const showing = showTree && (count > 0 || !!materials?.length)
   const concealed = useMemo(() => {
     // A hidden selection needs a visible minimap anchor. Follow the same
@@ -139,6 +139,15 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
   const byId = useMemo(() => new Map(messages.map(m => [m.id, m])), [messages])
   const path = useMemo(() => new Set(ancestry(byId, selectedId).map(m => m.id)), [selectedId, count])
   const [measurements, setMeasurements] = useState<Map<string, Size>>(new Map())
+  // Repeatedly placing and discarding editors should not retain their
+  // measurements for the lifetime of the conversation window.
+  useLayoutEffect(() => {
+    setMeasurements(previous => {
+      if (previous.size <= count + prompts.length + (materials?.length ?? 0) + 1) return previous
+      const present = new Set(prompts.map(p=>p.id))
+      return new Map([...previous].filter(([id])=>id===draftId || byId.has(id) || graph?.cards[id] || present.has(id)))
+    })
+  }, [prompts,materials,count])
   const onNodesChange = useCallback((changes: NodeChange<CanvasNode>[]) => {
     const dimensions = changes.filter(change => change.type === 'dimensions')
     if (dimensions.length) setMeasurements(previous => {
@@ -172,10 +181,10 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     if (!hidden.size && !graph?.hiddenMessages?.length && !closed) return visible
     const result = new Set(visible)
     for (const id of hidden.keys()) result.delete(id)
-    for (const id of graph?.hiddenMessages ?? []) if (peek?.id!==id) result.delete(id)
+    for (const id of graph?.hiddenMessages ?? []) if (!peek?.removed || peek.id!==id) result.delete(id)
     if (closed) result.delete(draftId)
     return result
-  },[visible,hidden,graph?.hiddenMessages,peek?.id,closed])
+  },[visible,hidden,graph?.hiddenMessages,peek?.id,peek?.removed,closed])
   function visibleId(id: string | null) {
     while (id && !visible.has(id)) id = byId.get(id)?.parentId ?? null
     return id
@@ -230,15 +239,12 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     // A material can replace the branch composer in place. Leave room for
     // both when the user opens the composer again.
     const at=result.get(draftId)!
-    if (materials?.some(card => {
-      const box=graph?.cards[card.id]?.box
-      return box && box.x===at.x && box.y===at.y
-    })) {
+    if (!closed && Object.values(graph?.cards ?? {}).some(({box,archived})=>!archived && box.x===at.x && box.y===at.y)) {
       result.delete(draftId)
       result.set(draftId,placeMaterial(at,sizes.get(draftId)!,result,sizes))
     }
     return result
-  }, [prompts,coords, tree, visible, view.positions, draft.position, showing, anchor, parentId, sizes, defaults.spacing, graph?.cards,view.collapsed])
+  }, [prompts,coords, tree, visible, view.positions, draft.position, showing, anchor, parentId, sizes, defaults.spacing, graph?.cards,view.collapsed,closed])
 
   const [undo, setUndo] = useState<Pick<View, 'positions' | 'draft' | 'viewport'>>()
   const camera = useRef<{ mode: 'manual' | 'follow' | 'fit' | 'center'; target?: string }>(
@@ -416,7 +422,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
 
   function locate(id: string, read = false) {
     if (!flow) return
-    setPeek({ id, read, viewport: peek?.viewport ?? flow.getViewport() })
+    setPeek({ id, read, removed:!!graph?.hiddenMessages?.includes(id), viewport: peek?.viewport ?? flow.getViewport() })
     camera.current = { mode:'center', target:id }
     setJump(value => value + 1)
   }
@@ -438,7 +444,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
   function centerInput() {
     center(inputId)
     if (inputId === draftId) {
-      if(closed) work.drafts.activateBranch()
+      if (closed) work.drafts.activateBranch()
       focusInput()
     }
     else work.drafts.arrive(inputId)

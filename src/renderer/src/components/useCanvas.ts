@@ -115,7 +115,7 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
   function open(id: string) { setInspect(id); setPanel('Inspect') }
   function locate(id: string) { close(); show(); setJump({ id }) }
   function create() {
-    close();endMode();show()
+    close();endMode()
     reveal(drafts.create(viewpoint.current({width:500,height:300}),[],null,'note'))
   }
   function connect(link: Cable = {}) { setMode(undefined); setCable(link); setPanel('Connect') }
@@ -167,7 +167,7 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
     const input:MaterialRef|string=fixed?{id:source,revision:fixed,fixed:true}:source
     newPrompt([target,input],parent)
   }
-  function reveal(id:string) {setJump({id,reveal:true})}
+  function reveal(id:string) {show();setJump({id,reveal:true})}
   function newPrompt(from:(string|MaterialRef)[]=[],parent:string|null=null) {
     reveal(spawn(viewpoint.current({width:500,height:300}),from,parent))
   }
