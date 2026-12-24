@@ -123,9 +123,13 @@ test('overlapping minimap markers keep the input anchored and the selection insi
 test('subtree checkboxes group interleaved children, excluding failed answers and the fixed prompt', () => {
   const messages = [null,'0','0','1','2','3','4'].map((parentId, i) =>
     ({ id: String(i), parentId, status: i === 6 ? 'failed' : 'completed' } as Message))
-  const selection: Selection = { ids: new Set(['1','3']), promptId: '0', disabled: false,
+  const selection: Selection = { ids: new Set(['1','3']), promptId: '0', disabled: false, currentPath: false, fullText: new Set(),
     pinned: new Set(), summaries: new Set(), auto: true, summaryMode: 'extract', pin() {}, setAuto() {}, setSummaryMode() {},
-    change: (ids, summaries) => { selection.ids = ids!; selection.summaries = summaries ?? new Set() } }
+    change: (ids, summaries, fullText) => {
+      selection.ids = ids!
+      selection.summaries = summaries ?? new Set()
+      selection.fullText = fullText ?? new Set()
+    } }
   const rows = contextRows(messages, selection)
   assert.deepEqual(rows.map(r => r.message.id), ['0','1','3','5','2','4','6'])
   assert.deepEqual(rows.slice(0, 2).map(r => [r.size, r.checked, r.total]), [[7,2,5],[3,2,3]])
@@ -134,11 +138,18 @@ test('subtree checkboxes group interleaved children, excluding failed answers an
   setChecked(selection, rows.slice(1, 1 + rows[1]!.size).map(r => r.message), false)
   assert.deepEqual([...selection.ids], ['2','4'])
   selection.pinned = new Set(['2'])
-  setChecked(selection, messages, true, true)
+  setChecked(selection, messages, true, 'summary')
   assert.deepEqual([...selection.summaries].sort(), ['1','3','4','5'])
-  assert.equal(contextRows(messages, selection)[0]!.summarized, 4)
+  setChecked(selection, [messages[1]!], true, 'full')
+  assert.deepEqual([...selection.fullText], ['1'])
+  assert.deepEqual([...selection.summaries].sort(), ['3','4','5'])
+  assert.ok(selection.ids.has('1'))
   setChecked(selection, [messages[3]!], false)
   assert.equal(selection.summaries.has('3'), false)
+  assert.deepEqual([...selection.fullText], ['1'])
+  setChecked(selection, messages, true, 'auto')
+  assert.equal(selection.fullText.size, 0)
+  assert.equal(selection.summaries.size, 0)
   setChecked(selection, messages, false)
   assert.deepEqual([...selection.ids], ['2'])
   assert.equal(selection.summaries.size, 0)

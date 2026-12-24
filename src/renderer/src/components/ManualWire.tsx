@@ -15,7 +15,7 @@ export function wireLabel(w:Canvas,l:Wire) {
   const {sourceHandle,targetHandle}=framePorts(l,w.frames)
   if(sourceHandle) return sourceHandle==='pull'?'Pull input':'Frame output'
   if(targetHandle) return targetHandle==='publish'?'Set output':'Frame input'
-  if('summary' in l && l.summary) return 'Summary input'
+  if('summary' in l && l.summary==='summary') return 'Summary input'
   if('ref' in l && l.ref?.instruction) return 'Instruction'
   if(item && 'kind' in item && ['summary','excerpt'].includes(item.kind)) return item.kind==='summary'?'Reviewed summary':'Excerpt'
   if(!item && !w.eligible(l.source)) return 'Pending'

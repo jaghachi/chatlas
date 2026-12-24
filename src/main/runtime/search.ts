@@ -38,7 +38,7 @@ export function searchOnce(open:()=>AgentRuntime & {connect:(path:string)=>Promi
       const {profileId,model,conversationId,runtime:previous}=plan.request
       check(state==='ready' && discovery && previous && catalog?.scope===previous.scope,'runtimeUnavailable')
       const input:RuntimePlan={
-        request:{profileId,model,conversationId,targetId:null,text:query,action:'continue',runtime:{...previous,discovery}},
+        request:{profileId,model,conversationId,targetId:null,text:query,action:'continue',runtime:{kind:'codex',scope:previous.scope,discovery}},
         settings:{sandbox:'read-only',approval:'untrusted',reviewer:'user',search:plan.settings?.search},
         messages:[{id:null,role:'user',content:query}],grant:randomUUID()
       }

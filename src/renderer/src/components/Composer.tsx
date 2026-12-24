@@ -1,11 +1,13 @@
 import { ServiceButton } from './ServiceDialog'
 import { RuntimePicker,RunContext } from './RuntimePicker'
+import { useCodexCommands } from './CodexCommands'
 import { reasoningState } from '../../../core/capabilities'
 import { AgentContext,UseAgentButton } from './AgentUse'
-import { useContext,useState, type RefObject } from 'react'
+import { useContext,useState, type ReactNode, type RefObject } from 'react'
 import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, Eye, KeyRound, LoaderCircle, Pencil, RefreshCw, Server, Settings2, Square, UserRound, X } from 'lucide-react'
 import { isLocal, issues, type ContextBudget, type Issue, type TurnRequest } from '../../../core/contracts'
-import { ContextMeter } from './ContextMeter'
+import { ContextMeter, useDraftPlan } from './ContextMeter'
+import { AutomaticSummaries } from './ContextPicker'
 import type { Workspace } from '../workspace'
 import { Controls } from './Controls'
 import type { Organization } from '../organization'
@@ -15,6 +17,7 @@ import { connectionName as labelFor } from '../preferences'
 import { StudioSwitch } from './StudioControls'
 
 interface Props {
+  children: ReactNode
   unresolved?:boolean
   recallActive?:number
   org: Organization
@@ -30,7 +33,7 @@ interface Props {
   submit: (mode: 'preview' | 'send',turn:TurnRequest) => void
 }
 
-export default function Composer({ unresolved, recallActive, org, workspace, input, request, budget, budgetIssue, setText, cancelEdit, retry, submit:dispatch, openSettings }: Props) {
+export default function Composer({ children, unresolved, recallActive, org, workspace, input, request, budget, budgetIssue, setText, cancelEdit, retry, submit:dispatch, openSettings }: Props) {
   const { issue,control,setIssue,working,profiles,chooseConnection }=workspace
   const agents=useContext(AgentContext)
   const run=useContext(RunContext)!.forPrompt(request)
@@ -53,6 +56,7 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
   const connectionName = profile ? labelFor(profile) : plan ? 'ChatGPT OAuth' : 'Unavailable connection'
   const modelName = catalog?.names?.[model] ?? (studio && model ? 'Unavailable model' : model)
   const answering = request.action === 'answer'
+  const commands=useCodexCommands(run,input,answering?'':request.text,setText,working || !!live)
   const fileOnly=answering&&workspace.snapshot?.messages.some(m=>m.id===request.targetId&&m.contentKind==='attachment')
   const editing = request.action === 'edit'
   const reasoning=reasoningState(catalog?.capabilities?.[model] ?? {})
@@ -61,7 +65,7 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
   const hub=workspace.host?.mode==='hub'
   // A revoked saved revision can still be checked against the owner to
   // explain its status. Never send unresolved input or serialize a blank quote.
-  const previewBlocked = fileOnly || !workspace.connected || missing || working || !!live || (!answering && !request.text.trim()) ||
+  const previewBlocked = commands.active || fileOnly || !workspace.connected || missing || working || !!live || (!answering && !request.text.trim()) ||
     request.draftSources?.some(source=>!source.text.trim())
   const blocked = unresolved || previewBlocked
   const limited = profile?.planState === 'limited'
@@ -74,10 +78,13 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
     notice === 'signInAccount' || notice === 'signInDenied')
   const manage = !local && (!profile?.available || notice === 'keyInvalid' || notice === 'apiDenied')
   const label = answering ? (retry ? 'Retry' : 'Answer again') : (editing ? 'Edit and send' : 'Send')
-  return <div className="composer-area">
+  const estimate = run.request ?? agents?.estimate ?? request
+  const allowance = native ? run.budget : budget
+  const draft = useDraftPlan(workspace.snapshot, estimate, missing ? undefined : allowance)
+  const composer = <div className="composer-area">
     {hub && <div className="hub-host" role="status"><Server size={14}/>{workspace.connected ? 'Running on '+workspace.host?.label : 'Hub disconnected · draft kept on this device'}</div>}
     {unresolved && <div className="notice" role="alert">Unresolved input · Fill the linked prompt or update or detach the unavailable source.</div>}
-    {native && <RuntimePicker run={run} locked={working || !!live}/>}
+    {native && <RuntimePicker run={run} locked={working || !!live} panel={commands.panel}/>}
     {live?.activity && <div className="notice" role="status">{live.activity}</div>}
     {live?.queued && <div className="notice" role="status">Waiting for provider quota…</div>}
     {live?.saveFailed && <div className="notice" role="alert">
@@ -98,9 +105,10 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
       <span>Refresh models to resume with {connectionName}.</span><button onClick={refresh}>Load models</button>
     </div>}
     {!native && studio && catalog?.studio && <StudioSwitch workspace={workspace} catalog={catalog} model={model}/>}
-    {!missing && workspace.snapshot && <ContextMeter recallActive={recallActive} snapshot={workspace.snapshot} request={run.request ?? agents?.estimate ?? request} projectOnly={!native && agents?.active?.identity.memory==='project'} budget={native?run.budget:budget}
+    {!missing && workspace.snapshot && <ContextMeter draft={draft} recallActive={recallActive} snapshot={workspace.snapshot} request={estimate} projectOnly={!native && agents?.active?.identity.memory==='project'} budget={allowance}
       disabled={working} review={() => submit('preview')}/>}
     <div className="composer">
+      {commands.menu}
       {editing && <div className="edit-heading">
         <Pencil size={14}/> Editing as a new branch
         <button onClick={cancelEdit}>Cancel edit</button>
@@ -109,9 +117,11 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
         {fileOnly ? issues.attachmentPrompt : retry ? 'Retry the original prompt without using the partial reply.' : 'Send this prompt again with the selected context.'}
       </div> : <textarea
         ref={input} rows={1} value={request.text} aria-label={editing ? 'Edit prompt' : 'Message'}
-        placeholder={editing ? 'Edit your prompt…' : 'Type a message…'} readOnly={working}
-        onChange={e => setText(e.target.value)}
+        placeholder={native ? (run.plan?'Describe what to plan…':'Message Codex or type / for commands') : editing ? 'Edit your prompt…' : 'Type a message…'} readOnly={working}
+        {...commands.inputProps}
+        onChange={e => commands.change(e.target.value)}
         onKeyDown={event => {
+          if(commands.keyDown(event))return
           if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault()
             if (!blocked) submit('send')
@@ -157,7 +167,8 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
           title={reasoning === 'configurable' ? 'Reasoning effort · ' + (request.tuning?.effort ?? 'Provider default') : 'Model settings'}>
           {reasoning === 'configurable' ? request.tuning?.effort ?? 'Default' : 'Tune'}
         </button></>}
-        {!request.agent && run.preferences.active && <ServiceButton run={run} profile={profile} disabled={working || !!live}/>}
+        {!request.agent && run.preferences.active && <ServiceButton run={run} profile={profile} disabled={working || !!live}
+          open={commands.service} show={commands.showService}/>}
         <button className="context" title="Preview context" aria-label="Preview context"
           disabled={previewBlocked} onClick={() => submit('preview')}><Eye/><span>Preview context</span></button>
         {live && !live.saveFailed
@@ -178,4 +189,8 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
     {controls && <Controls org={org} workspace={workspace} pinned={request.agent && { profileId,model }} close={() => setControls(false)}/>}
     {settings && <ConnectionsDialog workspace={workspace} initial={settings} close={() => setSettings(undefined)}/>}
   </div>
+  return <>
+    <AutomaticSummaries value={draft?.automatic}>{children}</AutomaticSummaries>
+    {composer}
+  </>
 }

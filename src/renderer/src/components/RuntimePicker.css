@@ -7,6 +7,19 @@
 .run-top svg { width:15px; height:15px; color:var(--accent); }
 .run-spacer { flex:1; }
 .run-top button,.composer-tools .runtime-direct { padding:4px; font-size:12px; color:var(--accent); gap:4px; }
+.run-top .run-mode { padding:3px 7px; border:var(--line); border-radius:8px; }
+.run-top .run-mode[aria-pressed=true] { background:var(--tint); border-color:var(--accent); font-weight:600; }
+.composer:has(.codex-commands) { position:relative; }
+.codex-commands { position:absolute; bottom:calc(100% + 4px); inset-inline:0; z-index:3; overflow:hidden;
+  border:var(--line); border-radius:12px; background:var(--raised); box-shadow:0 6px 22px #07122820; }
+.codex-options { position:relative; max-height:140px; overflow:auto; overscroll-behavior:contain; padding:4px; }
+.codex-options:empty { display:none; }
+.codex-options button { display:grid; width:100%; grid-template-columns:100px auto; justify-content:stretch;
+  gap:8px; text-align:left; padding:7px 10px; font-size:12px; color:var(--secondary); }
+.codex-options strong { color:var(--text); font-weight:550; }
+.codex-options [aria-selected=true],.codex-options button:hover { background:var(--tint); }
+.codex-options [aria-selected=true] strong { color:var(--accent); }
+.codex-command-hint { padding:6px 12px; font-size:11px; background:var(--faint); color:var(--secondary); }
 .run-policy[open] { max-height:115px; overflow:auto; }
 .run-path,.run-policy { overflow:hidden; text-overflow:ellipsis; white-space:normal; overflow-wrap:anywhere; text-align:left; margin:5px 0; }
 .run-path summary,.run-policy summary { cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }

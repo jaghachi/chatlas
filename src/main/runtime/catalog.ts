@@ -5,17 +5,44 @@ import { cloudModelName,object,sensitiveModelText } from '../guards'
 import { configuration,digest,type Configuration } from './policy'
 export { digest } from './policy'
 import type { Stdio } from './stdio'
+import { modelMetadata,type Launch } from './launch'
 
+type ModelWindows=Map<string,Pick<Capabilities,'runtimeContext'|'maxContext'|'effectivePercent'>>
+type Source={file:string;cwd:string;launch?:Launch}
+
+// model/list owns account access, visibility, and model selection. The raw
+// catalog has the window sizes missing from that RPC. Keep only numeric facts
+// for the lifetime of this connection so review and dispatch agree.
+async function readWindows(source:Source):Promise<ModelWindows>{
+  const windows:ModelWindows=new Map()
+  const data=await modelMetadata(source.file,source.cwd,source.launch).catch(()=>null)
+  if(!object(data) || !Array.isArray(data.models))return windows
+  const seen=new Set<string>()
+  for(const row of data.models){
+    if(!object(row)||row.visibility!=='list'||!cloudModelName(row.slug))continue
+    if(seen.has(row.slug)){windows.delete(row.slug);continue}
+    seen.add(row.slug)
+    const runtimeContext=positive(row.default_context_window) ?? positive(row.context_window)
+    const maxContext=positive(row.max_context_window)
+    const percent=positive(row.effective_context_window_percent)
+    if(!runtimeContext || maxContext && runtimeContext>maxContext)continue
+    windows.set(row.slug,{runtimeContext,...(maxContext && {maxContext}),
+      ...(percent && percent<=100 && {effectivePercent:percent})})
+  }
+  return windows
+}
 
 export async function scopeFor(io:Stdio,cwd:string,file:string) {
   const config=await configuration(io,cwd)
   const {account}=await io.call('account/read',{refreshToken:false})
   check(object(account) && account.type==='chatgpt' && typeof account.email==='string' && account.email.trim(),'runtimeSignin')
   // No account email or credentials cross the process boundary to the UI.
-  return {scope:digest(['codex',file,cwd,account.email,account.accountId,account.workspaceId,account.planType,config.workspace]),config}
+  return {scope:digest(['codex',file,cwd,account.email,account.accountId,account.workspaceId ?? account.workspaceName,
+    account.planType,config.workspace]),config}
 }
-export type Discovery={catalog:Catalog;primary?:string;bindings:Map<string,string>}
-export async function list(io:Stdio,scope:string,config:Configuration):Promise<Discovery> {
+export type Discovery={catalog:Catalog;primary?:string;bindings:Map<string,string>;windows:ModelWindows}
+export async function list(io:Stdio,scope:string,config:Configuration,source?:Source|ModelWindows):Promise<Discovery> {
+  const windows:ModelWindows=source instanceof Map?source:source?await readWindows(source):new Map()
   const bindings=new Map<string,string>()
   const names:Record<string,string>=Object.create(null)
   const capabilities:Record<string,Capabilities>=Object.create(null)
@@ -35,10 +62,15 @@ export async function list(io:Stdio,scope:string,config:Configuration):Promise<D
       const preferred=reasoningLevels([raw.defaultReasoningEffort])?.[0]
       const defaultEffort=typeof config.effort==='string' && levels?.includes(config.effort)?config.effort:
         preferred && (!levels?.length || levels.includes(preferred))?preferred:undefined
+      const capacity=windows.get(model)
+      const runtimeContext=config.context ?? positive(raw.contextWindow) ?? capacity?.runtimeContext
+      const maxContext=positive(raw.maxContextWindow) ?? capacity?.maxContext
+      const percent=positive(raw.effectiveContextWindowPercent) ?? capacity?.effectivePercent
       const cap:Capabilities={
         reasoning:levels?.length?'configurable':defaultEffort?'fixed':'unknown',reasoningSource:'catalog',
         ...(levels?.length && {efforts:levels}),...(defaultEffort && {defaultEffort}),
-        ...((config.context ?? positive(raw.contextWindow)) && {runtimeContext:config.context ?? positive(raw.contextWindow)}),
+        ...(runtimeContext && {runtimeContext}),...(maxContext && {maxContext}),
+        ...(percent && percent<=100 && {effectivePercent:percent}),
         ...(positive(raw.maxOutputTokens) && {maxOutput:positive(raw.maxOutputTokens)}),
         streaming:true,inputs:['text'],outputs:['text'],routeVersion:'codex-app-server'
       }
@@ -59,5 +91,6 @@ export async function list(io:Stdio,scope:string,config:Configuration):Promise<D
   const catalog:Catalog={scope,profile:{id,label:'Codex',provider:'codex',destination:'OpenAI via local Codex',
     authorization:'oauth',account:'Codex account · '+scope.slice(0,8),usage:'Signed-in Codex plan usage',available:true},
     models:[...bindings.keys()],names,capabilities,issue:null,refreshedAt:Date.now()}
-  return {catalog,primary,bindings}
+  if(typeof config.model==='string' && bindings.has(config.model))primary=config.model
+  return {catalog,primary,bindings,windows}
 }

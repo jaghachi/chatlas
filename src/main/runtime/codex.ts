@@ -5,10 +5,10 @@ import type { AgentRuntime,RuntimeBinding,RuntimeEvent,RuntimePlan,RuntimePrevie
 import { check,Fault,publicIssue } from '../../core/errors'
 import { object } from '../guards'
 import { type Discovery,digest,list,scopeFor } from './catalog'
-import { ConfigurationIssue,discoverFeatures,effectivePolicy,threadOptions,type Configuration } from './policy'
+import { ConfigurationIssue,discoverFeatures,effectivePolicy,planMode,threadOptions,type Configuration } from './policy'
 import { describePolicy } from '../../core/runtime'
 import { Subagents,runtimeId as validId } from './subagents'
-import { History,itemStamp } from './history'
+import { History,itemStamp,planSuffix } from './history'
 import { launchServer,locateCodex,type Options,project } from './launch'
 import { untrusted } from '../tools/shared'
 import { searchOnce,searchOptions } from './search'
@@ -116,9 +116,11 @@ export class CodexRuntime implements AgentRuntime {
         params.item={id:item.id,type:item.type,status:item.status,
           ...(method==='item/completed' && {stamp:itemStamp(item),result:nativeResult(item)}),
           ...(item.type==='fileChange' && {changes:item.changes}),
-          ...(item.type==='agentMessage' && {text:item.text,phase:item.phase})}
+          ...(item.type==='agentMessage' && {text:item.text,phase:item.phase}),
+          ...(item.type==='plan' && method==='item/completed' && {text:item.text})}
       }
-    }else if(method==='thread/tokenUsage/updated')params.usage=nativeUsage(p.tokenUsage)
+    }else if(method==='error')params.willRetry=p.willRetry===true
+    else if(method==='thread/tokenUsage/updated')params.usage=nativeUsage(p.tokenUsage)
     else if(method==='item/agentMessage/delta')params.delta=p.delta
     else if((method==='turn/started'||method==='turn/completed') && object(p.turn)) {
       // Keep only the terminal status and the presence of an error. The
@@ -160,7 +162,8 @@ export class CodexRuntime implements AgentRuntime {
         const {io,scope,config}=connection
         io.close()
         connection=await open(config.references)
-        check(connection.scope===scope && connection.config.revision===config.revision,'runtimePolicy')
+        check(connection.scope===scope && connection.config.revision===config.revision &&
+          connection.config.registered===config.registered,'runtimePolicy')
       }
       const {io,version,scope,config}=connection
       this.config=config
@@ -168,14 +171,16 @@ export class CodexRuntime implements AgentRuntime {
       for(const server of config.native.servers)server.status=this.servers.get(server.name)
       const required=config.native.servers.find(s=>s.required && s.status==='failed')
       if(required)throw new ConfigurationIssue('Required MCP server '+required.name+' failed to start. Check its installation and sign-in, then recheck.')
-      const data=await list(io,scope,config)
+      const data=await list(io,scope,config,{file,cwd,launch:this.options.launch})
       check(this.io===io && !io.closed,'disconnected')
       if(!data.catalog.models.length){
         io.close()
         return this.record={state:'empty',workspace:cwd,version}
       }
       this.catalog=data
-      this.record={state:'ready',version,workspace:cwd,native:config.native,catalog:data.catalog,primary:data.primary,discovery:randomUUID()}
+      const missing=typeof config.model==='string' && config.model && !data.bindings.has(config.model)
+      this.record={state:'ready',version,workspace:cwd,native:config.native,catalog:data.catalog,primary:data.primary,discovery:randomUUID(),
+        ...(missing && {detail:'This Codex CLI did not list your configured model. Check the signed-in account and CLI version, then recheck or choose a listed model.'})}
     }catch(error){
       this.io?.close()
       const issue=publicIssue(error,'disconnected')
@@ -189,6 +194,7 @@ export class CodexRuntime implements AgentRuntime {
     const {catalog,discovery}=this.record
     const binding=this.catalog?.bindings.get(r.model)
     check(this.io && !this.io.closed && this.record.state==='ready' && catalog && binding && r.runtime?.kind==='codex' &&
+      (!r.runtime.plan || this.record.native?.capabilities.plan===true) &&
       r.runtime.scope===catalog.scope && r.runtime.discovery===discovery && r.profileId===catalog.profile.id && !r.agent,'runtimeUnavailable')
     const caps=catalog.capabilities![r.model]!
     return {model:r.model,modelLabel:catalog.names?.[r.model],profile:catalog.profile,capabilities:caps,efforts:caps.efforts,
@@ -232,8 +238,9 @@ export class CodexRuntime implements AgentRuntime {
     try{
       authorize()
       const {scope,config}=await scopeFor(io,cwd,this.file)
-      check(scope===request.runtime!.scope && config.revision===this.config?.revision,'runtimeUnavailable')
-      const refreshed=await list(io,scope,config)
+      check(scope===request.runtime!.scope && config.revision===this.config?.revision &&
+        config.registered===this.config.registered,'runtimeUnavailable')
+      const refreshed=await list(io,scope,config,this.catalog!.windows)
       check(refreshed.bindings.get(model)===attempt.route.digest,'runtimeUnavailable')
       check(digest(this.plan(input))===digest(preview),'changed')
       const method=preview.mode==='fresh'?'thread/start':'thread/'+preview.mode
@@ -263,18 +270,22 @@ export class CodexRuntime implements AgentRuntime {
       yield {kind:'activity',label:'Codex · '+access+' · '+ready.instructionSources.length+' instruction sources'}
       const prior=await this.history.verify(input,preview,thread,io)
       const confirmed=await scopeFor(io,cwd,this.file)
-      check(confirmed.scope===scope && confirmed.config.revision===config.revision,'runtimeUnavailable')
+      check(confirmed.scope===scope && confirmed.config.revision===config.revision &&
+        (confirmed.config.registered===config.registered || (preview.mode==='fresh' && !config.registered)),'runtimeUnavailable')
+      this.config.registered=confirmed.config.registered
       check(!this.config.native.servers.some(s=>s.required && s.status==='failed'),'runtimeUnavailable')
       authorize()
+      const effort=attempt.route.tuning?.effort
       const {turn}=await io.call('turn/start',{threadId:thread.id,cwd,model,...(search && {environments:[]}),
-        ...(attempt.route.tuning?.effort && {effort:attempt.route.tuning.effort}),
+        ...(effort && {effort}),...(preview.plan && {collaborationMode:planMode(model,effort)}),
         input:[{type:'text',text:preview.supplied,text_elements:[]}]})
       check(object(turn) && validId(turn.id) && turn.status==='inProgress' && turn.error===null && Array.isArray(turn.items),'runtimeProtocol')
       binding={threadId:thread.id,turnId:turn.id,conversationId:attempt.conversationId,attemptId:attempt.attemptId,
         promptId:attempt.promptId,answerId:attempt.answerId,branch:request.targetId}
       yield {kind:'thread',binding}
       const textById=new Map<string,string>(),finalized=new Set<string>()
-      let body='',media=false,searched=false
+      const plans:string[]=[]
+      let body='',planLength=0,media=false,searched=false
       let usage:Usage|undefined
       const seenRequests=new Set<string|number>(),calls=new Set<string>()
       const edits=new Map<string,unknown>(),workers=new Subagents(thread.id,cwd)
@@ -374,9 +385,13 @@ export class CodexRuntime implements AgentRuntime {
             return
           }
           if(p.turn.status==='failed'){complete=true;reusable=false;throw new Fault('runtimeFailed')}
-          check(p.turn.status==='completed' && p.turn.clean && p.turn.items && (body.trim() || media) && body.isWellFormed(),'runtimeProtocol')
+          const suffix=planSuffix(body,plans)
+          body+=suffix
+          check(p.turn.status==='completed' && p.turn.clean && p.turn.items && (body.trim() || media) &&
+            body.length<=8_000_000 && body.isWellFormed(),'runtimeProtocol')
           check(!search || searched,'toolUnavailable')
           authorize()
+          if(suffix)yield {kind:'text',text:suffix}
           complete=true
           if(reusable)this.history.remember(input,preview,binding,prior,body,[...items.values()])
           else this.history.clear()
@@ -384,7 +399,12 @@ export class CodexRuntime implements AgentRuntime {
           return
         }
         check(p.turnId===binding.turnId,'runtimeProtocol')
-        if(method==='error')throw new Fault('runtimeFailed')
+        if(method==='error'){
+          if(!p.willRetry)throw new Fault('runtimeFailed')
+          // The CLI owns the retry. Keep the original turn and never resend it.
+          yield {kind:'activity',label:'Codex is retrying the connection'}
+          continue
+        }
         if(method==='model/rerouted')throw new Fault('runtimeRerouted')
         let id:unknown,delta:unknown
         if(method==='item/agentMessage/delta'){
@@ -418,6 +438,15 @@ export class CodexRuntime implements AgentRuntime {
             check(typeof item.text==='string' && item.text.startsWith(partial),'runtimeProtocol')
             delta=item.text.slice(partial.length)
           }else{
+            // The CLI's plan deltas can differ from its final Markdown.
+            // Only publish the completed parent-turn item in native Plan mode.
+            if(preview.plan && item.type==='plan' && method==='item/completed'){
+              check(!finalized.has(item.id) && !textById.has(item.id) && typeof item.text==='string' &&
+                !item.text.includes('\0') && item.text.trim() && body.length+planLength+item.text.length<=8_000_000,'runtimeProtocol')
+              finalized.add(item.id)
+              plans.push(item.text)
+              planLength+=item.text.length+2
+            }
             if(item.type==='fileChange'){
               if(method==='item/started')edits.set(editId(item.id),item.changes)
               else edits.delete(editId(item.id))

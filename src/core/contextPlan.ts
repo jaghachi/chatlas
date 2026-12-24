@@ -9,16 +9,16 @@ import { inputBudget } from './capabilities'
 type Context = ReturnType<typeof buildContext>
 type Segment = { kind: 'branch' | 'older' | 'full'; nodes: Message[] }
 
-// Stop summaries at forks, gaps and pins. Even when two conversations
+// Stop summaries at forks, gaps and full-text messages. Even when two conversations
 // interleave in creation order, an excerpt can belong to only one branch.
 function segments(context: Context, cutoff: number) {
-  const { history, inputs, summaries, parentId } = context
+  const { history, fullText, summaries, parentId } = context
   const children = new Map<string | null, number>([[parentId, 1]])
   for (const m of history) children.set(m.parentId, (children.get(m.parentId) ?? 0) + 1)
   const tails = new Map<string, Segment>()
   const groups: Segment[] = []
   history.forEach((m, i) => {
-    const kind = summaries.has(m.id) ? 'branch' : i < cutoff && !inputs[i]!.pinned ? 'older' : 'full'
+    const kind = summaries.has(m.id) ? 'branch' : i < cutoff && !fullText.has(m.id) ? 'older' : 'full'
     const parent = m.parentId && tails.get(m.parentId)
     if (kind !== 'full' && parent && parent.kind === kind && children.get(m.parentId) === 1) {
       parent.nodes.push(m)
@@ -127,7 +127,7 @@ export function planContext(context: Context, budget: ContextBudget) {
   let cutoff = 0
   while (cutoff < keepRecent && needed > 0) {
     const input = context.inputs[cutoff++]!
-    if (!input.pinned && !context.summaries.has(input.id!)) needed -= inputCost(input)
+    if (!context.fullText.has(input.id!) && !context.summaries.has(input.id!)) needed -= inputCost(input)
   }
   function tryShorter(count: number, size: number) {
     const candidate = assemble(context, budget, count, size)

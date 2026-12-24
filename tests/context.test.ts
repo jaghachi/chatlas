@@ -31,6 +31,25 @@ test('the live estimate and checked preview share an 85% threshold after reservi
   assert.equal(full.estimate, 4250)
 })
 
+test('manually restored messages stay verbatim through automatic shortening, including the last fallback', () => {
+  const history = line(['First. ', 'Restored. ', 'Manual. ', 'Older. ', 'Recent. ', 'Keep. '].map(s => s.repeat(500)))
+  const turn = { ...request('chat', '5'), fullTextIds: ['1','5'], summaryIds: ['2'] }
+  const budget = { context: 4096, reserve: 512, overhead: 0 }
+  for (const summaryMode of ['extract','model'] as const) {
+    const plan = planContext(buildContext(history, turn, { summaryMode }), budget)
+    assert.deepEqual(plan.messages.map(m => m.summaryOf ?? m.id), [['0'], '1', ['2'], ['3','4'], '5', null])
+    for (const id of turn.fullTextIds) {
+      const item = plan.messages.find(m => m.id === id)!
+      assert.equal(item.content, history[Number(id)]!.text)
+      assert.equal(item.pinned, undefined)
+    }
+    assert.ok(plan.estimate > budget.context - budget.reserve)
+  }
+  for (const fullTextIds of [['1','1'], ['2'], ['nonexistent']]) {
+    assert.throws(() => buildContext(history, { ...turn, fullTextIds }), { issue: 'history' })
+  }
+})
+
 test('branch excerpts condense short answers, keep Unicode intact and respect excluded gaps', () => {
   const history = line(['Goal: choose a layout.', 'Use side-by-side pages. This is helpful when comparing longer documents.',
     'Excluded private note', '結果。' + '🔬'.repeat(5000) + '。次の課題は？'])

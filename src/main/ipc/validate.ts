@@ -288,12 +288,12 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       const registered = typeof value === 'object' && value && 'profileId' in value && !builtinProfileId(value.profileId)
       record(value, ['conversationId','targetId','action','text','model','profileId',
         ...(method === 'start' ? ['operationId','stamp', ...(registered ? ['confirmed'] : [])] : [])],
-        ['contextIds','summaryIds','tuning','materials','recall','agent','runtime','nodeSettings','placement','sourceOrder','draftSources',...(method === 'start' ? ['shared'] : [])])
+        ['contextIds','summaryIds','fullTextIds','tuning','materials','recall','agent','runtime','nodeSettings','placement','sourceOrder','draftSources',...(method === 'start' ? ['shared'] : [])])
       if ('shared' in value) check(value.shared === true)
       if ('nodeSettings' in value)check(!('agent' in value) && nodeSettings.safeParse(value.nodeSettings).success &&
         ('runtime' in value || !(value.nodeSettings as {run?:unknown}).run),'toolAccess')
       if ('runtime' in value) check(!('agent' in value) && z.strictObject({kind:z.literal('codex'),
-        scope:z.string().regex(/^[a-f0-9]{64}$/),discovery:uid}).safeParse(value.runtime).success,'runtimeUnavailable')
+        scope:z.string().regex(/^[a-f0-9]{64}$/),discovery:uid,plan:z.literal(true).optional()}).safeParse(value.runtime).success,'runtimeUnavailable')
       if ('agent' in value) check(agentUse.safeParse(value.agent).success)
       if ('recall' in value) check(recallOptions.safeParse(value.recall).success)
       if ('placement' in value) check(placement.safeParse(value.placement).success && value.action==='continue')
@@ -302,6 +302,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       if ('materials' in value) check(materialRef.array().max(512).safeParse(value.materials).success)
       if ('contextIds' in value) validateIds(value.contextIds)
       if ('summaryIds' in value) validateIds(value.summaryIds)
+      if ('fullTextIds' in value) validateIds(value.fullTextIds)
       if ('tuning' in value) check(tuningInput.safeParse(value.tuning).success && Object.values(value.tuning as object).every(v=>v!==undefined),'tuning')
       check(uuid(value.conversationId) && (value.targetId === null || uuid(value.targetId)))
       check(value.action === 'continue' || value.action === 'answer' || value.action === 'edit')

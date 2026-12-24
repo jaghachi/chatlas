@@ -61,7 +61,8 @@ function fingerprint(r: TurnRequest) {
     ...(r.recall ? [{ recall:r.recall }] : []),
     ...(r.materials ? [{ materials: r.materials }] : []),
     ...(r.contextIds === undefined ? [] : [r.contextIds]),
-    ...(r.summaryIds === undefined ? [] : [{ summaryIds: r.summaryIds }])])
+    ...(r.summaryIds === undefined ? [] : [{ summaryIds: r.summaryIds }]),
+    ...(r.fullTextIds === undefined ? [] : [{ fullTextIds: r.fullTextIds }])])
 }
 
 export class Turns {
@@ -296,7 +297,8 @@ export class Turns {
         request: { nodeSettings:request.nodeSettings,runtime:request.runtime,agent:request.agent,conversationId: request.conversationId, action: request.action, targetId: request.targetId,
           profileId: request.profileId, model: request.model, text: request.text, tuning: request.tuning,
           draftSources:request.draftSources, sourceOrder:request.sourceOrder,
-          contextIds: request.contextIds, summaryIds: request.summaryIds, materials: request.materials, recall:request.recall },
+          contextIds: request.contextIds, summaryIds: request.summaryIds, fullTextIds: request.fullTextIds,
+          materials: request.materials, recall:request.recall },
         reasons: preview.messages.map((m,i) => m.role === 'system' ? 'Instructions' : m.evidence ? m.evidence.reason : m.draftSource ? 'Quoted prompt' : m.source ? 'Attached material'
           : i === preview.messages.length - 1 ? 'Prompt' : m.pinned ? 'Pinned' : m.summaryOf ? 'Summary'
           : context.offPath.has(m.id!) ? 'Selected' : 'Current path')

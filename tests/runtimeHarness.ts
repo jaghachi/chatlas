@@ -29,7 +29,7 @@ export async function environment(t:TestContext,localEfforts?:string[],folder='D
       const cp=process.getBuiltinModule('child_process')!
       const spawn=cp.spawn
       cp.spawn=((file:string,args:string[],opts:import('node:child_process').SpawnOptionsWithoutStdio)=>{
-        if(args?.[0]!=='app-server')return spawn(file,args,opts)
+        if(args?.[0]!=='app-server' && !(file===exe && args?.[0]==='debug' && args[1]==='models'))return spawn(file,args,opts)
         if(file!==exe || opts.cwd!==project || opts.shell!==false)throw Error('Unexpected launcher')
         return spawn(node,[server,...args],opts)
       }) as typeof spawn

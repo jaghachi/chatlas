@@ -172,6 +172,7 @@ test('custom context is a frozen subset of the tree, independent of its insertio
   assert.deepEqual(preview.messages.slice(1).map(m => m.content), ['original','answer one','answer two','combine'])
   const payload = { ...req, stamp: preview.stamp, operationId: randomUUID() }
   await assert.rejects(turns.start({ ...payload, contextIds: [first.promptId] }), { issue: 'changed' })
+  await assert.rejects(turns.start({ ...payload, fullTextIds: [first.answerId] }), { issue: 'changed' })
   assert.equal(calls.length, 4)
   events(text('combined'), complete)
   await turns.start(payload)
@@ -182,6 +183,7 @@ test('custom context is a frozen subset of the tree, independent of its insertio
   assert.deepEqual(calls.at(-1)!.input, preview.messages.map(({ role, content }) => ({ role, content })))
   assert.doesNotMatch(JSON.stringify(calls.at(-1)!.input), /private|[a-f0-9]{8}-[a-f0-9]{4}/)
   await assert.rejects(turns.start({ ...payload, contextIds: [] }), { issue: 'conflict' })
+  await assert.rejects(turns.start({ ...payload, fullTextIds: [first.answerId] }), { issue: 'conflict' })
   const empty = { ...request(id, child.answerId, 'just this'), contextIds: [] }
   assert.deepEqual((await turns.preview(empty)).messages.map(m => m.content), ['just this'])
   const edit = { ...request(id, child.promptId, 'replacement', 'edit'), contextIds: [sibling.answerId] }
@@ -226,6 +228,7 @@ test('automatic excerpts keep pins, instructions and recent turns, with no extra
   assert.deepEqual(summary.summaryOf, [first.answerId])
   assert.match(summary.content, /Decision: keep the red door/)
   assert.ok(summary.content.length < long.length / 5)
+  await assert.rejects(turns.preview({ ...req, fullTextIds: [first.answerId] }), { issue: 'budget' })
   const short = await run(req, 'Done')
   assert.deepEqual(short.inputIds, [first.promptId, first.answerId, second.promptId, second.answerId, short.promptId])
   assert.deepEqual(calls[2]!.input, preview.messages.map(({ role, content }) => ({ role, content })))

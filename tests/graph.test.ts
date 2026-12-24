@@ -457,6 +457,25 @@ test('VG-06 exact stale DAG, frozen plan, sibling preservation, deduplication, f
   assert.equal(calls.length,count)
 })
 
+test('refresh remaps restored messages and their order to the new answers', async t => {
+  const { id, store, turns, connections } = fixture(t)
+  const send = async (input:ReturnType<typeof request>) => {
+    const result = await turns.start({ ...input,stamp:(await turns.preview(input)).stamp,operationId:randomUUID() })
+    await t.waitFor(() => assert.ok(!store.hasOpen(id)))
+    return result.answerId
+  }
+  const first = await send(request(id))
+  const second = await send({ ...request(id,first),contextIds:[first],fullTextIds:[first],sourceOrder:[first] })
+  const replay = new Replay(store,connections,turns)
+  const plan = await replay.plan({ conversationId:id,ids:[first,second] })
+  const results = await replay.run(plan.stamp,true)
+  assert.deepEqual(results.map(r => r.issue),[undefined,undefined])
+  const refreshed = store.graph.sent(id,results[1]!.output!.id)!.request
+  assert.deepEqual(refreshed.fullTextIds,[results[0]!.output!.id])
+  assert.deepEqual(refreshed.sourceOrder,refreshed.fullTextIds)
+  assert.deepEqual(store.graph.sent(id,second)!.request.fullTextIds,[first])
+})
+
 test('cross-chat reviewed ranges resolve their original revision, deny nested transfers and disappear on source loss', async t => {
   const { store,filename,note,edit,id,turns,calls } = fixture(t)
   const origin = note('KEEP_THIS')

@@ -363,7 +363,11 @@ test('P6-03 scoped HTTPS enrollment, device binding, private MCP, disclosure lim
 test('One selected stdio search serves Direct and Codex once per call, with independent disclosure, revocation and no duplicate',async t=>{
   let child:ReturnType<typeof spawn>|undefined
   const runtime=new CodexRuntime({locate:()=>process.execPath,
-    launch:(file,args,opts)=>child=spawn(file,[resolve('tests/fixtures/codex.cjs'),...args],opts)})
+    launch:(file,args,opts)=>{
+      const spawned=spawn(file,[resolve('tests/fixtures/codex.cjs'),...args],opts)
+      if(args[0]==='app-server')child=spawned
+      return spawned
+    }})
   t.after(async()=>{
     runtime.close()
     if(child)await t.waitFor(()=>assert.ok(child!.exitCode!==null || child!.signalCode!==null))

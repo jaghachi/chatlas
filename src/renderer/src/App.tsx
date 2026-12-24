@@ -68,7 +68,7 @@ function App() {
   const action = answering ? 'answer' : editing ? 'edit' : 'continue'
   const scope = key + '/' + action
   const promptId=action==='answer'?targetId:null
-  const inherited=useMemo(()=>path.filter(m=>m.status==='completed' && m.contentKind!=='attachment' && (action==='continue' || m.id!==targetId))
+  const inherited=useMemo(()=>path.filter(m=>m.status==='completed' && m.contentKind!=='attachment' && m.contentKind!=='omitted' && (action==='continue' || m.id!==targetId))
     .map(m=>m.id),[path,action,targetId])
   const canvas=useCanvas(workspace,scope,inherited,promptId,{profileId,model,tuning:org.promptTuning(profileId,model),
     binding:workspace.catalog?.scope},()=>setTree(true))
@@ -252,7 +252,11 @@ function App() {
           onClick={() => setShowSettings(true)}><SettingsIcon/></button>
       </header>
       <FloatingEnvironment value={{org,send,openSettings:()=>setShowSettings(true)}}>
-      <DraftContent value={<>
+      <DraftContent value={<Composer unresolved={canvas.main.unresolved} recallActive={project?.recall ? project.revision : undefined} org={org} input={input} workspace={workspace} request={request} retry={!!retry}
+        budget={inspection?.ok ? inspection.value : undefined} budgetIssue={budgetIssue}
+        openSettings={() => setShowSettings(true)}
+        setText={text => editing ? setDrafts(previous => ({ ...previous, [key]: text })) : canvas.drafts.changeEntry(draftId,{text})}
+        cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={(mode,turn) => void send(turn, mode)}>
         <DraftBody key={scope} messages={snapshot.messages} selection={selection} parent={parent}
           action={action} instructions={!!tuning.instructions}/>
         <Attachments canvas={canvas} draft={canvas.main}/>
@@ -261,12 +265,7 @@ function App() {
           <input type="checkbox" checked={!recall?.disabled} disabled={working} onChange={() => setRecall(recall?.disabled ? {} : { disabled:true })}/>
           Recall · {project.name}</label><button onClick={() => library.showMap({tab:'Draft'})}>Map draft</button>
           <button onClick={() => library.open('Memory')}>Memory</button></div>}
-        <Composer unresolved={canvas.main.unresolved} recallActive={project?.recall ? project.revision : undefined} org={org} input={input} workspace={workspace} request={request} retry={!!retry}
-          budget={inspection?.ok ? inspection.value : undefined} budgetIssue={budgetIssue}
-          openSettings={() => setShowSettings(true)}
-          setText={text => editing ? setDrafts(previous => ({ ...previous, [key]: text })) : canvas.drafts.changeEntry(draftId,{text})}
-          cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={(mode,turn) => void send(turn, mode)}/>
-      </>}>
+      </Composer>}>
         <Tree key={id} work={canvas} timeline={timeline} graph={snapshot.graph} hideTimeline={() => setTimeline(false)}
           mark={(id,label) => { void workspace.editGraph({ op:'label', id, label }).catch(workspace.report) }}
           wires={overlay ? contextWires(snapshot.messages, mainRun.request ?? agents.estimate, snapshot.view,

@@ -215,6 +215,8 @@ export interface TurnRequest {
   // Omit for the target's ancestry. Pins are always included.
   contextIds?: string[]
   summaryIds?: string[]
+  // Explicitly restored messages stay verbatim for this request, even with auto-summary on.
+  fullTextIds?: string[]
   conversationId: string
   targetId: string | null
   action: 'continue' | 'answer' | 'edit'

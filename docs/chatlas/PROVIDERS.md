@@ -36,6 +36,10 @@ The preview identifies [incompatible combinations](https://aistudio.google.com/d
 
 ### Evidence and remaining live checks
 
+On 24 December 2026, the Windows standalone CLI 0.146.0 returned one visible model and the desktop CLI 0.180.0-alpha.5.1 returned nine for the same signed-in account. The rebuilt Electron picker showed all nine and selected the configured model and reasoning effort. A single live text prompt completed through the Chatlas runtime in an ephemeral, tool-free thread at low effort. This check covers that account and model only. The installed CLI tests used a loopback service for tools, resume and fork.
+
+Older Windows CLIs can record the selected folder as trusted when starting a thread with the elevated sandbox. Chatlas checks the returned permissions and accepts that specific registration on a fresh thread. A changed workspace, model, permission or other configuration still stops dispatch. When Codex reports that it is retrying a connection, Chatlas waits for the same turn without sending another prompt.
+
 On 23 December 2026, the installed Codex CLI 0.146.0 read a signed-in catalog, `workspace-write`, enabled `node_repl` and search for the selected `test` folder. The settings file hash stayed unchanged. No live model request was sent. Separate tests ran the installed CLI against disposable configuration and a synthetic loopback Responses server for a dynamic search, suppression of native search, a native fallback, history paging, continuation, fork and local command decisions. These checks do not establish live inference or MCP pairing.
 
 The remaining transports use synthetic provider streams, temporary profiles, loopback servers and protocol fixtures. Live cloud inference, current account entitlements, quota, charging, hosted execution, third-party MCP services and loaded local model behavior remain unverified. Recheck after model, credential, endpoint, runtime or provider changes. The [source checkpoint](PROGRESS.md) separates fixture results from actual account checks.

@@ -55,6 +55,7 @@ test('IPC rejects forged IDs, origins, malformed views, extra fields, raw SQL an
   validate('preview', { ...valid, contextIds: [] })
   validate('preview', { ...valid, contextIds: [id, randomUUID()] })
   validate('preview', { ...valid, contextIds: [id], summaryIds: [id] })
+  validate('preview', { ...valid, contextIds: [id], fullTextIds: [id] })
   const budget = { profileId: valid.profileId, model: valid.model }
   validate('budget', budget)
   assert.throws(() => validate('budget', { ...budget, model: '../other' }), Fault)
@@ -84,7 +85,7 @@ test('IPC rejects forged IDs, origins, malformed views, extra fields, raw SQL an
     { profileId: 'api' }, { text: null }, { messages: [] },
     { contextIds: null }, { contextIds: [id, id] }, { contextIds: ['forged'] }, { contextIds: id },
     { contextIds: [{ role: 'system', content: 'forged' }] }, { summaryIds: [id, id] },
-    { summaryIds: [{ text: 'fake summary' }] }, { pinned: [id] }
+    { summaryIds: [{ text: 'fake summary' }] }, { fullTextIds: [id, id] }, { fullTextIds: ['invalid'] }, { pinned: [id] }
   ]) assert.throws(() => validate('preview', { ...valid, ...patch }), Fault)
   assert.throws(() => validate('other' as never, null), Fault)
   assert.throws(() => validate('start', valid), Fault)

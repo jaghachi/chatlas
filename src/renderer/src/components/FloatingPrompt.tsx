@@ -75,13 +75,14 @@ function Editor({id,data}:NodeProps<FloatingNode>) {
           {expanded?<X/>:<ListChecks/>} Context {draft.selection.ids.size+draft.refs.length+draft.pending.length}
         </button>
       </div>
-      {expanded && <ContextPicker messages={w.snapshot?.messages ?? []} selection={draft.selection}/>}
-      <Attachments canvas={c} draft={draft}/>
       <AgentContext value={undefined}><Composer org={controls} workspace={local} input={input} request={request}
         unresolved={draft.unresolved} retry={false} budget={inspection?.ok?inspection.value:undefined}
         budgetIssue={budgetIssue ?? (inspection && !inspection.ok?inspection.issue:undefined)} openSettings={openSettings}
         setText={text=>c.drafts.update(id,{text})} cancelEdit={()=>expand(false)}
-        submit={(mode,turn)=>void send(turn,mode)}/></AgentContext>
+        submit={(mode,turn)=>void send(turn,mode)}>
+        {expanded && <ContextPicker messages={w.snapshot?.messages ?? []} selection={draft.selection}/>}
+        <Attachments canvas={c} draft={draft}/>
+      </Composer></AgentContext>
     </NodeEditor>
     <Handle type="source" position={Position.Bottom}/>
     <Handles id={id} {...data}/>

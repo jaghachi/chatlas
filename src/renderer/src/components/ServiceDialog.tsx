@@ -30,14 +30,14 @@ export function ToolSelections({route}:{route:Route}){
   </details>
 }
 
-export function ServiceButton({run,disabled,profile}:{run:Pick;disabled:boolean;profile?:Profile}){
-  const [open,show]=useState(false)
+export function ServiceButton({run,disabled,profile,open,show}:{run:Pick;disabled:boolean;profile?:Profile;
+    open?:'node'|'codex';show:(tab?:'node'|'codex')=>void}){
   const provider=run.enabled?'codex':profile?providerKey(profile):'openai'
   return <>
     <button className="icon service-trigger" data-selected={!!run.scoped.node || run.external}
       title="Tool services and permissions" aria-label="Tool services" disabled={disabled}
-      onClick={()=>{run.preferences.refresh();show(true)}}><Wrench size={16}/></button>
-    {open && <ServiceDialog run={run} provider={provider} close={()=>show(false)}/>}
+      onClick={()=>{run.preferences.refresh();show('node')}}><Wrench size={16}/></button>
+    {open && <ServiceDialog run={run} provider={provider} initial={open} close={()=>show()}/>}
   </>
 }
 export function GlobalServices({workspace:w}:{workspace:Workspace}){
@@ -54,8 +54,8 @@ export function GlobalServices({workspace:w}:{workspace:Workspace}){
   </section>
 }
 type Tab='node'|'global'|'provider'|'codex'|'resources'|'web'
-function ServiceDialog({run,provider,global,close}:{run:Pick;provider:ProviderKey;global?:boolean;close:()=>void}){
-  const [tab,select]=useState<Tab>(global?'global':'node')
+function ServiceDialog({run,provider,global,initial,close}:{run:Pick;provider:ProviderKey;global?:boolean;initial?:'node'|'codex';close:()=>void}){
+  const [tab,select]=useState<Tab>(global?'global':initial ?? 'node')
   const [target,change]=useState(provider)
   const [level,scope]=useState<RunScope|'prompt'>('prompt')
   const [dirty,mark]=useState(false)

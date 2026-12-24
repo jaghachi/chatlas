@@ -20,12 +20,29 @@ function environmentRefs(v:Record<string,unknown>){
     ...object(v.env_http_headers)?Object.values(v.env_http_headers):[]]
     .filter((name):name is string=>typeof name==='string' && /^[a-z_][a-z_0-9]{0,127}$/i.test(name) && !!process.env[name])
 }
+
+// Older Windows CLIs can register the selected folder during thread/start.
+// Track this one entry separately so we can require a one-way transition
+// after checking the effective permissions. Keep every other setting bound.
+function revision(c:Record<string,unknown>,cwd:string) {
+  if(object(c.windows) && c.windows.sandbox==='elevated' && object(c.projects)){
+    const { [cwd.toLowerCase()]:entry,...others }=c.projects
+    if(object(entry) && entry.trust_level==='trusted' && Object.keys(entry).length===1)
+      return {revision:digest({...c,projects:Object.keys(others).length?others:null}),registered:true}
+  }
+  return {revision:digest(c),registered:false}
+}
+
 export async function configuration(io:Stdio,cwd:string) {
   const {config:c,layers}=await io.call('config/read',{cwd,includeLayers:true})
   check(object(c),'runtimeProtocol')
   if(c.forced_login_method && c.forced_login_method!=='chatgpt')
     throw new ConfigurationIssue('This Codex profile requires API billing. Use a ChatGPT Codex profile or select an API connection in Direct chat.')
-  if((c.model_provider && c.model_provider!=='openai') || c.chatgpt_base_url || c.openai_base_url ||
+  // Recent App Server versions report the built-in ChatGPT endpoint even
+  // when no configuration layer overrides it. Reject all other destinations.
+  if((c.model_provider && c.model_provider!=='openai') ||
+    (c.chatgpt_base_url!=null && c.chatgpt_base_url!=='https://chatgpt.com/backend-api/' &&
+      c.chatgpt_base_url!=='https://chatgpt.com/backend-api') || c.openai_base_url ||
     c.experimental_thread_store_endpoint || (object(c.model_providers) && c.model_providers.openai))
     throw new ConfigurationIssue('This Codex profile uses a custom destination. Select a Codex profile with the built-in OpenAI service and recheck.')
   const features:Record<string,boolean>={}
@@ -58,8 +75,8 @@ export async function configuration(io:Stdio,cwd:string) {
   check(native.servers.length<=512,'runtimeProtocol')
   native.servers.sort((a,b)=>a.name.localeCompare(b.name))
   return {native,references:[...references].sort(),workspace:c.forced_chatgpt_workspace_id ?? null,
-    context:positive(c.model_context_window),effort:c.model_reasoning_effort,
-    revision:digest(c),approval:c.approval_policy,network:object(c.sandbox_workspace_write)&&c.sandbox_workspace_write.network_access===true}
+    context:positive(c.model_context_window),model:c.model,effort:c.model_reasoning_effort,
+    ...revision(c,cwd),approval:c.approval_policy,network:object(c.sandbox_workspace_write)&&c.sandbox_workspace_write.network_access===true}
 }
 export type Configuration=Awaited<ReturnType<typeof configuration>>
 
@@ -73,6 +90,8 @@ export async function discoverFeatures(io:Stdio,config:Configuration,version:str
   const caps=await io.call('modelProvider/capabilities/read',{}).catch(()=>null)
   if(caps)for(const key of ['webSearch','imageGeneration'] as const)
     if(typeof caps[key]==='boolean')native.capabilities[key]=caps[key]
+  const modes=await io.call('collaborationMode/list',{}).catch(()=>null)
+  native.capabilities.plan=Array.isArray(modes?.data) && modes.data.some(m=>object(m) && m.mode==='plan')
   let cursor:string|undefined
   for(let page=0;page<10;page++){
     const result=await io.call('experimentalFeature/list',{limit:100,...(cursor && {cursor})}).catch(()=>null)
@@ -82,6 +101,11 @@ export async function discoverFeatures(io:Stdio,config:Configuration,version:str
     if(!result.nextCursor||typeof result.nextCursor!=='string'||result.nextCursor===cursor)break
     cursor=result.nextCursor
   }
+}
+// A collaboration preset takes precedence over ordinary turn options. Pin the
+// reviewed model and effort, and let the CLI supply its native Plan instructions.
+export function planMode(model:string,effort?:string){
+  return {mode:'plan',settings:{model,reasoning_effort:effort ?? null,developer_instructions:null}}
 }
 export function threadOptions(settings:RuntimeOverrides){
   return {...(settings.approval && {approvalPolicy:settings.approval}),

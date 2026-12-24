@@ -18,7 +18,7 @@ export function runtimeEstimate(items:readonly ContextInput[],budget:ContextBudg
   return Math.max(measureContext(items,budget),measureContext([{role:'user',content:runtimeText(items)}],budget))
 }
 
-export type RuntimeSelection = {kind:'codex'; scope:string; discovery:string}
+export type RuntimeSelection = {kind:'codex'; scope:string; discovery:string; plan?:true}
 export type SandboxMode='read-only'|'workspace-write'|'danger-full-access'
 export type ApprovalMode='untrusted'|'on-request'|'never'
 export type Reviewer='user'|'auto_review'|'guardian_subagent'
@@ -39,7 +39,7 @@ export type NativeDetails={
   search?:WebSearchMode
   servers:{name:string;required:boolean;status?:'starting'|'ready'|'failed'|'cancelled'}[]
   features:Record<string,boolean>
-  capabilities:{webSearch?:boolean;imageGeneration?:boolean;dynamicTools:boolean;paginatedHistory?:boolean}
+  capabilities:{webSearch?:boolean;imageGeneration?:boolean;dynamicTools:boolean;paginatedHistory?:boolean;plan?:boolean}
 }
 export function describePolicy(policy:NativeDetails,settings:RuntimeOverrides={},effectiveSearch?:string) {
   const mode=settings.sandbox ?? policy.profile ?? policy.sandbox ?? 'Codex default'
@@ -63,6 +63,7 @@ export interface RuntimeStatus {
 export type RuntimeAction='status'|'choose'|'recheck'|'disconnect'
 export interface RuntimePreview {
   mode:'fresh'|'resume'|'fork'
+  plan?:true
   workspace:string
   policy:string
   retained:number
@@ -92,9 +93,9 @@ export interface AgentRuntime {
 
 // A composer choice is never a connection fallback. The owner resolves the
 // opaque account+project key again, independently of the ordinary catalogs.
-export function runtimeRequest(base:TurnRequest,status:RuntimeStatus,model:string,tuning:Tuning):TurnRequest {
+export function runtimeRequest(base:TurnRequest,status:RuntimeStatus,model:string,tuning:Tuning,plan=false):TurnRequest {
   const {catalog,discovery}=status
   check(status.state==='ready' && catalog?.scope && discovery,'runtimeUnavailable')
   const {agent:_agent,...request}=base
-  return {...request,profileId:catalog.profile.id,model,tuning,runtime:{kind:'codex',scope:catalog.scope,discovery}}
+  return {...request,profileId:catalog.profile.id,model,tuning,runtime:{kind:'codex',scope:catalog.scope,discovery,...(plan && {plan:true})}}
 }

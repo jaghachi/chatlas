@@ -5,7 +5,7 @@ import { refOf, type CardRevision, type CardView, type Geometry, type Graph, typ
 import { frameRouting } from './frameRouting'
 import type { Workspace } from '../workspace'
 import { draftId } from './layout'
-import type { Selection } from './ContextPicker'
+import type { Selection, SummaryChoice } from './ContextPicker'
 
 export type NodeKind = 'chat' | 'document' | Extract<GraphEdit,{op:'create'}>['kind']
 type Entry = { kind:NodeKind; title:string; text:string }
@@ -17,7 +17,8 @@ export type Prompt = Entry & {
 }
 export type PromptDefaults = Pick<Prompt,'profileId'|'model'|'tuning'|'binding'>
 export type Source = {
-  id:string; source:string; ref?:MaterialRef; summary?:boolean; kind:'context'|'reference'; enabled:boolean
+  id:string; source:string; ref?:MaterialRef; summary?:SummaryChoice; kind:'context'|'reference'; enabled:boolean
+  routedSummaries?:ReadonlyMap<string,SummaryChoice>
   inherited?:boolean
 }
 export type LocalLink = Source & {target:string}
@@ -260,8 +261,9 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     const direct=new Set(physical.map(s=>s.source))
     const on=physical.flatMap(s=>{
       if (!frames.has(s.source)) return [s]
-      const resolved=resolve({source:s.source,target}).map(input=>input.source===draftId ?
-        {...input,source:sourceKey(input.source)} : input)
+      const resolved=resolve({source:s.source,target}).map(input=>({
+        ...input,source:sourceKey(input.source),summary:s.routedSummaries?.get(input.source)
+      }))
       routes.set(s.id,resolved)
       return resolved.filter(input=>{
         if (direct.has(input.source) || via.has(input.source)) return false
@@ -272,11 +274,19 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     const refs=on.flatMap(s=>s.ref?[s.ref]:[])
     const promptId=target===draftId?question:null
     const messages=on.filter(s=>!s.ref && !isPrompt(s.source) && s.source!==promptId)
-    const summaries=new Set(messages.filter(s=>s.summary && !pinned.has(s.source)).map(s=>s.source))
+    const summaries=new Set<string>(),fullText=new Set<string>()
+    for (const s of messages) if(!pinned.has(s.source)) {
+      if(s.summary==='summary') summaries.add(s.source)
+      if(s.summary==='full') fullText.add(s.source)
+    }
     const ids=new Set(implicit?path:messages.map(s=>s.source))
     for (const id of pinned) if (id!==promptId) ids.add(id)
+    // A straight conversation can have identical IDs for Current path and
+    // Whole tree. Only the former inherits its choices from the draft.
+    const currentPath=implicit || (messages.every(s=>s.inherited && !s.summary) &&
+      (target!==draftId || path.every(id=>ids.has(id))))
     const selection:Selection={
-      ids,summaries,pinned,promptId,disabled:working,auto:view?.autoSummary!==false,summaryMode:view?.summaryMode ?? 'extract',
+      ids,summaries,fullText,currentPath,pinned,promptId,disabled:working,auto:view?.autoSummary!==false,summaryMode:view?.summaryMode ?? 'extract',
       setAuto:autoSummary=>{ if(view) w.saveView(chat,{...view,autoSummary}) },
       setSummaryMode:summaryMode=>{ if(view) w.saveView(chat,{...view,summaryMode}) },
       pin:key=>{
@@ -285,17 +295,27 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
         else next.add(key)
         if(view) w.saveView(chat,{...view,pinned:[...next]})
       },
-      change:(chosen,short)=>{
+      change:(chosen,short,full=fullText)=>{
         const data=session.board
         const list=sources(target,data)
+        const choice=(id:string):SummaryChoice=>short?.has(id)?'summary':full.has(id)?'full':'auto'
         const rest=list.filter(s=>routes.has(s.id) ?
           !routes.get(s.id)!.some(r=>!r.ref && !isPrompt(r.source) && !chosen?.has(r.source)) :
-          s.ref || isPrompt(s.source) || !current(s))
+          s.ref || isPrompt(s.source) || !current(s)).map(s=>{
+            // A frame can supply several messages through a single wire.
+            // Keep overrides local to this draft and leave the wire intact.
+            const routed=routes.get(s.id)
+            if(!routed) return s
+            const routedSummaries=new Map<string,SummaryChoice>()
+            for(const {source} of routed) if(via.get(source)===s.id && chosen?.has(source))
+              routedSummaries.set(source,choice(source))
+            return {...s,routedSummaries}
+          })
         const previous=new Map(list.map(s=>[s.source,s]))
         const next=chosen ? [...chosen].flatMap(id=>{
           const prev=previous.get(id)
           if(via.has(id) || id===promptId || (pinned.has(id) && (!prev || !current(prev)))) return []
-          return [{...prev ?? makeInput(id,target),kind:'context' as const,enabled:true,summary:!!short?.has(id)}]
+          return [{...prev ?? makeInput(id,target),kind:'context' as const,enabled:true,summary:choice(id)}]
         }) : target===draftId ? inherited() : []
         const byId=new Map([...rest,...next].map(s=>[s.source,s]))
         const ordered=list.flatMap(s=>{
@@ -321,11 +341,13 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
       if(implicit)return {}
       const contextIds=messages.map(s=>s.source).filter(k=>k!==exclude)
       const summaryIds=[...summaries].filter(k=>k!==exclude)
+      const fullTextIds=[...fullText].filter(k=>k!==exclude)
       const sourceOrder=on.map(s=>s.source).filter(k=>k!==exclude)
       return {
         ...(refs.length && {materials:refs}),...(draftSources.length && {draftSources}),
         ...(chosenInputs && {contextIds}),
         ...(summaryIds.length && {summaryIds}),
+        ...(fullTextIds.length && {fullTextIds}),
         ...((target!==draftId || draftSources.length || on.some(s=>!s.inherited)) && sourceOrder.length && {sourceOrder})
       } satisfies Partial<TurnRequest>
     }
@@ -389,7 +411,7 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     const list=[...sources(to,data)]
     const entry=source(from,to)
     const next={...entry,...(old && {id:old.id,kind:old.kind,enabled:old.enabled}),
-      ...(old?.source===from && old.target===to && {ref:old.ref,summary:old.summary}),...patch}
+      ...(old?.source===from && old.target===to && {ref:old.ref,summary:old.summary,routedSummaries:old.routedSummaries}),...patch}
     const existing=list.findIndex(s=>s.source===entry.source)
     if(existing>=0) list.splice(existing,1,next)
     else if(old?.target===to) list.splice(sources(to,session.board).findIndex(s=>s.id===old.id),0,next)

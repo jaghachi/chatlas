@@ -85,14 +85,33 @@ If a grant expires, select the same registered account in settings and sign in a
 
 ## Run a prompt with Codex
 
-On the standalone desktop, choose **Model → Agent runs → Codex** in either composer. Pick a trusted local folder, such as `test`, and press **Recheck**. Install the official [Codex CLI](https://developers.openai.com/codex/cli/) and sign in separately if prompted. Chatlas reads the effective account, permissions, models and tools through the local [Codex App Server](https://developers.openai.com/codex/app-server/). A recheck starts no model task. An existing `workspace-write` policy or an enabled `node_repl` server can stay in place.
+On the standalone desktop, choose **Model → Agent runs → Codex** in either composer. Pick a trusted local folder, such as `test`, and press **Recheck**. On Windows, Chatlas prefers the CLI bundled with the registered Codex desktop app and falls back to the standalone [Codex CLI](https://developers.openai.com/codex/cli/). Sign in to Codex separately if prompted. Chatlas reads the effective account, permissions, models and tools through the local [Codex App Server](https://developers.openai.com/codex/app-server/). A recheck starts no model task.
 
-1. Choose a model and reasoning effort. Expand **Native Codex settings** to inspect access and tool availability. If Codex omits the window, Chatlas labels its conservative 16,384-token planning estimate. You can replace it with a verified value.
+The picker starts with your configured Codex model when the CLI lists it. If a model is missing, check the CLI version shown beside **Codex** and the account signed in to Codex. An older CLI can return a shorter list for the same account. Update the selected installation and press **Recheck**. The Direct chat connection has its own catalog.
+
+1. Choose a model and reasoning effort. Chatlas reads the window from the Codex configuration, App Server or the matching model in `codex debug models`. The picker shows the input allowance after headroom. Expand **Native Codex settings** for the catalog maximum and permissions. A manual planning limit can reduce the budget. If all sources omit the window, Chatlas uses a labeled 16,384-token planning cap until you supply a verified value.
 2. Use **Tool services → Codex run** for optional overrides. Select one prompt, a branch, the conversation, or this Chatlas project and local folder. Chatlas keeps overrides in its own storage. It leaves your Codex configuration files unchanged.
 3. Press **Send** and check the folder, model, permissions, tools, plan usage, retained turns and new input. **Run Codex** authorizes dispatch. Codex may keep its own history, run configured hooks and tools, and transmit data to OpenAI or configured services. Its instructions and tool use can consume additional tokens.
 4. Review requests that Codex sends to the desktop. **Native policy applies by default.** A policy that permits edits or commands without asking may let them run immediately. Choose a more restrictive policy before sending if needed. **Stop** interrupts work. Check partial results and any external effects before trying again. **Disconnect Codex** closes the local connection.
 
 A continuation or fork must match the reviewed inputs, permissions, tool definitions and verified runtime history. A change can require a fresh thread or another review. Reopening a saved answer never dispatches it. Direct chat remains available independently.
+
+### Codex commands and Plan mode
+
+Type `/` at the start of a Codex message to see the commands Chatlas supports. Use the arrow keys and **Enter**, or click a command. **Esc** keeps the slash as literal text. Direct chat treats slash commands as text.
+
+Use `/plan Compare two approaches for the import screen` or press **Plan** and enter your task. Check **Plan mode** in the preview before selecting **Run Codex**. Codex can ask questions and return a proposal. Your configured permissions still apply. Plan mode stays on in that composer until you switch it off with `/default` or the **Plan** button. A change of mode starts a fresh Codex thread with the reviewed Chatlas context.
+
+| Command | Action |
+| --- | --- |
+| `/plan`, `/default` | Enter or leave native Plan mode. |
+| `/model`, `/effort`, `/context` | Focus the corresponding model setting. |
+| `/permissions`, `/tools` | Open Codex run settings or tool services. |
+| `/status`, `/mcp` | Inspect native settings and configured servers. |
+| `/project`, `/recheck` | Choose a folder or refresh the connection. |
+| `/help` | Show the command menu. |
+
+The full Codex terminal menu belongs to the interactive CLI. A command marked unavailable in Chatlas cannot run from that composer.
 
 ## Choose tools for a reply
 
@@ -171,7 +190,7 @@ Use **Collapse** to leave a running debate in the background or **Pause** to sto
 
 The highlighted path determines where a reply goes. The checkboxes determine which completed messages the model sees. Change a **Context** checkbox directly on a card or open **Context** in the draft for the full checklist, including folded branches.
 
-- **Current path** restores the default history for this prompt. **Whole tree** checks every completed message in this conversation. **Clear** removes optional history.
+- **Current path** restores the default history for this prompt. **Whole tree** checks every eligible message in this conversation. Both reset manual summary choices and keep your auto-summary setting. **Summarize tree** includes and summarizes every eligible message. A check mark shows the active preset. **Clear** removes optional history.
 - The checkbox beside a message changes just that message. **Branch** changes that message and all its descendants. A dash indicates a partial selection.
 - The prompt is always sent last, exactly once. Chatlas tells the model which messages are pinned across branches and which messages from other branches you selected for this request. The numbers in these instructions match **Preview context**, where a summary counts as one message. An omitted parent leaves the selected reply available. Shared history appears once. Local database IDs stay on the device.
 - A custom selection stays with its unsent draft when you switch branches. After a successful send, the next draft starts with its current path and any pins. Closing the app discards unsent selections.
@@ -182,11 +201,12 @@ The meter above the text box updates as you type or change the model, window, re
 
 - **Pin** a completed message on a card or in **Context** to include it in full on every branch of this conversation, even after **Clear** or a restart. Unpin it to make it optional again. Pins also go to a newly selected connection.
 - **Auto-summarize older messages** is on by default. Above 85% of the input budget, Chatlas starts shortening older history, keeping the latest exchange in full when possible. The setting is saved per conversation. If the result still exceeds the budget, sending stops and your draft stays intact.
-- **Summarize** includes that message and its descendants as a summary. **Summarize tree** selects all completed branches for a handoff. Forks stay separate and shared history appears once. Uncheck individual messages to exclude them. Click **Summary** to restore that branch or **Whole tree** to remove all manual summaries.
+- **Summarize** toggles just that message. Turning it on includes the message. Turning it off keeps the message in full for this draft, even when **Auto-summarize older messages** is on. Rows marked **Auto summary** work the same way. Uncheck the message to exclude it.
+- **Summarize all** turns summaries on for every eligible message in the list, including unchecked messages. Click it again to keep them all in full. Pins and the final prompt always stay in full. The model can receive neighboring messages together in one summary. Forks stay separate and shared history appears once.
 
 #### Choose a summary method
 
-Open **Context** in the draft. Chatlas remembers your choice for this conversation and uses it for both manual and automatic summaries. Both methods can miss details. Pin anything that must reach the next model word for word. The original messages stay intact.
+Open **Context** in the draft and choose a **Summary type**. Chatlas remembers your choice for this conversation and uses it for both manual and automatic summaries. Both methods can miss details. Pin anything that must reach the next model word for word. The original messages stay intact.
 
 - **Quick excerpts** is the default. It ranks sentences locally using keywords, questions, numbers and position. It makes no model requests. Use [**Preview context**](docs/images/context-preview.png) to check the excerpts.
 - **AI summary** uses the connection and model selected for the reply. It asks the model to preserve requirements, corrections, decisions, exact values and open questions, and to distinguish proposals from agreed work.

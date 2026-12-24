@@ -3,6 +3,12 @@ const {createInterface}=require('node:readline')
 const fs=require('node:fs')
 const cwd=process.cwd()
 const mode=()=>fs.existsSync('scenario.txt')?fs.readFileSync('scenario.txt','utf8').trim():'normal'
+if(process.argv[2]==='debug' && process.argv[3]==='models'){
+  const models=mode()==='desktop'?['test:1','atlas-v2'].map((slug,i)=>({slug,visibility:'list',
+    context_window:i?272000:500000,max_context_window:872000,effective_context_window_percent:95})):[]
+  process.stdout.write(JSON.stringify({models}))
+  return
+}
 const record=value=>fs.appendFileSync('protocol.ndjson',JSON.stringify(value)+'\n')
 record({launch:true,pid:process.pid,cwd,args:process.argv.slice(2),unsafeEnv:Object.keys(process.env).filter(k=>/TOKEN|^(OPENAI|ANTHROPIC|NODE_OPTIONS)/i.test(k))})
 const emit=msg=>process.stdout.write(JSON.stringify(msg)+'\n')
@@ -31,27 +37,46 @@ function rpc({id,method,params:p,result,error}) {
   if(method==='initialize'){
     if(m==='stall')return
     if(m==='incompatible')return ok({userAgent:'old'})
-    return ok({userAgent:'chatlas/0.146.0 (fixture)',platformFamily:'unix',platformOs:'linux',codexHome:cwd})
+    return ok({userAgent:m==='desktop'?'chatlas/0.180.0-alpha.5.1 (fixture)':'chatlas/0.146.0 (fixture)',platformFamily:'unix',platformOs:'linux',codexHome:cwd})
   }
   if(method==='initialized'){initialized=true;return}
   if(!initialized)throw Error('missing handshake')
-  if(method==='account/read')return ok({account:m==='signed-out'?null:m==='api-key'?{type:'apiKey'}:auth(m==='other'?'second':'person'),requiresOpenaiAuth:true})
+  if(method==='account/read'){
+    const account=auth(m==='other'?'second':'person')
+    if(['desktop','configured-hidden','workspace-switch'].includes(m))
+      account.workspaceName=m==='workspace-switch' && seq?'SECRET_OTHER':'SECRET_WORKSPACE'
+    return ok({account:m==='signed-out'?null:m==='api-key'?{type:'apiKey'}:account,requiresOpenaiAuth:true})
+  }
   if(method==='config/read'){
     const mcp=['external','both','optional','required','referenced','tool-journey'].includes(m)
     const write=['write','both','instructions','native','tool-journey'].includes(m)
     const server={enabled:true,required:m==='required',...(m==='referenced' && {env_vars:['CHATLAS_FIXTURE_TOKEN']})}
     const config={model_provider:write?null:'openai',approval_policy:m==='native'?'never':'untrusted',approvals_reviewer:write?null:'user',
+      ...(m==='desktop' && {chatgpt_base_url:'https://chatgpt.com/backend-api/',model:'atlas-v2',model_reasoning_effort:'xhigh'}),
+      ...(m==='configured-hidden' && {model:'invisible-model'}),
+      ...(m==='custom-chatgpt' && {chatgpt_base_url:'https://chatgpt.com/backend-api/redirect'}),
       ...(m==='custom-base' && {openai_base_url:'https://example.invalid/v1'}),
       ...(m==='api-only' && {forced_login_method:'api'}),
       ...(m==='instructions' && {developer_instructions:'SECRET_DEVELOPER',model_instructions_file:'private-instructions'}),
       ...(write?{sandbox_mode:'workspace-write'}:{default_permissions:'fixture'}),
       web_search:write?'live':'cached',features:{hooks:true,shell_tool:true},
       mcp_servers:mcp?{node_repl:server}:{},permissions:{fixture:{filesystem:{':workspace_roots':{'.':'read'}},network:{enabled:false}}}}
+    if(m.startsWith('register-')){
+      config.windows={sandbox:'elevated'}
+      config.projects=null
+      if(m==='register-removed'?seq===0:seq>0){
+        const key=m==='register-other'?cwd+'/other':cwd.toLowerCase()
+        config.projects={[key]:{trust_level:'trusted',...(m==='register-extra' && {extra:true})}}
+        if(m==='register-policy')config.approval_policy='never'
+      }
+    }
     if(m==='optional'||m==='required')send('mcpServer/startupStatus/updated',{threadId:null,name:'node_repl',status:'failed',error:'SECRET_TOKEN'})
     return ok({config,layers:[{name:{type:'user'},config}]})
   }
   if(method==='experimentalFeature/list')return ok({data:[{name:'apps',enabled:true}],nextCursor:null})
   if(method==='modelProvider/capabilities/read')return ok({webSearch:true,imageGeneration:true,namespaceTools:true})
+  if(method==='collaborationMode/list')return ok({data:m==='no-plan'?[]:[{name:'Plan',mode:'plan',model:null,reasoning_effort:null},
+    {name:'Default',mode:'default',model:null,reasoning_effort:null}]})
   if(method==='model/list')return ok(catalog(p.cursor))
   if(method==='thread/turns/list' && m==='paged'){
     const turns=threads.get(p.threadId).turns
@@ -101,6 +126,19 @@ function rpc({id,method,params:p,result,error}) {
       send('turn/completed',{threadId:thread.id,turn:{...turn,items:[],...(m==='bad-terminal'?{status:undefined}:{})}})
     }
     interrupt=()=>finish('interrupted')
+    if(p.collaborationMode?.mode==='plan'){
+      ok({turn})
+      send('turn/started',{threadId:thread.id,turn})
+      const item={type:'plan',id:itemId,text:'## Proposed plan\n\n1. Inspect\n2. Validate'}
+      event('item/started',{item:{...item,text:''}})
+      event('item/plan/delta',{itemId,delta:'Provisional draft'})
+      event('item/completed',{item})
+      turn.status='completed'
+      turn.items=[{id:'user-'+turn.id,type:'userMessage',content:p.input},item]
+      thread.turns.push(turn)
+      send('turn/completed',{threadId:thread.id,turn:{...turn,items:[]}})
+      return
+    }
     if(m==='early')send('turn/started',{threadId:thread.id,turn})
     if(m==='browser'){
       const steps=JSON.parse(fs.readFileSync('steps.json','utf8'))
@@ -242,6 +280,8 @@ function rpc({id,method,params:p,result,error}) {
     if(m==='bad-delta')return event('item/agentMessage/delta',{itemId,delta:123})
     if(m==='reroute')event('model/rerouted',{fromModel:p.model,toModel:'wrong-model',reason:'other'})
     if(m==='signout')return send('account/updated',{authMode:null})
+    if(['retry','retry-foreign','terminal-error'].includes(m))
+      event('error',{willRetry:m!=='terminal-error',error:{message:'SECRET_SERVER_ERROR'},...(m==='retry-foreign' && {turnId:'other'})})
     if(m==='no-text')return finish()
     event('item/completed',{item:{id:'internal',type:'reasoning',summary:['SECRET'],content:['SECRET']}})
     event('item/reasoning/textDelta',{itemId:'internal',delta:'SECRET_HIDDEN_REASONING'})

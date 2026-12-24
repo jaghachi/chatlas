@@ -6,6 +6,11 @@ import { digest } from './policy'
 import type { Stdio } from './stdio'
 
 type Exchange={id:string;sent:string;answer:string;items:string[]}
+// Plan text can complete before a surrounding agent message. Always project
+// completed proposals after the public reply, in the same order on replay.
+export function planSuffix(body:string,plans:readonly string[]){
+  return plans.length?(body?'\n\n':'')+plans.join('\n\n'):''
+}
 // App Server rebuilds item ids and durations from the rollout on resume.
 // Retain digests of the semantic content only, including every tool result.
 export function itemStamp(item:Record<string,unknown>) {
@@ -30,7 +35,7 @@ async function completeTurns(io:Stdio,id:string,initial:unknown[],expected:Excha
   }
   return turns
 }
-type Retained={thread:string;grant:string;prefix:string[];turns:Exchange[]}
+type Retained={thread:string;grant:string;plan?:true;prefix:string[];turns:Exchange[]}
 function stamp(m:ContextInput) {
   return digest([m.id,m.role,m.content,m.source,m.draftSource,m.pinned,m.summaryOf,m.evidence])
 }
@@ -44,10 +49,10 @@ export class History {
   clear(){this.rows.clear();this.tips.clear()}
   plan({request:r,messages,grant}:RuntimePlan,workspace:string,policy:string):RuntimePreview {
     const row=r.targetId && r.action==='continue' ? this.rows.get(r.targetId):undefined
-    const matched=row && row.grant===grant && messages.length>row.prefix.length &&
+    const matched=row && row.grant===grant && row.plan===r.runtime?.plan && messages.length>row.prefix.length &&
       row.prefix.every((key,i)=>key===stamp(messages[i]!)) ? row:undefined
     const retained=matched?.prefix.length ?? 0
-    return {workspace,policy,
+    return {workspace,policy,...(r.runtime?.plan && {plan:true}),
       mode:matched ? (this.tips.get(matched.thread)===r.targetId?'resume':'fork'):'fresh',
       ...(matched && {threadId:matched.thread,lastTurnId:matched.turns.at(-1)!.id}),
       retained,supplied:runtimeText(messages.slice(retained))}
@@ -61,7 +66,7 @@ export class History {
       return []
     }
     const row=this.rows.get(plan.request.targetId!)
-    check(row && row.thread===preview.threadId && typeof thread.id==='string','runtimeProtocol')
+    check(row && row.plan===preview.plan && row.thread===preview.threadId && typeof thread.id==='string','runtimeProtocol')
     if(preview.mode==='resume')check(thread.id===row.thread,'runtimeProtocol')
     else check(thread.id!==row.thread && thread.forkedFromId===row.thread,'runtimeProtocol')
     turns=await completeTurns(io,thread.id,turns,row.turns)
@@ -78,7 +83,7 @@ export class History {
         first.content[0]?.type==='text' && typeof first.content[0].text==='string' &&
         Array.isArray(first.content[0].text_elements) && !first.content[0].text_elements.length &&
         digest(first.content[0].text)===saved.sent,'runtimeProtocol')
-      const stamps:string[]=[],answers:string[]=[]
+      const stamps:string[]=[],answers:string[]=[],plans:string[]=[]
       for(const item of items){
         check(object(item),'runtimeProtocol')
         const key=itemStamp(item)
@@ -86,9 +91,13 @@ export class History {
         if(item.type==='agentMessage' && item.phase!=='commentary'){
           check(typeof item.text==='string','runtimeProtocol')
           answers.push(item.text)
+        }else if(item.type==='plan' && preview.plan){
+          check(typeof item.text==='string','runtimeProtocol')
+          plans.push(item.text)
         }
       }
-      check(digest(stamps)===digest(saved.items) && digest(answers.join(''))===saved.answer,'runtimeProtocol')
+      const body=answers.join('')
+      check(digest(stamps)===digest(saved.items) && digest(body+planSuffix(body,plans))===saved.answer,'runtimeProtocol')
     }
     return row.turns
   }
@@ -96,7 +105,7 @@ export class History {
     const prefix=input.messages.map((m,i)=>stamp(i===input.messages.length-1?{...m,id:binding.promptId}:m))
     prefix.push(stamp({id:binding.answerId,role:'assistant',content:text}))
     const turns=[...prior,{id:binding.turnId,sent:digest(preview.supplied),answer:digest(text),items}]
-    this.rows.set(binding.answerId,{thread:binding.threadId,grant:input.grant,prefix,turns})
+    this.rows.set(binding.answerId,{thread:binding.threadId,grant:input.grant,plan:preview.plan,prefix,turns})
     this.tips.set(binding.threadId,binding.answerId)
     if(this.rows.size>128)this.rows.delete(this.rows.keys().next().value!)
     if(this.tips.size>128)this.tips.delete(this.tips.keys().next().value!)

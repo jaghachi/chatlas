@@ -26,10 +26,50 @@ export function project(path:string) {
   return cwd
 }
 
+const packages=String.raw`HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`
+
+// The registry supplies names only. Never execute a path stored in the user's
+// registry or follow a junction out of the system's installed desktop package.
+export function registeredCodex(programFiles:string,listing:string,arch=process.arch) {
+  if(!isAbsolute(programFiles) || programFiles.startsWith('\\\\'))return
+  const prefix=packages+'\\'
+  const candidates=listing.split(/\r?\n/).filter(line=>line.startsWith(prefix)).map(line=>line.slice(prefix.length))
+    .filter(name=>/^OpenAI\.Codex_\d{1,5}(?:\.\d{1,5}){3}_(x64|arm64)__2p2nqsd0c76g0$/i.exec(name)?.[1]?.toLowerCase()===arch)
+    .sort((a,b)=>b.localeCompare(a,'en',{numeric:true}))
+  for(const name of candidates) {
+    const candidate=join(programFiles,'WindowsApps',name,'app','resources','codex.exe')
+    try {
+      const file=realpathSync.native(candidate)
+      if(relative(candidate,file)!=='' || !statSync(file).isFile())continue
+      accessSync(file,constants.X_OK)
+      return file
+    }catch{/* A previous desktop version can remain registered during an update. */}
+  }
+}
+
+function desktopCodex() {
+  const {SystemRoot,ProgramFiles}=process.env
+  if(!SystemRoot || !ProgramFiles || !/^[a-z]:\\/i.test(SystemRoot) || !/^[a-z]:\\/i.test(ProgramFiles))return
+  // WindowsApps is not listable as a standard user. Query the current user's
+  // package registration without a shell, PATH lookup or project working directory.
+  const system=join(SystemRoot,'System32')
+  try {
+    const listing=childProcess.execFileSync(join(system,'reg.exe'),['query',packages,'/f','OpenAI.Codex_*','/k'],{
+      cwd:system,env:{SystemRoot},shell:false,windowsHide:true,encoding:'utf8',stdio:['ignore','pipe','ignore'],
+      timeout:1000,maxBuffer:64*1024
+    })
+    return registeredCodex(ProgramFiles,listing)
+  }catch{/* No installed package or registry access. Try the standalone CLI. */}
+}
+
 // Do not resolve from the open project, a relative PATH entry, cmd.exe or a
 // script shim. Standard Unix npm installs have a native binary in vendor/.
 export function locateCodex():string|undefined {
   const win=process.platform==='win32'
+  if(win){
+    const desktop=desktopCodex()
+    if(desktop)return desktop
+  }
   const local=process.env.LOCALAPPDATA,roaming=process.env.APPDATA
   const home=homedir()
   const roots=win?[
@@ -72,7 +112,7 @@ export function locateCodex():string|undefined {
 // Use the CLI's own config layers. All overrides go on an individual thread.
 // Keep command discovery functional without exporting the desktop's entire
 // environment to every tool or searching the selected project for binaries.
-export function launchServer(file:string,cwd:string,launch:Launch=childProcess.spawn,references:string[]=[]) {
+function launchCodex(file:string,cwd:string,args:string[],launch:Launch=childProcess.spawn,references:string[]=[]) {
   check(!within(cwd,file),'runtimePolicy')
   const env:NodeJS.ProcessEnv={}
   for(const [name,value] of Object.entries(process.env)) {
@@ -92,5 +132,44 @@ export function launchServer(file:string,cwd:string,launch:Launch=childProcess.s
     }catch{/* Skip missing directories and unresolved links. */}
   }
   env.PATH=[...paths].join(delimiter)
-  return launch(file,['app-server','--listen','stdio://'],{cwd,env,shell:false,windowsHide:true,stdio:'pipe'})
+  return launch(file,args,{cwd,env,shell:false,windowsHide:true,stdio:'pipe'})
+}
+
+export function launchServer(file:string,cwd:string,launch?:Launch,references?:string[]) {
+  return launchCodex(file,cwd,['app-server','--listen','stdio://'],launch,references)
+}
+
+// Read-only metadata from the same CLI and project. No MCP secrets are
+// needed for this command. Never log the catalog, instructions or stderr.
+export function modelMetadata(file:string,cwd:string,launch?:Launch):Promise<unknown> {
+  return new Promise((resolve,reject)=>{
+    const child=launchCodex(file,cwd,['debug','models'],launch)
+    const chunks:Buffer[]=[]
+    let length=0,stopped=false
+    const stop=()=>{
+      if(stopped)return
+      stopped=true
+      clearTimeout(timer)
+      if(child.pid && child.exitCode===null && !child.signalCode)child.kill('SIGKILL')
+      resolve(null)
+    }
+    const timer=setTimeout(stop,6000)
+    child.on('error',stop)
+    child.stdin.on('error',stop)
+    child.stdout.on('error',stop)
+    child.stderr.on('error',stop)
+    child.stdin.end()
+    child.stderr.resume()
+    child.stdout.on('data',(part:Buffer)=>{
+      length+=part.length
+      if(length>8*1024*1024)stop()
+      else chunks.push(part)
+    })
+    child.once('close',code=>{
+      clearTimeout(timer)
+      if(stopped || code!==0)return resolve(null)
+      try{resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))}
+      catch(error){reject(error)}
+    })
+  })
 }

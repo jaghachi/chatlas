@@ -62,7 +62,8 @@ export class Replay {
     }
     const { answer } = step.job
     const id = (key:string) => outputs.get(key)?.id ?? key
-    const request = { ...answer,materials:answer.materials?.map(update), contextIds:answer.contextIds?.map(id),summaryIds:answer.summaryIds?.map(id) }
+    const request = { ...answer,materials:answer.materials?.map(update), contextIds:answer.contextIds?.map(id),
+      summaryIds:answer.summaryIds?.map(id), fullTextIds:answer.fullTextIds?.map(id), sourceOrder:answer.sourceOrder?.map(id) }
     const preview = await this.turns.preview(request,true)
     if (preview.recall?.review) {
       this.turns.decline(preview.stamp)

@@ -67,7 +67,8 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
       </> : <>
         {route.tuning && <span>{Object.entries(route.tuning).map(([k,v]) => k + ' ' + v).join(' / ')}</span>}
         {preview.runtime && <>
-          <strong>Codex · {preview.runtime.mode==='fresh'?'Fresh thread':preview.runtime.mode==='resume'?'Resume thread':'Fork through the selected turn'}</strong>
+          <strong>Codex · {preview.runtime.plan && 'Plan mode · '}{preview.runtime.mode==='fresh'?'Fresh thread':preview.runtime.mode==='resume'?'Resume thread':'Fork through the selected turn'}</strong>
+          {preview.runtime.plan && <span>Codex will explore the task and propose a plan. The permissions below still apply.</span>}
           <span className="runtime-detail">Project · {preview.runtime.workspace}</span>
           <span>{preview.runtime.policy}</span>
           <span>Codex can store local session history and send the new input to OpenAI. Its own instructions and tool usage can add tokens.</span>

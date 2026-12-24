@@ -78,18 +78,37 @@ export function useRecallEstimate({ snapshot, request, budget, recallActive, pro
   return local.plan ? { status: 'ready', plan: local.plan } : { status: 'error' }
 }
 
-export function ContextMeter({ snapshot, request, budget, review, disabled, recallActive, projectOnly }: Omit<RecallInputs, 'materials'> & {
-  review: () => void; disabled: boolean
+export function useDraftPlan(snapshot: Snapshot | null | undefined, request: TurnRequest, budget?: ContextBudget | null) {
+  const materials = useContext(MaterialContent)?.versions ?? snapshot?.graph?.materials
+  return useMemo(() => {
+    if (!snapshot || snapshot.live || !budget || inputBudget(budget) <= 0) return
+    try {
+      const context = draftContext(snapshot.messages, request, snapshot.view, materials)
+      const plan = planContext(context, budget)
+      // Keep the picker independent of draft text when no rows are auto-shortened.
+      const automatic = new Set<string>()
+      for (const { summaryOf } of plan.messages) {
+        if (summaryOf) for (const id of summaryOf) if (!context.summaries.has(id)) automatic.add(id)
+      }
+      return { context, plan, automatic: automatic.size ? automatic : undefined }
+    } catch {
+      // A partial draft may be invalid. Send always verifies independently.
+      return
+    }
+  }, [snapshot, request, budget, materials])
+}
+
+export function ContextMeter({ snapshot, request, budget, draft, review, disabled, recallActive, projectOnly }: Omit<RecallInputs, 'materials'> & {
+  draft: ReturnType<typeof useDraftPlan>; review: () => void; disabled: boolean
 }) {
-  const { messages, view, live } = snapshot
+  const { view, live } = snapshot
   const materials = useContext(MaterialContent)?.versions ?? snapshot.graph?.materials
   const { plan: recalled } = useRecallEstimate({ snapshot, request, budget, recallActive, projectOnly, materials })
   const available = budget ? inputBudget(budget) : 0
   const plan = useMemo(() => {
-    if (!budget || available <= 0 || live) return
+    if (!budget || !draft) return
     try {
-      const context = draftContext(messages, request, view, materials)
-      const plan = planContext(context, budget)
+      const { context, plan } = draft
       const ai = plan.messages.some(m => m.modelSummary)
       const measured = ai ? planContext({ ...context, auto: false, summaries: new Set() }, budget) : plan
       const combined = withEvidence(measured.messages,recalled)
@@ -115,7 +134,7 @@ export function ContextMeter({ snapshot, request, budget, review, disabled, reca
       // A partial draft may be invalid. Send always verifies independently.
       return
     }
-  }, [messages, view, request, budget, available, live, materials,recalled])
+  }, [draft, request, budget, recalled])
   if (!plan || !budget) return <div className="context-meter">
     {live ? 'Reply in progress…' : budget === undefined ? 'Checking context limit…' :
       budget && available <= 0 ? 'Reply limit exceeds the context window. Lower it in model settings.' : 'Context estimate unavailable'}

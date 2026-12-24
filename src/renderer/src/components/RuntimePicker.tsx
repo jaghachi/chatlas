@@ -1,15 +1,15 @@
 import { chooseService,families,providerKey } from '../../../core/routing'
 import { useToolPreferences } from '../toolPreferences'
-import { createContext,useEffect,useRef,useState } from 'react'
-import { Bot,FolderOpen,RefreshCw,Unplug } from 'lucide-react'
+import { createContext,useEffect,useRef,useState,type RefObject } from 'react'
+import { Bot,FolderOpen,ListChecks,RefreshCw,Unplug } from 'lucide-react'
 import type { TurnRequest,Tuning } from '../../../core/contracts'
-import { modelBudget,inputBudget,minimumInput } from '../../../core/capabilities'
+import { contextCeiling,modelBudget,inputBudget,minimumInput } from '../../../core/capabilities'
 import { describePolicy,runtimeRequest,type RuntimeAction,type RuntimeStatus } from '../../../core/runtime'
 import { unwrap,type Workspace } from '../workspace'
 import type { Organization } from '../organization'
 import './RuntimePicker.css'
 
-type Choice={owner?:string;model?:string;effort?:string;context?:number}
+type Choice={owner?:string;model?:string;effort?:string;context?:number;plan?:boolean}
 const keyFor=(base:TurnRequest)=>base.placement?.id ?? base.conversationId
 const help:Record<RuntimeStatus['state'],string>={
   idle:'Choose a local project to check the Codex CLI. Runs can send input to OpenAI.',
@@ -60,7 +60,7 @@ export function useRunPicker(w:Workspace,org:Organization) {
       if(key && next.catalog)set(all=>{
         const pick=all[key]
         if(!pick || pick.owner || pick.model)return all
-        return {...all,[key]:defaults(next)}
+        return {...all,[key]:{...defaults(next),plan:pick.plan}}
       })
       if(action!=='status')w.setIssue(null)
     }catch(error){w.report(error)}
@@ -82,14 +82,19 @@ export function useRunPicker(w:Workspace,org:Organization) {
     const context=changed?undefined:run.context ?? choice?.context
     const budget={...modelBudget(caps,false,context),overhead:256}
     const known=!!catalog?.models.includes(model)
-    const ready=enabled && !busy && current.state==='ready' && known && !invalidEffort &&
+    const plan=!!choice?.plan
+    const canPlan=current.native?.capabilities.plan===true
+    const ready=enabled && !busy && current.state==='ready' && known && !invalidEffort && (!plan || canPlan) &&
       (!caps.efforts?.length || !!effort) && inputBudget(budget)>=minimumInput
     const options:Tuning={...(context && {context}),...(effort && caps.efforts?.includes(effort) && {effort}),
       ...(!base.agent && base.tuning?.instructions && {instructions:base.tuning.instructions})}
-    const request=ready?runtimeRequest(scoped.request,current,model,options):undefined
+    const request=ready?runtimeRequest(scoped.request,current,model,options,plan):undefined
+    function setPlan(value:boolean){
+      set(prev=>({...prev,[key]:{...prev[key],plan:value}}))
+      w.setIssue(null)
+    }
     function select(name:string) {
-      const choice=defaults(current,name)
-      set(prev=>({...prev,[key]:choice}))
+      set(prev=>({...prev,[key]:{...defaults(current,name),plan}}))
       w.setIssue(null)
     }
     function tune(patch:Tuning) {
@@ -118,22 +123,28 @@ export function useRunPicker(w:Workspace,org:Organization) {
     return {external,customPolicy,searchLabel,preferences,scoped,target,enabled,ready,model,caps,changed,known,invalidEffort,effort,context,budget,request,select,tune,
       enable:()=>{set(prev=>({...prev,[key]:defaults(current)}));w.setIssue(null);if(!catalog)void refresh('status',key)},
       direct:()=>{set(prev=>{const next={...prev};delete next[key];return next});w.setIssue(null)},
-      status:current,busy,action:(action:RuntimeAction)=>void refresh(action,key)}
+      plan,canPlan,setPlan,status:current,busy,action:(action:RuntimeAction)=>void refresh(action,key)}
   }
   return {forPrompt,preferences}
 }
 export const RunContext=createContext<ReturnType<typeof useRunPicker>|null>(null)
 export type Pick=ReturnType<ReturnType<typeof useRunPicker>['forPrompt']>
 
-export function RuntimePicker({run,locked}:{run:Pick;locked:boolean}) {
+export function RuntimePicker({run,locked,panel}:{run:Pick;locked:boolean;panel:RefObject<HTMLElement|null>}) {
   const {status,caps,model,budget,context,known,effort,invalidEffort}=run
   const {catalog,workspace,state}=status
   const busy=run.busy || locked
   const description=state!=='ready'?status.detail ?? help[state]:run.changed?'The account or project changed. Select a model again.':
     model && !known?'Model removed. Select another Codex model.':
-    invalidEffort?'Reasoning effort unavailable. Review the current runtime options.':help[state]
-  return <section className="runtime-picker" aria-label="Codex runtime">
+    run.plan && !run.canPlan?'Plan mode is unavailable. Recheck Codex or turn off Plan mode.':
+    invalidEffort?'Reasoning effort unavailable. Review the current runtime options.':status.detail ?? help[state]
+  const ceiling=contextCeiling(caps)
+  const maximum=caps.maxContext && caps.maxContext>budget.context ? caps.maxContext : undefined
+  return <section ref={panel} className="runtime-picker" aria-label="Codex runtime">
     <div className="run-top"><Bot/><strong>Codex</strong>{status.version && <span>{status.version}</span>}
+      {(run.canPlan || run.plan) && <button type="button" className="run-mode" aria-label="Plan mode" aria-pressed={run.plan}
+        title={run.plan?'Return to default mode (/default)':'Use Codex Plan mode (/plan)'} disabled={busy}
+        onClick={()=>run.setPlan(!run.plan)}><ListChecks/>{run.plan?'Plan on':'Plan'}</button>}
       <span className="run-spacer"/>
       {state!=='hub' && <>
         <button aria-label={workspace?'Change project':'Choose project'} disabled={busy} onClick={()=>run.action('choose')}>
@@ -149,6 +160,8 @@ export function RuntimePicker({run,locked}:{run:Pick;locked:boolean}) {
       onClick={()=>run.tune({effort:caps.defaultEffort})}>Use runtime default</button>}
     {status.native && <details className="run-policy">
       <summary title="Native Codex settings">{describePolicy(status.native,run.scoped.levels.effective,run.searchLabel)}</summary>
+      {known && <div>{model} · {run.plan?'Plan mode':'Default mode'} · {effort ?? 'Default effort'}</div>}
+      {!!maximum && <div>Catalog maximum · {maximum.toLocaleString()} tokens. Codex controls the active window.</div>}
       <div>Codex enforces the effective permissions for this folder. A stricter system policy can limit these settings.</div>
       {status.native.servers.map((s,i)=><div key={i}>MCP · {s.name} · {s.status ?? 'Configured'}{s.required?' · Required':''}</div>)}
       {Object.entries(status.native.features).map(([name,active])=><div key={name}>{name.replaceAll('_',' ')} · {active?'Enabled':'Off in Codex'}</div>)}
@@ -157,18 +170,19 @@ export function RuntimePicker({run,locked}:{run:Pick;locked:boolean}) {
     </details>}
     {status.native?.servers.filter(s=>s.status==='failed').map((s,i)=><p role="status" key={i}>{s.name} failed to start. Check this MCP connection and recheck Codex.</p>)}
     {catalog && <div className="run-fields">
-      <label>Codex model<select aria-label="Codex model" disabled={busy} value={model} onChange={e=>run.select(e.target.value)}>
+      <label>Codex model<select data-setting="model" aria-label="Codex model" disabled={busy} value={model} onChange={e=>run.select(e.target.value)}>
         {!known && <option value={model} disabled>{model?model+' (unavailable)':'Select a model'}</option>}
         {catalog.models.map(id=><option key={id} value={id}>{catalog.names?.[id] || id}</option>)}
       </select></label>
-      <label>Reasoning effort<select aria-label="Reasoning effort" disabled={busy || !caps.efforts?.length} value={effort ?? ''} onChange={e=>run.tune({effort:e.target.value})}>
+      <label>Reasoning effort<select data-setting="effort" aria-label="Reasoning effort" disabled={busy || !caps.efforts?.length} value={effort ?? ''} onChange={e=>run.tune({effort:e.target.value})}>
         {(!effort || invalidEffort || !caps.efforts?.length) && <option disabled value={effort ?? ''}>{invalidEffort?'Unavailable':effort ?? (caps.efforts?.length?'Select effort':'Runtime default')}</option>}
         {caps.efforts?.map(e=><option key={e} value={e}>{e}{e===caps.defaultEffort?' · Default':''}</option>)}
       </select></label>
-      <label>Context window<input aria-label="Context window" type="number" min={minimumInput+1} disabled={!known || busy} placeholder={caps.runtimeContext?.toLocaleString() ?? 'Codex managed'}
+      <label>Context window<input data-setting="context" aria-label="Context window" type="number" min={minimumInput+1} max={ceiling} disabled={!known || busy} placeholder={caps.runtimeContext?.toLocaleString() ?? 'Codex managed'}
         value={context ?? ''} onChange={e=>run.tune({context:e.target.value?Number(e.target.value):undefined})}/></label>
     </div>}
-    {catalog && known && <p>{!budget.context ? 'Set a verified window in tokens for this account, project and model.' :
-      (context?'Manual window':caps.runtimeContext?'Reported window':'Codex managed · Chatlas planning cap')+' · '+budget.context.toLocaleString()+' tokens'}</p>}
+    {catalog && known && <p>{!budget.context ? ceiling?'Clear the manual limit or enter up to '+ceiling.toLocaleString()+' tokens.':'Set a verified window in tokens for this account, project and model.' :
+      (context?'Manual window':caps.runtimeContext?'Codex window':'Codex managed · Chatlas planning cap')+' · '+budget.context.toLocaleString()+' tokens'+
+      (budget.maxInput?' · '+inputBudget(budget).toLocaleString()+' for input':'')}</p>}
   </section>
 }

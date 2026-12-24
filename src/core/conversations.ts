@@ -88,6 +88,10 @@ export function buildContext(messages: readonly Message[], request: TurnRequest,
   const summaries = new Set(request.summaryIds)
   check(summaries.size === (request.summaryIds?.length ?? 0), 'history')
   for (const id of summaries) check(selected.has(id) && !pinned.has(id), 'history')
+  const fullText = new Set(request.fullTextIds)
+  check(fullText.size === (request.fullTextIds?.length ?? 0), 'history')
+  for (const id of fullText) check(selected.has(id) && !summaries.has(id), 'history')
+  for (const id of pinned) fullText.add(id)
   const inputs: ContextInput[] = history.map(m => {
     check(!m.restricted,'restricted')
     check(m.status === 'completed', 'unfinished')
@@ -105,7 +109,7 @@ export function buildContext(messages: readonly Message[], request: TurnRequest,
     check(new Set(order).size===order.length,'duplicate')
     check(order.every(id=>available.has(id)),'history')
   }
-  return { parentId, existingPrompt, history, inputs, evidence:[...evidence,...drafts], order, offPath, summaries,
+  return { parentId, existingPrompt, history, inputs, evidence:[...evidence,...drafts], order, offPath, summaries, fullText,
     auto: settings.autoSummary !== false, modelSummaries: settings.summaryMode === 'model',
     instructions: request.tuning?.instructions }
 }
