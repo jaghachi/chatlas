@@ -366,7 +366,15 @@ test('actual serializers keep preview, input IDs and branches identical across c
     store.saveView(id, { ...view, summaryMode: 'model' })
     const ai = { ...handoff, summaryIds: [ids.get('A1')!] }
     const before: number = calls.length
-    const sources = await turns.preview(ai)
+    let sources = await turns.preview(ai)
+    if (profileId === profile.id) {
+      // Changing destination reuses the saved text. Only an explicit
+      // regeneration may send this source to the other connection.
+      assert.equal(sources.summaryRequests, undefined)
+      assert.ok(sources.messages.some(m => m.content === 'Branch summary\nA verified summary from the selected connection.'))
+      sources = await turns.reviewRegeneration(sources.stamp, ids.get('A1')!)
+      assert.equal(sources.regenerate, true)
+    }
     assert.equal(sources.summaryRequests, 1)
     assert.equal(calls.length, before)
     reply = 'A verified summary from the selected connection.'

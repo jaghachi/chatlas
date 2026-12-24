@@ -19,8 +19,8 @@ import { command,type Event,type Events,type Invoke,type Session,type Welcome } 
 interface Principal { id:string;role:'editor'|'observer';projectId:string|null;revision:number;expires:number }
 const writes=new Set(['transfer','projectChat','revise','agentCard','compare','launchDebate','controlDebate','saveDebateExcerpt',
   'saveCard','graph','create','select','saveView','runRefresh','start','generateCard','generateSummaries','reviseSummaries'])
-const consumes=new Set(['runRefresh','compare','launchDebate','declineDebate','generateCard','saveCard','generateSummaries','reviseSummaries','start'])
-const returnsToken=new Set(['planRefresh','planComparison','reviewDebate','synthesis','preview','generateSummaries','reviseSummaries'])
+const consumes=new Set(['runRefresh','compare','launchDebate','declineDebate','generateCard','saveCard','generateSummaries','reviewRegeneration','reviseSummaries','start'])
+const returnsToken=new Set(['planRefresh','planComparison','reviewDebate','synthesis','preview','generateSummaries','reviewRegeneration','reviseSummaries'])
 const graphMethods=new Set(['graph','saveCard','agentCard','saveDebateExcerpt'])
 type Published=Event extends infer E ? E extends Event ? Omit<E,'seq'>:never:never
 
@@ -243,7 +243,7 @@ export class Hub {
       check(typeof token==='string','changed')
       if (c.approvals.size>=128) c.approvals.delete(c.approvals.keys().next().value!)
       const chat=typeof data.conversationId==='string'?data.conversationId:c.approvals.get(stamp)?.chat
-      c.approvals.set(token,{ expires:now+600000,chat })
+      c.approvals.set(token,{ expires:Date.now()+600000,chat })
     }
     if (writes.has(method)) {
       if (['generateCard','generateSummaries','reviseSummaries'].includes(method) && q.session===c.session.session) {

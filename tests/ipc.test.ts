@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { trustedFrame, validate } from '../src/main/ipc/validate'
-import { request } from './helpers'
+import { editorOperations } from '../src/main/operations'
+import { summaryKey } from '../src/core/repository'
+import { pending, request, temporary } from './helpers'
 import { Fault } from '../src/core/errors'
 
 test('IPC checks frame identity, owning window and exact document', () => {
@@ -14,6 +16,27 @@ test('IPC checks frame identity, owning window and exact document', () => {
   assert.ok(!trustedFrame({}, frame, sender, sender, url, url))
   assert.ok(!trustedFrame(frame, frame, {}, sender, url, url))
   assert.ok(!trustedFrame(frame, frame, sender, sender, url + '#other', url))
+})
+
+test('saved summaries require only a chat ID and read current text without services or writes', async t => {
+  const { store, id } = temporary(t)
+  const attempt = pending(id)
+  const messageId = attempt.promptId
+  const text = 'Saved correction'
+  store.commit({ attempt, newPrompt: { parentId: null, text: 'Original' }, selectionAtStart: null })
+  store.saveSummaries(id, [{ messageId, text, key: summaryKey(messageId, 'user', 'Original') }])
+  const offline = new Proxy({}, { get: () => assert.fail('Unexpected service access') }) as never
+  const { registry } = editorOperations(store, offline, offline, offline, offline)
+  store.library.db.exec('PRAGMA query_only=ON')
+  try {
+    assert.deepEqual(await registry.call('savedSummaries', id), [{ messageId, text }])
+    await assert.rejects(registry.call('savedSummaries', randomUUID()), { issue: 'restricted' })
+    for (const input of [undefined, 'invalid', [id], { conversationId: id, client: 'other' }]) {
+      await assert.rejects(registry.call('savedSummaries', input), Fault)
+    }
+  } finally {
+    store.library.db.exec('PRAGMA query_only=OFF')
+  }
 })
 
 test('Empty Trash requires a valid project, a preview stamp and explicit confirmation', () => {
@@ -65,6 +88,9 @@ test('IPC rejects forged IDs, origins, malformed views, extra fields, raw SQL an
   validate('saveView', { conversationId: id, view: { ...view, summaryMode: 'model' } })
   const stamp = 'a'.repeat(64)
   validate('generateSummaries', { stamp, confirmed: true })
+  validate('reviewRegeneration', { stamp, messageId:id })
+  assert.throws(() => validate('reviewRegeneration', { stamp, messageId:'invalid' }), Fault)
+  assert.throws(() => validate('reviewRegeneration', { stamp, messageId:id, confirmed:true }), Fault)
   validate('reviseSummaries', { stamp, texts: ['Preserve the constraints.'] })
   for (const invalid of [{ stamp }, { stamp, confirmed: false }, { stamp, confirmed: true, messages: ['extra'] },
     { stamp: 'bad', confirmed: true }]) assert.throws(() => validate('generateSummaries', invalid), Fault)

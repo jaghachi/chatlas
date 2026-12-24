@@ -218,7 +218,7 @@ test('P7 backup validates a detached large copy while the owner serves reads and
   } finally {clearInterval(timer)}
 })
 
-test('Version 13 snapshots restore imported history, folders, Recovery links and attachment bytes',async t=>{
+test('Snapshots restore imported history, folders, Recovery links, attachment bytes and owner summaries',async t=>{
   const {store,db,root,workspace,projectId}=await sample(t)
   const {plan,identity}=await storagePlan(t)
   const dir=temporaryRoot(t)
@@ -237,14 +237,24 @@ test('Version 13 snapshots restore imported history, folders, Recovery links and
     content:contentTypes,organization:'folders'})
   assert.equal(api.apply(preview.stamp,true).added,1)
   const chat=store.list().conversations.find(c=>c.title==='Weather record')!.id
+  const summary={key:'d'.repeat(64),messageId:store.read(chat).messages[1]!.id,text:'Owner correction'}
+  store.saveSummaries(chat,[summary])
+  const client=randomUUID()
+  db.prepare("INSERT INTO hub_clients(id,publicKey,role,expires) VALUES (?,?,'editor',?)").run(client,client,Date.now()+60_000)
+  const marker='Private editor summary'
+  store.forClient(client).saveSummaries(chat,[{...summary,text:marker}])
   const receipt=await snapshot(db,root,plan)
   const target=await localLease(t)
   const report=await restore(target,join(plan.destination,receipt.file),receipt.digest,identity)
   assert.equal(report.counts.import_blobs,1)
   assert.equal(report.counts.import_archive,1)
+  assert.equal(report.counts.context_summaries,1)
+  assert.equal(readFileSync(target.file).includes(marker),false)
+  assert.equal(store.forClient(client).readSummaries(chat,[summary.key]).get(summary.key),marker)
   activate(target,'standalone',workspace,true,{isolated:'I isolated the missing owner '+workspace})
   const restored=target.open('standalone')
   const {conversation,messages}=restored.read(chat)
+  assert.equal(restored.readSummaries(chat,[summary.key]).get(summary.key),summary.text)
   assert.deepEqual(messages,store.read(chat).messages)
   assert.equal(conversation.selectedId,messages[1]!.id)
   assert.equal(restored.organizer().folders[restored.organizer().chats[chat]!.folder!]!.name,'Atmosphere')
@@ -291,11 +301,13 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
   const header=JSON.parse(clear.subarray(0,split).toString())
   const source=join(temporaryRoot(t),archiveFile)
   writeFileSync(source,clear.subarray(split+1))
-  for(const schema of [12,11,10]){
+  for(const schema of [13,12,11,10]){
     let before
     {
       using legacy=new DatabaseSync(source)
-      legacy.exec(schema===12?
+      legacy.exec(schema===13?
+        `DROP TRIGGER restrict_summary; DROP TRIGGER forget_summary; DROP TRIGGER revoke_summaries;
+        DROP TABLE context_summaries; PRAGMA user_version=13`:schema===12?
         `DROP TRIGGER valid_parent; DROP TRIGGER active_answer; DROP TRIGGER remove_recovery_index;
         DROP TABLE import_files; DROP TABLE import_chunks; DROP TABLE import_blobs;
         DROP TABLE import_groups; DROP TABLE import_history; DROP TABLE import_mappings;
@@ -317,7 +329,8 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
     const digest=await checksum(old)
     const destination=await localLease(t)
     const result=await restore(destination,old,digest,identity)
-    assert.equal(result.counts.answer_files,schema===12?before.answer_files:0)
+    assert.equal(result.counts.answer_files,schema>=12?before.answer_files:0)
+    assert.equal(result.counts.context_summaries,0)
     assert.equal(result.counts.messages,before.messages)
     destination.inspect(copy=>verifyDatabase(copy))
     assert.equal(await checksum(old),digest)

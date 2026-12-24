@@ -184,4 +184,24 @@ export function migrate(db: DatabaseSync, target = schemaVersion) {
     PRAGMA user_version=12;
   `)
   if(target>=13 && version<13)migrateHistory(db)
+  if (target >= 14 && version < 14) db.exec(`
+    CREATE TABLE context_summaries (
+      conversationId TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      messageId TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      client TEXT REFERENCES hub_clients(id) ON DELETE CASCADE CHECK(client IS NULL OR client!=''),
+      key TEXT NOT NULL CHECK(length(key)=64), text TEXT NOT NULL CHECK(length(text)>0)
+    ) STRICT;
+    CREATE UNIQUE INDEX summary_lookup ON context_summaries(conversationId,coalesce(client,''),key);
+    CREATE UNIQUE INDEX summary_source ON context_summaries(messageId,conversationId,coalesce(client,''));
+    CREATE TRIGGER restrict_summary AFTER INSERT ON restricted_items BEGIN
+      DELETE FROM context_summaries WHERE messageId=NEW.id;
+    END;
+    CREATE TRIGGER forget_summary AFTER INSERT ON forgotten BEGIN
+      DELETE FROM context_summaries WHERE messageId=NEW.id;
+    END;
+    CREATE TRIGGER revoke_summaries AFTER UPDATE OF enabled ON hub_clients WHEN NEW.enabled=0 BEGIN
+      DELETE FROM context_summaries WHERE client=NEW.id;
+    END;
+    PRAGMA user_version=14;
+  `)
 }

@@ -13,7 +13,7 @@ import { type Connections, type StreamEvent } from './connections'
 import { check, Fault,publicIssue } from './errors'
 import { isLocal, isOpen, type AttemptRef, type Change, type Input, type Preview,
   type Snapshot, type StartRequest, type TurnRequest } from './contracts'
-import type { Attempt, Progress, Repository } from './repository'
+import { summaryKey, type Attempt, type Progress, type Repository } from './repository'
 
 type End = Extract<StreamEvent, { kind: 'end' }>
 interface ReplayHooks {
@@ -39,11 +39,12 @@ interface Live {
   saveFailed: boolean
 }
 
-interface SavedSummaries {
-  expires:number
-  key: string
-  texts: string[]
-  profileId: string
+interface Preparation {
+  reviewing?: boolean
+  noTools?: boolean
+  regenerate?: string
+  // Validate the complete proposed preview before committing any replacements.
+  candidate?: ReadonlyMap<string, string>
 }
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -70,11 +71,8 @@ export class Turns {
   private readonly active = new Map<string, Live>()
   // A direct send and an optional preview both bind a single-use receipt
   // to the actual history, account, catalog version and model.
-  private readonly reviews = new Map<string, { digest: string; expires: number; profileId: string; request?: TurnRequest }>()
+  private readonly reviews = new Map<string, { digest: string; expires: number; profileId: string; request?: TurnRequest; regenerate?: string }>()
   private summarizing?: { stamp: string; conversationId: string; profileId: string; controller: AbortController }
-  // Keep only the last reviewed set in memory. Its key covers the ordered
-  // source IDs, full source texts, model, account and resolved model version.
-  private summaries?: SavedSummaries
   private sequence = 0
   private closing = false
 
@@ -102,7 +100,7 @@ export class Turns {
     return { context, reserve, overhead, maxInput, measured: this.usage.get(usageKey(route)) }
   }
 
-  private async prepare(request: TurnRequest, reviewing = false, summaries = this.summaries,noTools = false) {
+  private async prepare(request: TurnRequest, { reviewing = false, noTools = false, regenerate, candidate }: Preparation = {}) {
     if(request.runtime)check(this.runtime && !request.agent && !noTools,'runtimeUnavailable')
     const policy = this.store.policy(request.conversationId)
     const identity=this.store.identity?.(request)
@@ -133,25 +131,40 @@ export class Turns {
     guard()
     const budget = this.budget(route)
     const plan = planContext(context, budget)
-    const batch = summaryBatch(plan.messages, context.history, defaults)
-    if(request.runtime && batch)throw new Fault('runtimeSummary')
+    const slots = plan.messages.filter(m => m.modelSummary)
+    if (request.runtime && slots.length) throw new Fault('runtimeSummary')
     const toolPlan = !routing && !request.runtime && !noTools && this.connections.supportsFunctions(route) ? this.tools?.model(request.conversationId,route,identity?.tools) : undefined
     const tools=routing?.tools ?? toolPlan?.tools ?? []
-    const key = batch && hash([policy,request.conversationId,request.materials,request.recall,identity,toolPlan,route,
-      plan.messages.filter(m => m.modelSummary).map(m => m.summaryOf), batch])
-    const texts = key && summaries?.key === key && summaries.expires>Date.now() ? summaries.texts : undefined
-    const prepared = texts ? fillSummaries(plan.messages, texts) : plan.messages
+    // Durable text belongs to an exact source in this editor's conversation.
+    // Permission to send it is checked separately for each destination and turn.
+    const originals = slots.length ? new Map(context.history.map(m => [m.id, m])) : undefined
+    const sources = slots.map(slot => {
+      check(slot.summaryOf?.length === 1, 'history')
+      const m = originals!.get(slot.summaryOf[0]!)!
+      return { id: m.id, key: summaryKey(m.id, m.role, m.text) }
+    })
+    const saved = sources.length ? this.store.readSummaries(request.conversationId, sources.map(s => s.key)) : new Map<string,string>()
+    const texts = sources.map(s => s.id === regenerate ? undefined : candidate?.get(s.key) ?? saved.get(s.key))
+    const missing = sources.filter((_, i) => texts[i] === undefined)
+    const batch = missing.length ? summaryBatch(slots.filter((_, i) => texts[i] === undefined), context.history, defaults) : undefined
+    const prepared = slots.length ? fillSummaries(plan.messages, texts) : plan.messages
+    const key = slots.length ? hash([policy,settings,request.conversationId,request.materials,request.recall,identity,
+      toolPlan,routing?.fingerprint,route,defaults,sources]) : undefined
+    const version = key && hash(sources.map(s => saved.get(s.key)))
     const query=recallQuery(effective,context,prepared,budget)
     query.room-=toolCost(tools)
     if (identity && identity.memory!=='personal') query.projectOnly=true
     const recall = this.store.recall(query,route)
     const input = withEvidence(prepared,recall)
     const estimate = (request.runtime ? runtimeEstimate(input,budget) : measureContext(input,budget)) + toolCost(tools)
-    check(context.inputs.at(-1)!.content.trim() || (reviewing && batch), 'draft')
+    check(context.inputs.at(-1)!.content.trim() || (reviewing && slots.length), 'draft')
     // Permit edits to an oversized generated summary. Sending always verifies
     // the exact final size and refuses unfinished placeholders.
-    if (!reviewing) check(!batch || texts, 'changed')
-    if (!reviewing || !texts) check(estimate <= inputBudget(route), 'budget')
+    if (!reviewing) check(!missing.length, 'changed')
+    if (!reviewing || !slots.length) check(estimate <= inputBudget(route), 'budget')
+    // Before spending a request, even a partial cache hit must leave room
+    // for the draft, pins and tools with the summary text stripped out.
+    else if (batch) check(plan.estimate + toolCost(tools) <= inputBudget(route), 'budget')
     const search=routing?.routing.choices.find(s=>s.family==='search')
     const runtimePlan:RuntimePlan|undefined=request.runtime ? {
       request,settings:run,messages:input,tools,
@@ -159,7 +172,8 @@ export class Turns {
       grant:hash([request.conversationId,policy,settings,request.runtime,route.model,route.digest,route.routing,routing?.fingerprint])
     }:undefined
     const runtime=runtimePlan && this.runtime!.plan(runtimePlan)
-    const stamp = hash([fingerprint(request),input,route,estimate,context.auto,key,policy,recall,toolPlan,identity,routing?.fingerprint,...(runtime?[runtime]:[])])
+    const stamp = hash([fingerprint(request),input,route,estimate,context.auto,key,policy,recall,toolPlan,identity,routing?.fingerprint,
+      ...(batch ? [batch,missing,regenerate,regenerate && version] : []),...(runtime?[runtime]:[])])
     const preview: Preview = { messages: input, route, estimate, stamp,...(runtime && {runtime}) }
     if (tools.length) preview.tools=tools
     if (identity) {
@@ -168,30 +182,46 @@ export class Turns {
         instructions:input.filter(m=>m.role==='system').map(m=>m.content).join('\n\n') }
     }
     if (recall.included.length || recall.omitted.length) preview.recall = recall
-    if (batch && !texts) preview.summaryRequests = batch.groups.reduce((n, group) => n + group.length, 0)
-    return { preview, context, runtimePlan,toolPlan,routing, selectionAtStart: conversation.selectedId, batch, key, guard }
+    if (batch) {
+      preview.summaryRequests = batch.groups.reduce((n, group) => n + group.length, 0)
+      preview.summarySources = missing.map(s => s.id)
+      if (regenerate) preview.regenerate = true
+    }
+    return { preview, context, runtimePlan,toolPlan,routing, selectionAtStart: conversation.selectedId, batch, key, version, sources, missing, guard }
   }
 
   async preview(request: TurnRequest,noTools = false) {
-    const { preview, batch } = await this.prepare(request, true,this.summaries,noTools)
-    return this.issueReview(preview, batch ? request : undefined)
+    const { preview, sources } = await this.prepare(request, { reviewing: true, noTools })
+    return this.issueReview(preview, sources.length ? request : undefined)
   }
 
-  private issueReview(preview: Preview, request?: TurnRequest) {
+  private issueReview(preview: Preview, request?: TurnRequest, regenerate?: string) {
     const now = Date.now()
-    for (const [id, row] of this.reviews) if (row.expires <= now) this.reviews.delete(id)
+    for (const [id, row] of this.reviews) if (row.expires <= now && id !== this.summarizing?.stamp) this.reviews.delete(id)
     if (this.reviews.size >= 64) this.reviews.delete(this.reviews.keys().next().value!)
     const stamp = hash(randomUUID())
-    this.reviews.set(stamp, { digest: preview.stamp, expires: now + 10 * 60_000, profileId: preview.route.profile.id, request })
+    this.reviews.set(stamp, { digest: preview.stamp, expires: now + 10 * 60_000, profileId: preview.route.profile.id, request, regenerate })
     return { ...preview, stamp }
   }
 
   async reviewedSummary(stamp:string) {
     const review=this.reviews.get(stamp)
     check(review?.request && review.expires>Date.now(),'consent')
-    const { preview }=await this.prepare(review.request,true)
-    check(this.reviews.get(stamp)===review && preview.stamp===review.digest && !preview.summaryRequests,'changed')
+    const { preview }=await this.prepare(review.request,{reviewing:true})
+    check(this.reviews.get(stamp)===review && review.expires>Date.now() && preview.stamp===review.digest,'changed')
     return { ...preview,stamp }
+  }
+
+  async reviewRegeneration(stamp: string, messageId: string) {
+    const review = this.reviews.get(stamp)
+    check(review?.request && !review.regenerate && review.expires > Date.now(), 'consent')
+    const current = await this.prepare(review.request, { reviewing: true })
+    check(current.preview.stamp === review.digest && !current.batch && current.sources.some(s => s.id === messageId), 'changed')
+    const next = await this.prepare(review.request, { reviewing: true, regenerate: messageId })
+    check(this.reviews.get(stamp) === review && review.expires > Date.now() && next.key === current.key &&
+      next.version === current.version && next.batch, 'changed')
+    this.reviews.delete(stamp)
+    return this.issueReview(next.preview, review.request, messageId)
   }
 
   async generateSummaries(stamp: string, confirmed: true) {
@@ -213,19 +243,28 @@ export class Turns {
     const { conversationId, profileId } = request
     this.summarizing = { stamp, conversationId, profileId, controller }
     try {
-      const { preview, key, batch, guard } = await this.prepare(request, true)
-      check(this.reviews.get(stamp) === review && review.expires > Date.now() && preview.stamp === review.digest && key && batch, 'changed')
-      check(edits ? !preview.summaryRequests : preview.summaryRequests, 'changed')
-      const texts = edits ?? await generateBatch(batch, this.connections, controller.signal,()=>{
-        check(this.reviews.get(stamp)===review && review.expires>Date.now(),'changed')
+      const { preview, key, version, batch, sources, missing, guard } =
+        await this.prepare(request, { reviewing: true, regenerate: review.regenerate })
+      check(this.reviews.get(stamp) === review && review.expires > Date.now() && preview.stamp === review.digest && key, 'changed')
+      check(edits ? !batch : batch, 'changed')
+      // Authorize every outbound request, including chunks that waited for
+      // quota. A completed response can still be saved if the clock ran out.
+      const { texts, issue } = edits ? { texts: edits, issue: undefined } : await generateBatch(batch!, this.connections, controller.signal,()=>{
+        check(this.reviews.get(stamp)===review && review.expires>Date.now(),'consent')
         guard()
       })
-      check(!controller.signal.aborted && this.reviews.get(stamp) === review && review.expires > Date.now(), 'changed')
-      const candidate = { key, texts, profileId,expires:review.expires }
-      const ready = await this.prepare(request, true, candidate)
-      check(!controller.signal.aborted && this.reviews.get(stamp) === review && review.expires > Date.now() && ready.key === key && !ready.preview.summaryRequests, 'changed')
+      check(!controller.signal.aborted && this.reviews.get(stamp) === review, 'changed')
+      const targets = edits ? sources : issue ? missing.slice(0, texts.length) : missing
+      check(texts.length === targets.length, 'changed')
+      const entries = targets.map(({ id, key }, i) => ({ key, text: texts[i]!, messageId: id }))
+      const candidate = new Map(entries.map(entry => [entry.key, entry.text]))
+      const ready = await this.prepare(request, { reviewing: true, candidate })
+      check(!controller.signal.aborted && this.reviews.get(stamp) === review &&
+        ready.key === key && ready.version === version && !!ready.batch === !!issue, 'changed')
+      ready.guard()
+      this.store.saveSummaries(conversationId, entries)
       this.reviews.delete(stamp)
-      this.summaries = candidate
+      if (issue) ready.preview.summaryIssue = issue
       return this.issueReview(ready.preview, request)
     } finally {
       this.summarizing = undefined
@@ -266,7 +305,7 @@ export class Turns {
     const duplicate = this.existing(request)
     if (duplicate) return duplicate
     this.available(request.conversationId)
-    const { preview, context, selectionAtStart, batch, toolPlan, guard,runtimePlan,routing } = await this.prepare(request,false,this.summaries,!!replay)
+    const { preview, context, selectionAtStart, sources, toolPlan, guard,runtimePlan,routing } = await this.prepare(request,{noTools:!!replay})
     // Metadata lookup is asynchronous. Recheck the operation and slot at the
     // commit boundary. No await is permitted between this check and the claim.
     const raced = this.existing(request)
@@ -274,7 +313,7 @@ export class Turns {
     this.available(request.conversationId)
     const local = isLocal(preview.route.profile)
     const receipt = this.reviews.get(request.stamp)
-    check(receipt && (local || request.confirmed), local && !batch ? 'changed' : 'consent')
+    check(receipt && (local || request.confirmed), local && !sources.length ? 'changed' : 'consent')
     check(receipt.expires > Date.now() && receipt.digest === preview.stamp, 'changed')
     check(!preview.recall?.review || request.shared === true,'consent')
     replay?.guard()
@@ -507,7 +546,6 @@ export class Turns {
   cancelProfile(id: string) {
     for (const [stamp, row] of this.reviews) if (row.profileId === id) this.reviews.delete(stamp)
     if (this.summarizing?.profileId === id) this.decline(this.summarizing.stamp)
-    if (this.summaries?.profileId === id) this.summaries = undefined
     for (const live of this.active.values()) {
       if (live.profileId === id && this.owns(live)) this.cancel(live.progress)
     }
@@ -544,7 +582,6 @@ export class Turns {
     this.runtime?.close()
     this.reviews.clear()
     this.summarizing?.controller.abort()
-    this.summaries = undefined
     for (const live of this.active.values()) {
       live.controller.abort()
       this.finish(live, { kind: 'end', status: 'interrupted', failure: 'restarted' })

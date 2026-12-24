@@ -20,8 +20,8 @@ export const editorMethods=[
   'debateExcerpt', 'saveDebateExcerpt', 'synthesis', 'generateCard', 'saveCard',
   'cancelCard', 'cardProgress', 'graph', 'revision', 'sent',
   'organizer', 'list', 'create', 'open', 'select',
-  'saveView', 'profiles', 'models', 'budget', 'preview',
-  'generateSummaries', 'reviseSummaries', 'decline', 'start', 'cancel',
+  'saveView', 'profiles', 'models', 'budget', 'preview', 'savedSummaries',
+  'generateSummaries', 'reviewRegeneration', 'reviseSummaries', 'decline', 'start', 'cancel',
   'recover',
 ] as const satisfies readonly Method[]
 
@@ -112,7 +112,9 @@ export function editorOperations(store:SQLiteStore,connections:Connections,turns
   handle('budget', async ({ profileId, model, ...settings }) =>
     turns.budget(await connections.resolve(profileId, model, settings)))
   handle('preview', request => turns.preview(request))
+  handle('savedSummaries', id => store.savedSummaries(id))
   handle('generateSummaries', ({ stamp, confirmed }) => turns.generateSummaries(stamp, confirmed))
+  handle('reviewRegeneration', ({ stamp, messageId }) => turns.reviewRegeneration(stamp, messageId))
   handle('reviseSummaries', ({ stamp, texts }) => turns.reviseSummaries(stamp, texts))
   handle('decline', stamp => turns.decline(stamp))
   handle('start', request => turns.start(request))

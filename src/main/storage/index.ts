@@ -10,7 +10,7 @@ import type { Archive, Catalog, Conversation, Message, Organizer, PlanState, Pro
 import { isLocal } from '../../core/contracts'
 import { accessDenied, catalogLifetime, catalogReasoning, rejectReasoning, resolveReasoning } from '../../core/capabilities'
 import { check, Fault } from '../../core/errors'
-import type { Attempt, Prepared, Progress, Repository } from '../../core/repository'
+import { summaryKey, type Attempt, type Prepared, type Progress, type Repository, type SavedSummary } from '../../core/repository'
 import { Library } from './library'
 import { ownership,recordSources,restricted } from './policy'
 import { recall,recipientKey } from './recall'
@@ -25,6 +25,10 @@ import { migrate } from './schema'
 import { upgradeHistory } from './historySchema'
 
 const summary = 'id, title, selectedId, createdAt, updatedAt, importedArchive, importedProject, projectId, mainId'
+const summarySource = `m.status='completed' AND length(m.text)>0
+  AND m.id NOT IN (SELECT id FROM restricted_items)
+  AND NOT EXISTS (SELECT 1 FROM import_history h WHERE h.messageId=m.id AND h.kind IN ('attachment','omitted'))`
+const validSummaryText = (text:string) => text.trim() && text.isWellFormed() && !text.includes('\0')
 const digest = (...values: unknown[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex')
 export interface Registration {
   profileId: string
@@ -79,11 +83,16 @@ export class SQLiteStore implements Repository {
   private client?:string
   private readonly liveLinks=new Map<string,{sources:import('../../core/results').WebSource[];grounded:boolean}>()
 
+  private requireEditor(id:string) {
+    check(this.db.prepare("SELECT 1 FROM hub_clients WHERE id=? AND enabled=1 AND role='editor' AND expires>?")
+      .get(id,Date.now()),'restricted')
+  }
+
   // All client views use this owner's connection and transaction boundary.
   // Changes to a client view cannot reset the original desktop selection.
   forClient(id:string) {
-    check(!this.client && this.db.prepare("SELECT 1 FROM hub_clients WHERE id=? AND enabled=1 AND role='editor' AND expires>?")
-      .get(id,Date.now()),'restricted')
+    check(!this.client,'restricted')
+    this.requireEditor(id)
     const scoped:SQLiteStore=Object.create(this)
     scoped.client=id
     return scoped
@@ -225,6 +234,57 @@ export class SQLiteStore implements Repository {
   // Recheck pins and compression after async work without decoding the transcript.
   view(id:string):View {
     return decodeView(this.savedView(id)?.data)
+  }
+
+  // The standalone owner has a NULL client. Hub editors can share a chat
+  // without seeing each other's unsubmitted summaries or corrections.
+  private requireSummaryAccess(conversationId:string) {
+    if (this.client) this.requireEditor(this.client)
+    check(ownership(this.db,conversationId).state!=='trash','restricted')
+  }
+
+  savedSummaries(conversationId:string) {
+    this.requireSummaryAccess(conversationId)
+    const summaries:{messageId:string; text:string}[]=[]
+    for (const row of this.db.prepare(`SELECT s.messageId,s.key,s.text,m.role,m.text AS original
+      FROM context_summaries s JOIN messages m ON m.id=s.messageId AND m.conversationId=s.conversationId
+      WHERE s.conversationId=? AND coalesce(s.client,'')=? AND ${summarySource}`)
+      .iterate(conversationId,this.client ?? '')) {
+      const messageId=String(row.messageId), text=String(row.text)
+      if (validSummaryText(text) && row.key===summaryKey(messageId,String(row.role),String(row.original))) {
+        summaries.push({messageId,text})
+      }
+    }
+    return summaries
+  }
+
+  readSummaries(conversationId:string,keys:string[]) {
+    const result=new Map<string,string>()
+    if (!keys.length) return result
+    this.requireSummaryAccess(conversationId)
+    for (const row of this.db.prepare(`SELECT key,text FROM context_summaries
+      WHERE conversationId=? AND coalesce(client,'')=? AND key IN (SELECT value FROM json_each(?))`)
+      .iterate(conversationId,this.client ?? '',JSON.stringify(keys))) {
+      result.set(String(row.key),String(row.text))
+    }
+    return result
+  }
+
+  saveSummaries(conversationId:string,entries:SavedSummary[]) {
+    if (!entries.length) return
+    this.transaction(()=>{
+      this.requireSummaryAccess(conversationId)
+      // Keep only the current summary per source. A failed source check
+      // rolls back the entire batch, including prior edits.
+      const save=this.db.prepare(`INSERT INTO context_summaries(conversationId,messageId,client,key,text)
+        SELECT m.conversationId,m.id,?,?,? FROM messages m
+        WHERE m.conversationId=? AND m.id=? AND ${summarySource}
+        ON CONFLICT(messageId,conversationId,coalesce(client,'')) DO UPDATE SET key=excluded.key,text=excluded.text`)
+      for (const {key,text,messageId} of entries) {
+        check(/^[a-f0-9]{64}$/.test(key) && validSummaryText(text),'summaryIncomplete')
+        check(save.run(this.client ?? null,key,text,conversationId,messageId).changes===1,'restricted')
+      }
+    })
   }
 
   // Keep Google-grounded text out of recall, later prompts, exports, paired

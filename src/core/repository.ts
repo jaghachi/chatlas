@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Graph, MaterialRef, SentInput } from './graph'
 import type { ContextInput } from './contracts'
 import type {
@@ -34,6 +35,16 @@ export interface Progress extends AttemptRef {
   failure: Issue | null
 }
 
+export interface SavedSummary {
+  key: string
+  text: string
+  messageId: string
+}
+
+export function summaryKey(messageId: string, role: string, text: string) {
+  return createHash('sha256').update(JSON.stringify(['message-summary-v1', messageId, role, text])).digest('hex')
+}
+
 export interface Repository {
   bindRuntime?(run:import('./runtime').RuntimeBinding):void
   identity?(request:import('./contracts').TurnRequest):import('./agents').Identity|undefined
@@ -47,6 +58,8 @@ export interface Repository {
   read(id: string): Archive
   displayAnswers?(id:string,archive:Archive):void
   view(id: string): View
+  readSummaries(conversationId: string, keys: string[]): Map<string, string>
+  saveSummaries(conversationId: string, entries: SavedSummary[]): void
   activate(id: string): void
   select(conversationId: string, messageId: string | null): void
   saveView(conversationId: string, view: View): void

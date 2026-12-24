@@ -37,7 +37,8 @@ test('manually restored messages stay verbatim through automatic shortening, inc
   const budget = { context: 4096, reserve: 512, overhead: 0 }
   for (const summaryMode of ['extract','model'] as const) {
     const plan = planContext(buildContext(history, turn, { summaryMode }), budget)
-    assert.deepEqual(plan.messages.map(m => m.summaryOf ?? m.id), [['0'], '1', ['2'], ['3','4'], '5', null])
+    const older = summaryMode === 'model' ? [['3'],['4']] : [['3','4']]
+    assert.deepEqual(plan.messages.map(m => m.summaryOf ?? m.id), [['0'], '1', ['2'], ...older, '5', null])
     for (const id of turn.fullTextIds) {
       const item = plan.messages.find(m => m.id === id)!
       assert.equal(item.content, history[Number(id)]!.text)

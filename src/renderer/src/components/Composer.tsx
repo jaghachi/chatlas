@@ -7,7 +7,7 @@ import { useContext,useState, type ReactNode, type RefObject } from 'react'
 import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, Eye, KeyRound, LoaderCircle, Pencil, RefreshCw, Server, Settings2, Square, UserRound, X } from 'lucide-react'
 import { isLocal, issues, type ContextBudget, type Issue, type TurnRequest } from '../../../core/contracts'
 import { ContextMeter, useDraftPlan } from './ContextMeter'
-import { AutomaticSummaries } from './ContextPicker'
+import { ContextSummaries } from './ContextPicker'
 import type { Workspace } from '../workspace'
 import { Controls } from './Controls'
 import type { Organization } from '../organization'
@@ -190,7 +190,9 @@ export default function Composer({ children, unresolved, recallActive, org, work
     {settings && <ConnectionsDialog workspace={workspace} initial={settings} close={() => setSettings(undefined)}/>}
   </div>
   return <>
-    <AutomaticSummaries value={draft?.automatic}>{children}</AutomaticSummaries>
+    <ContextSummaries value={{ planned: draft?.summaries, canRead: workspace.connected && !workspace.preview }}>
+      {children}
+    </ContextSummaries>
     {composer}
   </>
 }

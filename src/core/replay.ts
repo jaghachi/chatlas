@@ -69,7 +69,7 @@ export class Replay {
       this.turns.decline(preview.stamp)
       throw new Fault('consent')
     }
-    if (preview.summaryRequests) {
+    if (preview.messages.some(m => m.modelSummary)) {
       this.turns.decline(preview.stamp)
       throw new Fault('summaryBudget')
     }

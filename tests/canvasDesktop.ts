@@ -943,6 +943,77 @@ const source=(card:Locator)=>card.locator('.react-flow__handle.source')
 const target=(card:Locator)=>card.locator('.react-flow__handle.target')
 const manual=(page:Page)=>page.locator('.manual-wire')
 
+test('material resize holds the released bounds during save and rolls back a rejected size',async t=>{
+  const dir=temporaryProfile(t)
+  const [id]=noteFixture(dir,1)
+  await stub(t)
+  const {app,page,db,close}=await desktop(dir)
+  try {
+    const note=page.locator('[data-kind=note]')
+    await note.waitFor()
+    await frame(page)
+    const stored=()=>{
+      const row=db.prepare('SELECT revision,data FROM graph_states').get()!
+      return {revision:Number(row.revision),box:JSON.parse(String(row.data)).cards[id!].box}
+    }
+    const initial=stored()
+    const before=await rect(note)
+    const handle=await rect(note.locator('.resize-se'))
+    const x=handle.x+handle.width/2,y=handle.y+handle.height/2
+    await page.mouse.move(x,y)
+    await page.mouse.down()
+    for(const scale of [1,2]){
+      await page.mouse.move(x+52*scale,y+26*scale,{steps:4})
+      await frame(page)
+      const current=await rect(note)
+      near(current.width,before.width+52*scale,'live width at reduced zoom')
+      near(current.height,before.height+26*scale,'live height at reduced zoom')
+      assert.deepEqual(stored(),initial,'dragging writes nothing')
+    }
+    const released=await rect(note)
+    // Sample at release too. A fast local save can finish before the next frame.
+    const sample=await note.evaluateHandle(el=>{
+      const sizes:number[]=[]
+      window.addEventListener('pointerup',()=>{
+        const {width,height}=el.getBoundingClientRect()
+        sizes.push(width,height)
+      },{once:true})
+      return sizes
+    })
+    await page.mouse.up()
+    const [width,height]=await sample.jsonValue()
+    near(width!,released.width,'width at release')
+    near(height!,released.height,'height at release')
+    await t.waitFor(()=>assert.equal(stored().revision,initial.revision+1))
+    await frame(page)
+    const saved=stored()
+    near(saved.box.width,initial.box.width+160,'saved width at 65% zoom')
+    near(saved.box.height,initial.box.height+80,'saved height at 65% zoom')
+    assert.deepEqual(await rect(note),released,'save confirmation preserves the dragged box')
+
+    // Delay a second response without blocking Electron's UI thread. Only a
+    // confirmed failure should restore the last saved box.
+    const gate=await app.evaluateHandle(({ipcMain})=>{
+      const reply=Promise.withResolvers<void>()
+      ipcMain.removeHandler('chatlas:graph')
+      ipcMain.handle('chatlas:graph',async()=>{
+        await reply.promise
+        return {ok:false,issue:'storage'}
+      })
+      return reply
+    })
+    await drag(page,note.locator('.resize-se'),-39,-26)
+    const waiting=await rect(note)
+    near(waiting.width,released.width-39,'pending width')
+    near(waiting.height,released.height-26,'pending height')
+    await gate.evaluate(reply=>reply.resolve())
+    await page.locator('.graph-bar').getByText(/Could not save/).waitFor()
+    await frame(page)
+    assert.deepEqual(await rect(note),released,'rejected resize restores the last saved box')
+    assert.deepEqual(stored(),saved)
+  } finally { await close() }
+})
+
 test('Canvas-03 · the starting Chatbox can create a connected prompt before either has text',async t=>{
   const service=await stub(t)
   const {page,close,rows}=await desktop(temporaryProfile(t))

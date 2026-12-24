@@ -1,6 +1,6 @@
 import { isVendor,vendors } from '../../../core/developer'
 import { useMemo, useState } from 'react'
-import { ArrowUp, LoaderCircle, PencilLine, ShieldCheck, Sparkles, X } from 'lucide-react'
+import { ArrowUp, LoaderCircle, PencilLine, RefreshCw, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { isLocal, issues, type Message, type Preview } from '../../../core/contracts'
 import type { Citation, RecallOptions } from '../../../core/library'
 import { publicIssue } from '../../../core/errors'
@@ -16,36 +16,39 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
   preview: Preview; messages: Message[]; send: () => void; close: () => void; disabled: boolean
   update: (preview: Preview) => void
 }) {
-  const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState('')
+  const busy = !!progress
   const [error, setError] = useState('')
   const [edits, setEdits] = useState<string[]>()
-  const { route, messages, estimate, summaryRequests, stamp } = preview
+  const { route, messages, estimate, summaryRequests, summarySources = [], stamp } = preview
   const byId = useMemo(() => new Map(archive.map(m => [m.id, m])), [archive])
   const remote = !isLocal(route.profile)
   const provider=isVendor(route.profile.provider)?vendors[route.profile.provider]:'OpenAI'
   const slots = useMemo(() => messages.filter(m => m.modelSummary), [messages])
   const slotIndex = useMemo(() => new Map(slots.map((m, i) => [m, i])), [slots])
-  const sources = slots.reduce((n, m) => n + m.summaryOf!.length, 0)
+  const reused = slots.length - summarySources.length
   const over = estimate - inputBudget(route)
   const empty = !messages.at(-1)?.content.trim()
-  const original = (ids: string[]) => ids.map(id => {
-    const m = byId.get(id)!
+  const original = (id: string) => {
+    const m = byId.get(id)
+    if (!m || m.restricted) return <span key={id}>Source unavailable</span>
     return <div className="summary-source" key={id}>
       <strong>#{m.ordinal} · {m.role === 'user' ? 'You' : 'Assistant'}</strong>
       <pre>{m.text}</pre>
     </div>
-  })
-  async function apply() {
+  }
+  const missingSource = !!summaryRequests && (!summarySources.length || summarySources.some(id => !byId.has(id) || byId.get(id)?.restricted))
+  async function apply(messageId?: string) {
     if (busy) return
-    setBusy(true)
+    setProgress(messageId ? 'Preparing source review…' : edits ? 'Applying edits…' : 'Summarizing…')
     setError('')
     try {
-      const result = edits
-        ? await window.chatlas.reviseSummaries({ stamp, texts: edits })
+      const result = messageId ? await window.chatlas.reviewRegeneration({ stamp, messageId })
+        : edits ? await window.chatlas.reviseSummaries({ stamp, texts: edits })
         : await window.chatlas.generateSummaries({ stamp, confirmed: true })
       update(unwrap(result))
     } catch (e) {
-      setBusy(false)
+      setProgress('')
       setError(issues[publicIssue(e)])
     }
   }
@@ -59,9 +62,10 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
       {preview.agent && <span>{preview.agent.alias} · v{preview.agent.agent?.revision} · {preview.agent.role} · {preview.agent.style ?? 'Model default'} · Memory {preview.agent.memory}
         {!!preview.agent.missing.length && ' · Unavailable tools '+preview.agent.missing.join(', ')}</span>}
       {summaryRequests ? <>
-        <span>Generating sends the {sources} original {sources === 1 ? 'message' : 'messages'} below
+        <span>Generating sends {summarySources.length === 1 ? 'the original message' : 'the ' + summarySources.length + ' original messages'} below
           {' '}and the summary instructions to {remote ? provider : 'your local model'}.
           {' '}Your draft and pins stay out of this step.</span>
+        {reused > 0 && <span>Reusing {reused} saved {reused === 1 ? 'summary' : 'summaries'} without resending the original {reused === 1 ? 'message' : 'messages'}.</span>}
         <b>{summaryRequests} extra model {summaryRequests === 1 ? 'request' : 'requests'}
           {remote && (route.profile.authorization === 'oauth' ? ' · Uses your ChatGPT plan' : ' · API charges apply')}</b>
       </> : <>
@@ -79,11 +83,19 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
         {!edits && <span>Estimated input ≤ {estimate.toLocaleString()} tokens · {inputBudget(route).toLocaleString()} input budget · {route.reserve.toLocaleString()} reserved for reply · {route.context.toLocaleString()} context</span>}
       </>}
     </div>
+    {preview.summaryIssue && <div className="summary-warning" role="alert">
+      {preview.summaryIssue === 'consent' ? 'The previous approval expired.' : issues[preview.summaryIssue]}
+      {' '}Completed summaries are saved. Review the remaining messages to continue.
+    </div>}
+    {preview.regenerate && <div className="summary-warning" role="alert">
+      If generation succeeds, Chatlas will replace the saved summary for this message, including any edits.
+    </div>}
     {!summaryRequests && slots.length > 0 && <div className="summary-review">
       <Sparkles/>
-      <span>{edits ? 'Apply edits to check the final wording and size.' : 'AI summaries can miss details. Compare with the originals before sending.'}</span>
+      <span>{edits ? 'Apply edits to save your changes for future prompts in this conversation.' :
+        <>{slots.length} saved {slots.length === 1 ? 'summary' : 'summaries'} for this conversation. Compare with the originals before sending.</>}</span>
       {edits ? <button className="secondary" onClick={() => setEdits(undefined)} disabled={busy}>Discard edits</button> :
-        <button className="secondary" onClick={() => setEdits(slots.map(m => m.content.slice(m.content.indexOf('\n') + 1)))}>
+        <button className="secondary" disabled={busy || disabled} onClick={() => setEdits(slots.map(m => m.content.slice(m.content.indexOf('\n') + 1)))}>
           <PencilLine/>Edit summaries</button>}
     </div>}
     {!!preview.tools?.length && !summaryRequests && <details className="evidence-review">
@@ -105,19 +117,24 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
         <code style={{display:'block',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{preview.runtime.supplied}</code></details>}
       {summaryRequests ? <>
         <details className="summary-instructions"><summary>Summary instructions</summary><pre>{summaryInstruction}</pre></details>
-        {slots.map((m, i) => <section key={i}>
-          <h3>{m.content.trim()} {i + 1}</h3>{original(m.summaryOf!)}
-        </section>)}
+        {summarySources.map(id => <section key={id}>{original(id)}</section>)}
       </> : messages.map((m, i) => <section key={m.id ?? i}>
         {preview.runtime && i===0 && preview.runtime.retained>0 && <h4 className="runtime-split">Retained in Codex · {preview.runtime.retained} messages</h4>}
         {preview.runtime?.retained===i && <h4 className="runtime-split">New input · {messages.length-i} {messages.length-i===1?'message':'messages'}</h4>}
-        <h3>{m.role === 'system' ? 'Instructions' : <>
+        <h3>{m.role === 'system' ? 'Instructions' : <span>
           {messages[0]?.role === 'system' ? i : i + 1} · {m.role === 'assistant' ? 'Assistant' : 'User'}
           {m.summaryOf ? (m.modelSummary ? ' · AI summary of ' : ' · Local summary of ') +
             m.summaryOf.slice(0, 8).map(id => '#' + byId.get(id)?.ordinal).join(', ') +
             (m.summaryOf.length > 8 ? ' and ' + (m.summaryOf.length - 8) + ' more' : '') : m.evidence ? ' · ' + m.evidence.reason : m.source ? ' · Material v' + m.source.revision : !m.id && ' · Draft'}
           {m.pinned && ' · Pinned'}
-        </>}</h3>
+        </span>}
+          {m.modelSummary && !edits && <button className="regenerate-summary" disabled={busy || disabled}
+            aria-label={'Regenerate summary for message ' + byId.get(m.summaryOf![0]!)?.ordinal}
+            title="Review the original message before generating a replacement"
+            onClick={() => void apply(m.summaryOf![0]!)}>
+            <RefreshCw/>Regenerate
+          </button>}
+        </h3>
         {edits && m.modelSummary ? <textarea className="summary-edit" aria-label={'Edit summary ' + (slotIndex.get(m)! + 1)}
           value={edits[slotIndex.get(m)!]} maxLength={200000} disabled={busy} onChange={e => {
             const next = [...edits]
@@ -135,21 +152,21 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
             options?.include?.filter(r => r.id!==m.evidence!.source.id) : [...(options?.include ?? []),m.evidence!.source] })}>
             {m.evidence.required ? 'Unpin' : 'Pin for this turn'}</button>
         </div>}
-        {m.modelSummary && <details><summary>Compare with original messages</summary>{original(m.summaryOf!)}</details>}
+        {m.modelSummary && <details><summary>Compare with original messages</summary>{m.summaryOf!.map(original)}</details>}
       </section>)}
     </div>
     {error && <div className="summary-warning" role="alert">{error}</div>}
     {!summaryRequests && !edits && over > 0 && <div className="summary-warning" role="alert">
       {over.toLocaleString()} tokens over budget. Shorten the summaries or change the selection.</div>}
-    <footer><span role="status">{busy ? edits ? 'Applying edits…' : 'Summarizing…' :
+    <footer><span role="status">{progress || (
       summaryRequests ? 'Review and edit before sending.' : empty ? 'Return to your draft to add a prompt.' :
-      messages.length + (messages.length === 1 ? ' message' : ' messages')}</span>
+      messages.length + (messages.length === 1 ? ' message' : ' messages'))}</span>
       {!summaryRequests && !edits && <button className="secondary" onClick={map} disabled={busy}>Map inputs</button>}
       <button className="secondary" onClick={close}>{busy ? 'Stop' : !summaryRequests && slots.length ? 'Back to draft' : 'Cancel'}</button>
       {summaryRequests || edits ?
-        <button className="primary" onClick={apply} disabled={disabled || busy || edits?.some(text => !text.trim())}>
+        <button className="primary" onClick={() => void apply()} disabled={disabled || busy || missingSource || edits?.some(text => !text.trim())}>
           {busy ? <LoaderCircle className="spin"/> : !edits && <Sparkles/>}{edits ? 'Apply edits' : 'Generate summary'}</button>
-        : !empty && <button className="primary" onClick={send} disabled={disabled || over > 0}><ArrowUp/>{preview.runtime?'Run Codex':'Send'}</button>}
+        : !empty && <button className="primary" onClick={send} disabled={disabled || busy || over > 0}><ArrowUp/>{preview.runtime?'Run Codex':'Send'}</button>}
     </footer>
   </Modal>
 }

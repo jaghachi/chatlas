@@ -1,10 +1,28 @@
-import { createContext, memo, useContext, useMemo, useState } from 'react'
-import { Check, GitBranch, GitFork, ListChecks, ListCollapse, MessageSquarePlus, Minus, PencilLine, Pin, PinOff, Sparkles, X } from 'lucide-react'
-import type { Message, SummaryMode, TurnRequest } from '../../../core/contracts'
+import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react'
+import { Check, ChevronRight, Eye, EyeOff, GitBranch, GitFork, ListChecks, ListCollapse, MessageSquarePlus, Minus, PencilLine, Pin, PinOff, Sparkles, X } from 'lucide-react'
+import type { ContextInput, Message, SummaryMode, TurnRequest } from '../../../core/contracts'
 import { EmptyChat } from './Brand'
 
 // Use the same plan as the meter, including messages shortened automatically.
-export const AutomaticSummaries = createContext<ReadonlySet<string> | undefined>(undefined)
+export const ContextSummaries = createContext<{ planned?: ReadonlyMap<string, ContextInput>; canRead: boolean }>({ canRead: false })
+
+// Read only while Context is open. Returning from review picks up generated
+// summaries and applied edits even if the underlying messages didn't change.
+function useSavedSummaries(messages: Message[], enabled: boolean) {
+  const token = useMemo(() => Symbol(), [messages, enabled])
+  const [result, setResult] = useState<{ token: symbol; texts?: Map<string, string> }>()
+  useEffect(() => {
+    const chat = messages[0]?.conversationId
+    if (!enabled || !chat) return
+    let current = true
+    window.chatlas.savedSummaries(chat).then(response => {
+      if (current) setResult({ token, texts: response.ok ?
+        new Map(response.value.map(row => [row.messageId, row.text])) : undefined })
+    }, () => { if (current) setResult({ token }) })
+    return () => { current = false }
+  }, [token, messages, enabled])
+  return result?.token === token ? result : undefined
+}
 
 export type SummaryChoice = 'auto' | 'full' | 'summary'
 
@@ -99,8 +117,8 @@ export function contextRows(messages: Message[], selection: Selection) {
 
 export function ContextPicker({ messages, selection }: { messages: Message[]; selection: Selection }) {
   const rows = useMemo(() => contextRows(messages, selection), [messages, selection])
-  const automatic = useContext(AutomaticSummaries)
-  const isSummarized = (id: string) => selection.summaries.has(id) || !!automatic?.has(id)
+  const { planned, canRead } = useContext(ContextSummaries)
+  const isSummarized = (id: string) => selection.summaries.has(id) || !!planned?.has(id)
   const eligible = messages.filter(m => selectable(m, selection))
   const count = eligible.reduce((n, m) => n + Number(isSummarized(m.id)), 0)
   const all = count > 0 && count === eligible.length
@@ -109,6 +127,26 @@ export function ContextPicker({ messages, selection }: { messages: Message[]; se
   const wholeTree = whole && !selection.currentPath && !selection.summaries.size && !selection.fullText.size
   const custom = !selection.currentPath && !wholeTree && !summarizedTree
   const ai = selection.summaryMode === 'model'
+  const saved = useSavedSummaries(messages, ai && canRead)
+  const [expanded, setExpanded] = useState(new Set<string>())
+  const summaries = useMemo(() => {
+    const list = new Map<string, { text: string; group?: string }>()
+    if (ai) {
+      saved?.texts?.forEach((text, id) => list.set(id, { text }))
+      return list
+    }
+    if (!planned) return list
+    const ordinals = new Map(messages.map(m => [m.id, m.ordinal]))
+    for (const [id, entry] of planned) {
+      const ids = entry.summaryOf
+      if (entry.modelSummary || ids?.[0] !== id) continue
+      const group = ids.length > 1 ? ids.slice(0, 6).map(key => '#' + ordinals.get(key)).join(', ') +
+        (ids.length > 6 ? ' and ' + (ids.length - 6) + ' more' : '') : undefined
+      list.set(id, { text: entry.content.slice(entry.content.indexOf('\n') + 1), group })
+    }
+    return list
+  }, [ai, messages, planned, saved])
+  const showAll = summaries.size > 0 && [...summaries.keys()].every(id => expanded.has(id))
   return <section className="context-picker" aria-label="Choose context">
     <div className="context-presets" role="group" aria-label="Context presets">
       <button disabled={selection.disabled} aria-pressed={selection.currentPath} onClick={() => selection.change(null)}>
@@ -127,9 +165,14 @@ export function ContextPicker({ messages, selection }: { messages: Message[]; se
         <button aria-pressed={ai} disabled={selection.disabled} onClick={() => selection.setSummaryMode('model')}>
           <Sparkles/>AI summary</button>
       </div>
-      <span>{ai ? 'Review sources before sending them to your model.' : 'Picks key sentences on this device.'}</span>
+      <span>{ai ? 'Reuses saved summaries. Review new sources before sending.' : 'Picks key sentences on this device.'}</span>
     </div>
     <div className="context-options">
+      {summaries.size > 1 && <button className="show-summaries" aria-expanded={showAll}
+        onClick={() => setExpanded(showAll ? new Set() : new Set(summaries.keys()))}>
+        {showAll ? <EyeOff/> : <Eye/>}{showAll ? 'Hide' : 'Show'} summaries
+      </button>}
+      {saved && !saved.texts && <span role="alert">Couldn’t load saved summaries.</span>}
       {selection.promptId && <span>Prompt always sent last</span>}
       <label title="Above 85% of the input budget, shorten older messages unless pinned or explicitly kept in full.">
         <input type="checkbox" checked={selection.auto} disabled={selection.disabled} aria-label="Auto-summarize older messages"
@@ -153,6 +196,8 @@ export function ContextPicker({ messages, selection }: { messages: Message[]; se
         const pinned = selection.pinned.has(m.id)
         const branch = () => rows.slice(index, index + size).map(r => r.message)
         const summarized = isSummarized(m.id)
+        const summary = available(m) && summaries.get(m.id)
+        const open = expanded.has(m.id)
         const text = m.text.slice(0, 240).replace(/\s+/g, ' ').trim()
         const name = m.role === 'user' ? 'You' : 'Assistant'
         return <div key={m.id} className="context-row" style={{ marginLeft: Math.min(depth, 5) * 14 }}>
@@ -162,7 +207,8 @@ export function ContextPicker({ messages, selection }: { messages: Message[]; se
               onChange={e => setChecked(selection, [m], e.target.checked)}/>
             <span><strong>#{m.ordinal} · {name}</strong>
               {fixed ? ' · Prompt' : !available(m) ? ' · Excluded' : pinned ? ' · Pinned' :
-                summarized ? (selection.summaries.has(m.id) ? ' · Summary' : ' · Auto summary') :
+                summarized ? (selection.summaries.has(m.id) ? ' · Summary' : ' · Auto summary') +
+                  (ai && saved?.texts && !summary ? ' pending' : '') :
                 selection.fullText.has(m.id) ? ' · Full text' : m.generation && ' · ' + m.generation.model}
               <span title={text}>{text || 'No visible text'}</span>
             </span>
@@ -181,6 +227,18 @@ export function ContextPicker({ messages, selection }: { messages: Message[]; se
             onClick={() => setChecked(selection, [m], true, summarized ? 'full' : 'summary')}>
             {summarized ? <Check/> : <ListCollapse/>}Summarize
           </button>}
+          {summary && <div className="context-summary">
+            <button aria-expanded={open} aria-label={(open ? 'Hide' : 'View') + (ai ? ' AI summary' : ' quick excerpt') + ' for message ' + m.ordinal}
+              onClick={() => setExpanded(previous => {
+                const next = new Set(previous)
+                if (open) next.delete(m.id)
+                else next.add(m.id)
+                return next
+              })}>
+              <ChevronRight/>{ai ? 'Saved AI summary' : 'Quick excerpt'}{summary.group && ' · ' + summary.group}
+            </button>
+            {open && <div className="context-summary-text">{summary.text}</div>}
+          </div>}
         </div>
       })}
     </div>

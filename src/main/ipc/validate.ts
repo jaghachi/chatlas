@@ -188,12 +188,17 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       check(value === undefined)
       break
     case 'open':
+    case 'savedSummaries':
     case 'removeKey':
     case 'signOut':
       check(uuid(value))
       break
     case 'decline':
       check(receipt(value))
+      break
+    case 'reviewRegeneration':
+      record(value, ['stamp', 'messageId'])
+      check(receipt(value.stamp) && uuid(value.messageId))
       break
     case 'generateSummaries':
       record(value, ['stamp', 'confirmed'])

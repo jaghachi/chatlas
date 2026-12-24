@@ -6,6 +6,9 @@ import { readdirSync, statSync } from 'node:fs'
 import { dirname,join } from 'node:path'
 import { buildContext, indexMessages } from '../src/core/conversations'
 import { Fault } from '../src/core/errors'
+import { unassigned } from '../src/core/library'
+import { summaryKey } from '../src/core/repository'
+import { projectExport } from '../src/main/storage/portable'
 import { migrate } from '../src/main/storage/schema'
 import { schemaVersion, verifyDatabase } from '../src/main/storage/migrations'
 import { SQLiteStore } from '../src/main/storage'
@@ -42,6 +45,86 @@ test('versioned archive restores selection, sibling order, model snapshots, view
   assert.equal(restored.byOperation(b.operationId)!.route.profile.label, 'Ollama')
   assert.equal(restored.profiles()[0]!.label, 'New profile')
   assert.equal(Object.hasOwn(restored.profiles()[0]!, 'credentialRef'), false)
+})
+
+test('summary edits survive reopen, stay private and follow source and chat deletion', t => {
+  const { store, id, reopen } = temporary(t)
+  const a = pending(id)
+  store.commit({ attempt: a, newPrompt: { parentId: null, text: 'Question' }, selectionAtStart: null })
+  store.save({ ...a, status: 'completed', text: 'Answer' })
+  const first = { key: summaryKey(a.promptId, 'user', 'Question'), text: 'Private draft', messageId: a.promptId }
+  const second = { key: summaryKey(a.answerId, 'assistant', 'Answer'), text: 'Private answer summary', messageId: a.answerId }
+  const edited = { ...first, text: 'Private correction π' }
+  const keys = [first.key, second.key]
+  const old = { ...second, key: summaryKey(a.answerId, 'assistant', 'Old answer'), text: 'Stale' }
+  store.saveSummaries(id, [first, old])
+  assert.deepEqual(store.savedSummaries(id), [{ messageId: a.promptId, text: first.text }])
+  store.saveSummaries(id, [second])
+  assert.equal(store.readSummaries(id, [old.key]).size, 0)
+  store.saveSummaries(id, [edited])
+  assert.throws(() => store.saveSummaries(id, [first, { ...second, messageId: randomUUID() }]), { issue: 'restricted' })
+  assert.throws(() => store.saveSummaries(id, [{ ...first, text: ' ' }]), { issue: 'summaryIncomplete' })
+  const other = store.create()
+  assert.throws(() => store.saveSummaries(other, [first]), { issue: 'restricted' })
+  const restored = reopen()
+  const db = restored.library.db
+  const expected = new Map([[first.key, edited.text], [second.key, second.text]])
+  assert.deepEqual(restored.readSummaries(id, keys), expected)
+  assert.deepEqual(restored.readSummaries(other, keys), new Map())
+  assert.deepEqual(restored.savedSummaries(other), [])
+  assert.doesNotMatch(JSON.stringify(restored.read(id)), /Private/)
+  assert.doesNotMatch(projectExport(restored, { projectId: unassigned, chats: [id], materials: true, memory: true }).json, /Private/)
+  restored.organize({ folders: {}, chats: { [id]: { state: 'trash' } } })
+  assert.throws(() => restored.readSummaries(id, keys), { issue: 'restricted' })
+  assert.throws(() => restored.savedSummaries(id), { issue: 'restricted' })
+  assert.throws(() => restored.saveSummaries(id, [first]), { issue: 'restricted' })
+  restored.organize({ folders: {}, chats: {} })
+  assert.deepEqual(restored.readSummaries(id, keys), expected)
+  db.prepare('INSERT INTO forgotten VALUES (?)').run(a.answerId)
+  assert.deepEqual(restored.readSummaries(id, keys), new Map([[first.key, edited.text]]))
+  db.prepare('DELETE FROM forgotten WHERE id=?').run(a.answerId)
+  restored.saveSummaries(id, [second])
+  db.prepare("INSERT INTO restricted_items VALUES (?,?,'revoked')").run(a.answerId, id)
+  assert.deepEqual(restored.readSummaries(id, keys), new Map([[first.key, edited.text]]))
+  assert.deepEqual(restored.savedSummaries(id), [{ messageId: a.promptId, text: edited.text }])
+  assert.throws(() => restored.saveSummaries(id, [second]), { issue: 'restricted' })
+  restored.library.remove(id, restored.library.previewRemoval(id).stamp, true)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM context_summaries').get()!.n, 0)
+  verifyDatabase(db)
+})
+
+test('owner and editor summaries are isolated across reopen and revoked editors lose their entries', t => {
+  const { store, id, reopen } = temporary(t)
+  const a = pending(id)
+  store.commit({ attempt: a, newPrompt: { parentId: null, text: 'Question' }, selectionAtStart: null })
+  const key = summaryKey(a.promptId, 'user', 'Question')
+  const save = (view: SQLiteStore, text: string) => view.saveSummaries(id, [{ key, text, messageId: a.promptId }])
+  save(store, 'Owner')
+  const pair = store.library.db.prepare('INSERT INTO hub_clients(id,publicKey,role,expires) VALUES (?,?,?,?)')
+  for (const client of ['alice', 'bob', 'observer']) {
+    pair.run(client, client, client === 'observer' ? 'observer' : 'editor', Date.now() + 60_000)
+  }
+  assert.throws(() => store.forClient('observer'), { issue: 'restricted' })
+  save(store.forClient('alice'), 'Alice')
+  save(store.forClient('bob'), 'Bob')
+  const restored = reopen()
+  const alice = restored.forClient('alice')
+  const bob = restored.forClient('bob')
+  const read = (view: SQLiteStore) => view.readSummaries(id, [key]).get(key)
+  assert.equal(read(restored), 'Owner')
+  assert.equal(read(alice), 'Alice')
+  assert.equal(read(bob), 'Bob')
+  for (const view of [restored, alice, bob]) {
+    assert.deepEqual(view.savedSummaries(id), [{ messageId: a.promptId, text: read(view) }])
+  }
+  const db = restored.library.db
+  db.exec("UPDATE hub_clients SET enabled=0 WHERE id='alice'")
+  assert.throws(() => read(alice), { issue: 'restricted' })
+  assert.throws(() => alice.savedSummaries(id), { issue: 'restricted' })
+  assert.throws(() => save(alice, 'New'), { issue: 'restricted' })
+  assert.equal(db.prepare("SELECT 1 FROM context_summaries WHERE client='alice'").get(), undefined)
+  assert.equal(read(restored), 'Owner')
+  assert.equal(read(bob), 'Bob')
 })
 
 test('branch rules derive a path, edit under the original parent and answer exactly once', t => {
@@ -116,7 +199,7 @@ test('restart interrupts streaming and pending attempts once with no automatic r
   assert.equal(reopen().read(id).messages.length, 2)
 })
 
-for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) test(`schema ${version} upgrades preserve the archive across two opens`, t => {
+for (const version of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) test(`schema ${version} upgrades preserve the archive across two opens`, t => {
   const { store, id, filename, reopen } = temporary(t)
   const a = pending(id)
   store.commit({ attempt: a, newPrompt: { parentId: null, text: 'Original question' }, selectionAtStart: null })

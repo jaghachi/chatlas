@@ -1,5 +1,5 @@
 import type { Connections } from './connections'
-import type { ContextInput, Input, Message, Route } from './contracts'
+import type { ContextInput, Input, Issue, Message, Route } from './contracts'
 import { measureContext } from './conversations'
 import { inputBudget } from './capabilities'
 import { check, Fault, publicIssue } from './errors'
@@ -75,12 +75,13 @@ export function summaryBatch(plan: ContextInput[], history: Message[], route: Ro
   return { route, groups }
 }
 
-export function fillSummaries(plan: ContextInput[], texts: string[]) {
+// Only pending sources retain their placeholders in the approval preview.
+export function fillSummaries(plan: ContextInput[], texts: (string | undefined)[]) {
   let index = 0
   const messages = plan.map(m => {
     if (!m.modelSummary) return m
     const text = texts[index++]
-    check(text !== undefined, 'changed')
+    if (text === undefined) return m
     check(text.trim() && text.isWellFormed() && !text.includes('\0'), 'summaryIncomplete')
     return { ...m, content: m.content + text }
   })
@@ -103,17 +104,20 @@ export async function generate(connections: Connections, route: Route, input: In
   throw new Fault('summaryIncomplete')
 }
 
-export async function generateBatch(batch: SummaryBatch, connections: Connections, signal: AbortSignal, guard?:()=>void) {
-  const result: string[] = []
+export async function generateBatch(batch: SummaryBatch, connections: Connections, signal: AbortSignal, guard?:()=>void):
+  Promise<{ texts: string[]; issue?: Issue }> {
+  const texts: string[] = []
   try {
     for (const group of batch.groups) {
       const parts: string[] = []
       for (const input of group) parts.push(await generate(connections, batch.route, input, signal,guard))
-      result.push(parts.join('\n\n'))
+      texts.push(parts.join('\n\n'))
     }
-    return result
+    return { texts }
   } catch (error) {
-    // A partial branch must never replace its sources.
-    throw new Fault(publicIssue(error, 'disconnected'))
+    // Preserve whole nodes for a new review. Never keep part of one message.
+    const issue = publicIssue(error, 'disconnected')
+    if (!texts.length || signal.aborted) throw new Fault(issue)
+    return { texts, issue }
   }
 }

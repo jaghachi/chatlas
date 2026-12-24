@@ -20,7 +20,9 @@ function segments(context: Context, cutoff: number) {
   history.forEach((m, i) => {
     const kind = summaries.has(m.id) ? 'branch' : i < cutoff && !fullText.has(m.id) ? 'older' : 'full'
     const parent = m.parentId && tails.get(m.parentId)
-    if (kind !== 'full' && parent && parent.kind === kind && children.get(m.parentId) === 1) {
+    // An AI summary can be reused after a neighbor is excluded or pinned.
+    // Its model input must therefore contain only this one source.
+    if (!context.modelSummaries && kind !== 'full' && parent && parent.kind === kind && children.get(m.parentId) === 1) {
       parent.nodes.push(m)
       tails.set(m.id, parent)
     } else {

@@ -251,6 +251,9 @@ export interface Preview {
   stamp: string
   // Present only while awaiting permission to send the summary sources.
   summaryRequests?: number
+  summarySources?: string[]
+  summaryIssue?: Issue
+  regenerate?: true
 }
 
 export interface StartRequest extends TurnRequest {
@@ -411,7 +414,9 @@ export type Requests = {
   models: { input: string; output: Catalog }
   budget: { input: { profileId: string; model: string; context?: number; limit?: number }; output: ContextBudget }
   preview: { input: TurnRequest; output: Preview }
+  savedSummaries: { input: string; output: { messageId: string; text: string }[] }
   generateSummaries: { input: { stamp: string; confirmed: true }; output: Preview }
+  reviewRegeneration: { input: { stamp: string; messageId: string }; output: Preview }
   reviseSummaries: { input: { stamp: string; texts: string[] }; output: Preview }
   decline: { input: string; output: void }
   start: { input: StartRequest; output: AttemptRef }

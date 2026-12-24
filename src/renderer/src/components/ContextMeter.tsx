@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { MaterialContent } from './MaterialNode'
 import { ListCollapse, Pin, Sparkles } from 'lucide-react'
-import type { Catalog, ContextBudget, Result, Snapshot, TurnRequest, Tuning } from '../../../core/contracts'
+import type { Catalog, ContextBudget, ContextInput, Result, Snapshot, TurnRequest, Tuning } from '../../../core/contracts'
 import { buildContext, inputCost, measuredPrefix } from '../../../core/conversations'
 import { inputBudget, framing } from '../../../core/capabilities'
 import { runtimeEstimate } from '../../../core/runtime'
@@ -85,12 +85,11 @@ export function useDraftPlan(snapshot: Snapshot | null | undefined, request: Tur
     try {
       const context = draftContext(snapshot.messages, request, snapshot.view, materials)
       const plan = planContext(context, budget)
-      // Keep the picker independent of draft text when no rows are auto-shortened.
-      const automatic = new Set<string>()
-      for (const { summaryOf } of plan.messages) {
-        if (summaryOf) for (const id of summaryOf) if (!context.summaries.has(id)) automatic.add(id)
-      }
-      return { context, plan, automatic: automatic.size ? automatic : undefined }
+      // The picker shows the exact excerpt from the plan, including any
+      // adjacent messages grouped together by automatic shortening.
+      const summaries = new Map<string, ContextInput>()
+      for (const m of plan.messages) for (const id of m.summaryOf ?? []) summaries.set(id, m)
+      return { context, plan, summaries: summaries.size ? summaries : undefined }
     } catch {
       // A partial draft may be invalid. Send always verifies independently.
       return

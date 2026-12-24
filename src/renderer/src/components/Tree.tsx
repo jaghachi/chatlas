@@ -275,10 +275,13 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     return result
   }, [prompts,coords, tree, visible, view.positions, draft.position, showing, anchor, parentId, baseSizes, defaults.spacing, views,view.collapsed,closed])
 
+  // Keep released geometry visible while the graph or group move is being
+  // saved. A new gesture must also start from the box shown on the canvas.
+  const [pendingMove,setPendingMove]=useState<Partial<View>>()
   // Session prompts and messages have measured, changing heights. Keep their
   // window large enough without saving unsent content or layout to the graph.
   const {positions,sizes}=useMemo(()=>{
-    if (!Object.keys(sessionFrames).length) return {positions:basePositions,sizes:baseSizes}
+    if (!pendingMove && !Object.keys(sessionFrames).length) return {positions:basePositions,sizes:baseSizes}
     const positions=new Map(basePositions),sizes=new Map(baseSizes)
     for (const [id,frame] of Object.entries(sessionFrames)) {
       const box=fitFrame(frame.box,(frame.members ?? []).flatMap(key=>{
@@ -288,8 +291,16 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       positions.set(id,{x:box.x,y:box.y})
       sizes.set(id,{width:box.width,height:box.height})
     }
+    // Overlay the whole group after fitting frames so moving a frame and
+    // its members together can't stretch the frame back to its old origin.
+    for (const [id,point] of Object.entries(pendingMove?.positions ?? {})) {
+      if (!positions.has(id) || point===view.positions[id]) continue
+      positions.set(id,point)
+      const size=pendingMove?.sizes?.[id]
+      if (size) sizes.set(id,{...sizes.get(id)!,...size})
+    }
     return {positions,sizes}
-  },[basePositions,baseSizes,sessionFrames])
+  },[basePositions,baseSizes,sessionFrames,pendingMove,view.positions])
 
   const [undo, setUndo] = useState<Pick<View, 'positions' | 'draft' | 'viewport'>>()
   const camera = useRef<{ mode: 'manual' | 'follow' | 'fit' | 'center'; target?: string }>(
@@ -328,9 +339,20 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       before:Object.fromEntries(messages.map(([id])=>[id,view.positions[id] ?? null])),
       after:Object.fromEntries(messages)
     }:undefined
-    const saved=moves.length?await work.editGraph({op:'arrange',moves},delta?.after):undefined
-    if(!saved && delta) await work.workspace.moveMessages(delta.after)
-    if(moved || delta) work.drafts.move(patch,saved,delta)
+    if (!moves.length && !delta) {
+      work.drafts.move(patch)
+      return
+    }
+    setPendingMove(patch)
+    try {
+      const saved=moves.length?await work.editGraph({op:'arrange',moves},delta?.after):undefined
+      if(!saved && delta) await work.workspace.moveMessages(delta.after)
+      if(moved || delta) work.drafts.move(patch,saved,delta)
+    } finally {
+      // A failed save rolls back to the last confirmed box. A late response
+      // must never clear a newer move.
+      setPendingMove(current=>current===patch?undefined:current)
+    }
   }
   const boundaries=useMemo(()=>new Map([...work.frames].filter(([id])=>!views[id]?.archived)),[work.frames,views])
   const gestures=useCardGestures({tree,positions,sizes,parentId,view,group,frames:boundaries},()=>flow?.getZoom() ?? 1,patch=>{
