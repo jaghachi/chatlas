@@ -329,7 +329,8 @@ test('import, folder context, tags, archive and trash preserve a chat through re
       await organize.waitFor({ state: 'detached' })
       await filter.selectOption(view)
     }
-    await page.locator('.children').getByRole('button', { name: 'Example', exact: true }).waitFor()
+    await page.locator('.children').getByRole('button', { name: 'Example', exact: true }).click()
+    await settled(page, 2)
     await button(page, 'Model settings').click()
     await page.getByLabel('Apply to').selectOption({ label: 'This branch' })
     await page.getByLabel('System instructions').fill('Branch instructions')

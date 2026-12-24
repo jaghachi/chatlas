@@ -45,6 +45,8 @@ const bridge: ChatlasBridge = {
   rebuild: operation('rebuild'),
   previewRemoval: operation('previewRemoval'),
   removeChat: operation('removeChat'),
+  previewTrash: operation('previewTrash'),
+  emptyTrash: operation('emptyTrash'),
   projectChat: operation('projectChat'),
   estimateRecall: operation('estimateRecall'),
   openSource: operation('openSource'),

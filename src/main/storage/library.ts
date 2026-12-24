@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { check } from '../../core/errors'
 import { memoryEdit, projectEdit, unassigned, type Citation, type LibraryInfo, type Memory, type MemoryEdit, type MemoryMapInfo,
-  type Project, type ProjectEdit, type ReadScope, type Removal, type SearchInput } from '../../core/library'
+  type Project, type ProjectEdit, type ReadScope, type Removal, type SearchInput, type TrashRemoval } from '../../core/library'
 import type { Organizer } from '../../core/contracts'
 import { prepareSearch } from './librarySchema'
 import { rebuildOnline } from './rebuild'
@@ -10,13 +10,14 @@ import { ftsEnabled, resolveSource, search } from './search'
 import { ownership, recordSources, requireAccess, restricted, revokeLinks, revokeMemory } from './policy'
 
 export type Transaction = <T>(run:()=>T) => T
+type RemovalScope = 'chat'|'trash'
 export const fingerprint = (s:unknown) => createHash('sha256').update(JSON.stringify(s)).digest('hex')
 export function memoryRow(row:Record<string,unknown>):Memory {
   const { previous,sources,...fields } = row
   return { ...fields, sources:JSON.parse(String(sources)), ...(typeof previous === 'number' && { previous }) } as Memory
 }
 export class Library {
-  private deletes = new Map<string,{ id:string; at:number; digest:string }>()
+  private deletes = new Map<string,{ scope:RemovalScope; id:string; at:number; digest:string }>()
   constructor(readonly db:DatabaseSync, private readonly transaction:Transaction) {}
 
   scope(chat:string):ReadScope {
@@ -166,35 +167,68 @@ export class Library {
     })
   }
 
-  private impact(id:string) {
-    const row = this.db.prepare(`SELECT id,title,epoch,projectId,updatedAt,
+  // Resolve the entire project Trash from persisted filing, independent of the
+  // sidebar's search, pagination and selection. Bind consent to this exact set.
+  private impact(scope:RemovalScope,id:string) {
+    const db = this.db
+    const data:Organizer = JSON.parse(String(db.prepare('SELECT organizer FROM workspace').get()!.organizer))
+    if (scope==='trash') check(db.prepare('SELECT 1 FROM projects WHERE id=?').get(id),'project')
+    const candidates = scope==='chat' ? [id] : Object.keys(data.chats).filter(key => data.chats[key]?.state==='trash')
+    const rows = db.prepare(`SELECT id,title,epoch,projectId,updatedAt,source,
       (SELECT count(*) FROM messages WHERE conversationId=c.id) AS messages,
-      (SELECT count(*) FROM card_revisions WHERE conversationId=c.id) AS revisions,
-      (SELECT count(DISTINCT d.id) FROM dependent_sources d WHERE d.sourceChat=c.id AND d.conversationId!=c.id) AS dependent
-      FROM conversations c WHERE id=?`).get(id)
-    check(row,'history')
-    return row
+      (SELECT count(*) FROM card_revisions WHERE conversationId=c.id) AS revisions
+      FROM conversations c WHERE id IN (SELECT value FROM json_each(?)) AND (?='chat' OR projectId=?) ORDER BY id`)
+      .all(JSON.stringify(candidates),scope,id)
+    if (scope==='chat') check(rows.length,'history')
+    const ids = rows.map(row => String(row.id))
+    const list = JSON.stringify(ids)
+    const dependent = db.prepare(`WITH targets AS (SELECT value FROM json_each(?))
+      SELECT DISTINCT id FROM dependent_sources
+      WHERE sourceChat IN targets AND conversationId NOT IN targets ORDER BY id`).all(list)
+    const digest = fingerprint([rows,dependent,scope==='chat' ? data.chats[id]?.state ?? '' : 'trash'])
+    const counts = { messages:rows.reduce((sum,row) => sum+Number(row.messages),0),
+      revisions:rows.reduce((sum,row) => sum+Number(row.revisions),0),dependent:dependent.length }
+    return { data,rows,ids,list,digest,counts }
   }
-  previewRemoval(id:string):Removal {
-    const row = this.impact(id)
+  private preview(scope:RemovalScope,id:string) {
+    const { rows,ids,digest,counts,data } = this.impact(scope,id)
     const stamp = randomUUID()
     if (this.deletes.size >= 16) this.deletes.delete(this.deletes.keys().next().value!)
-    this.deletes.set(stamp,{ id,at:Date.now(),digest:fingerprint(row) })
-    return { id,title:String(row.title),messages:Number(row.messages),revisions:Number(row.revisions),dependent:Number(row.dependent),stamp }
+    this.deletes.set(stamp,{ scope,id,at:Date.now(),digest })
+    return { rows,ids,stamp,counts,data }
+  }
+  previewRemoval(id:string):Removal {
+    const { rows,stamp,counts,data } = this.preview('chat',id)
+    const row = rows[0]!
+    return { id,title:String(row.title),projectId:String(row.projectId),inTrash:data.chats[id]?.state==='trash',stamp,...counts }
+  }
+  previewTrash(projectId:string):TrashRemoval {
+    const { ids,stamp,counts } = this.preview('trash',projectId)
+    return { projectId,ids,stamp,...counts }
   }
   remove(id:string,stamp:string,confirmed:true) {
+    this.erase('chat',id,stamp,confirmed)
+  }
+  emptyTrash(projectId:string,stamp:string,confirmed:true) {
+    return this.erase('trash',projectId,stamp,confirmed)
+  }
+  private erase(scope:RemovalScope,id:string,stamp:string,confirmed:true) {
     const pending = this.deletes.get(stamp)
     this.deletes.delete(stamp)
-    check(pending?.id === id && confirmed && Date.now()-pending.at < 300000,'consent')
+    check(pending?.scope===scope && pending.id===id && confirmed===true && Date.now()-pending.at < 300000,'consent')
     const db = this.db
-    this.transaction(() => {
-      check(pending.digest === fingerprint(this.impact(id)),'changed')
-      check(!db.prepare("SELECT 1 FROM attempts WHERE conversationId=? AND status IN ('pending','streaming')").get(id),'busy')
-      const source = db.prepare('SELECT source FROM conversations WHERE id=?').get(id)?.source
-      if (source) db.prepare('INSERT OR REPLACE INTO erased_sources VALUES (?,?)').run(fingerprint(source),Date.now())
-      const affected = revokeLinks(db,[id],'deleted')
+    return this.transaction(() => {
+      const { data,rows,ids,list,digest } = this.impact(scope,id)
+      check(pending.digest===digest,'changed')
+      if (!ids.length) return ids
+      check(!db.prepare(`SELECT 1 FROM attempts WHERE conversationId IN (SELECT value FROM json_each(?))
+        AND status IN ('pending','streaming')`).get(list),'busy')
+      const mark = db.prepare('INSERT OR REPLACE INTO erased_sources VALUES (?,?)')
+      for (const { source } of rows) if (source) mark.run(fingerprint(source),Date.now())
+      const removed = new Set(ids)
+      const affected = revokeLinks(db,ids,'deleted')
       for (const row of affected) {
-        if (row.chat === id) continue
+        if (removed.has(row.chat)) continue
         db.prepare('DELETE FROM debate_runs WHERE cardId=?').run(row.id)
         db.prepare('DELETE FROM effective_inputs WHERE attemptId IN (SELECT attemptId FROM attempts WHERE answerId=?)').run(row.id)
         db.prepare("UPDATE memory SET status='forgotten',text='',sources='[]' WHERE id=?").run(row.id)
@@ -204,17 +238,19 @@ export class Library {
           'createdAt',createdAt,'updatedAt',createdAt,'unavailable',json('true'),'title','Source removed',
           'body','','author','Owner','sources',json('[]')) WHERE cardId=?`).run(row.id)
       }
-      const data:Organizer = JSON.parse(String(db.prepare('SELECT organizer FROM workspace').get()!.organizer))
-      delete data.chats[id]
-      db.prepare('UPDATE workspace SET organizer=?,currentId=CASE WHEN currentId=? THEN NULL ELSE currentId END')
-        .run(JSON.stringify(data),id)
-      db.prepare('UPDATE conversations SET selectedId=NULL WHERE id=?').run(id)
+      for (const key of ids) delete data.chats[key]
+      db.prepare(`UPDATE workspace SET organizer=?,
+        currentId=CASE WHEN currentId IN (SELECT value FROM json_each(?)) THEN NULL ELSE currentId END`)
+        .run(JSON.stringify(data),list)
+      db.prepare('UPDATE conversations SET selectedId=NULL WHERE id IN (SELECT value FROM json_each(?))').run(list)
       for (const table of ['views','search_items','import_receipts','imported_nodes','attempts','messages','restricted_items']) {
-        db.prepare('DELETE FROM '+table+' WHERE conversationId=?').run(id)
+        db.prepare('DELETE FROM '+table+' WHERE conversationId IN (SELECT value FROM json_each(?))').run(list)
       }
-      db.prepare('DELETE FROM dependent_sources WHERE conversationId=? OR sourceChat=?').run(id,id)
-      db.prepare('DELETE FROM conversations WHERE id=?').run(id)
+      db.prepare(`WITH targets AS (SELECT value FROM json_each(?))
+        DELETE FROM dependent_sources WHERE conversationId IN targets OR sourceChat IN targets`).run(list)
+      db.prepare('DELETE FROM conversations WHERE id IN (SELECT value FROM json_each(?))').run(list)
       db.prepare('UPDATE projects SET revision=revision+1').run()
+      return ids
     })
   }
 }

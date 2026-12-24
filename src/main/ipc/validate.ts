@@ -9,7 +9,7 @@ import { exportStyles,importStyles } from '../../core/prompts'
 import { agentUse } from '../../core/agents'
 import { toolAdmin,toolQuery,manualCall,toolCard } from '../../core/tools'
 import { importOptions,exportOptions,importResource,recoveryQuery } from '../../core/archives'
-import { recallOptions,memoryEdit,projectEdit,searchInput,confirmRemoval } from '../../core/library'
+import { recallOptions,memoryEdit,projectEdit,searchInput,confirmRemoval,confirmTrash } from '../../core/library'
 import { transferInput } from '../../core/graph'
 import { replayInput } from '../../core/graph'
 import { builtinProfileId, type Method, type Requests } from '../../core/contracts'
@@ -94,8 +94,10 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'memory': return check(memoryEdit.safeParse(value).success)
     case 'search': return check(searchInput.safeParse(value).success)
     case 'rebuild': return check(value === undefined)
+    case 'previewTrash':
     case 'previewRemoval': return check(uid.safeParse(value).success)
     case 'removeChat': return check(confirmRemoval.safeParse(value).success)
+    case 'emptyTrash': return check(confirmTrash.safeParse(value).success)
     case 'projectChat': return check(uid.safeParse(value).success)
     case 'estimateRecall': return check(z.strictObject({ projectOnly:z.boolean().optional(),conversationId:uid,query:z.string().max(4000),room:z.int().min(-100000000).max(100000000),options:recallOptions.optional(),represented:z.array(uid).max(51000) }).safeParse(value).success)
     case 'openSource': return check(z.strictObject({ conversationId:uid,id:uid }).safeParse(value).success)

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Search, X } from 'lucide-react'
 import { issues } from '../../../core/contracts'
-import { unassigned, memoryKinds, type SearchResult, type Memory, type ProjectEdit, type Removal } from '../../../core/library'
+import { unassigned, memoryKinds, type SearchResult, type Memory, type ProjectEdit } from '../../../core/library'
+import { ConversationTrash, RemovalReview } from './ConversationTrash'
 import type { Unsupported,RecoveryPage } from '../../../core/archives'
 import { unwrap } from '../workspace'
 import { type DataTab, type LibraryPanel } from './useLibrary'
@@ -234,32 +235,7 @@ function Archive({library:l}:Props) {
   </div>
 }
 
-function Delete({ library:l }:Props) {
-  const [plan,show] = useState<Removal>()
-  const [confirmed,confirm] = useState(false)
-  const w = l.workspace
-  useEffect(() => { void window.chatlas.previewRemoval(l.canvas.chat).then(unwrap).then(show).catch(w.report) },[l.canvas.chat])
-  async function remove() {
-    if (!plan || !confirmed) return
-    try {
-      unwrap(await window.chatlas.removeChat({ id:plan.id,stamp:plan.stamp,confirmed:true }))
-      const next = w.conversations.find(c => c.id!==plan.id && c.projectId===l.active)
-      l.close()
-      await w.open(next?.id ?? unwrap(await window.chatlas.projectChat(l.active)))
-      await w.reload()
-    } catch (e) { w.report(e) }
-  }
-  return <div className="work-body">{plan && <>
-    <strong>Permanently delete “{plan.title}”</strong>
-    <p>{plan.messages} messages · {plan.revisions} material revisions · {plan.dependent} directly dependent records in other chats.</p>
-    <p>This removes the conversation, linked memory and search records, and redacts dependent stored excerpts.
-      Existing backups, plaintext exports and previously delivered model inputs remain outside this action.</p>
-    <label><input type="checkbox" checked={confirmed} onChange={() => confirm(!confirmed)}/>I understand this cannot be undone</label>
-    <button disabled={!confirmed || w.working || !!w.snapshot?.live} onClick={() => void remove()}>Permanently delete conversation</button>
-  </>}</div>
-}
-
-const tabs:DataTab[] = ['Projects','Search','Memory','Import','Export','Archive','Delete']
+const tabs:DataTab[] = ['Projects','Search','Memory','Import','Export','Archive','Trash','Delete']
 export function LibraryDialog({ library:l }:Props) {
   const { info,tab,workspace:w } = l
   return <Modal className="work-dialog materials data-dialog" label="Projects and data" close={l.close}>
@@ -268,7 +244,9 @@ export function LibraryDialog({ library:l }:Props) {
       <button className="icon" aria-label="Close data" onClick={l.close}><X/></button></header>
     {w.issue && <button role="alert" onClick={() => w.setIssue(null)}>{issues[w.issue]}<X/></button>}
     {info && info.active===l.active && (tab==='Projects' ? <Projects library={l}/> : tab==='Search' ? <Find library={l}/> :
-      tab==='Memory' ? <Memories library={l}/> : tab==='Delete' ? <Delete library={l}/> : tab==='Archive' ? <Archive library={l}/> :
+      tab==='Memory' ? <Memories library={l}/> : tab==='Archive' ? <Archive library={l}/> :
+      tab==='Trash' ? <ConversationTrash key={l.active} library={l}/> :
+      tab==='Delete' ? <RemovalReview key={l.canvas.chat} library={l} target={l.canvas.chat} back={l.close}/> :
       tab==='Import' ? <ImportArchive library={l}/> :
         <ExportArchive project={l.active} workspace={w}/>)}
   </Modal>

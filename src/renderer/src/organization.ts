@@ -1,8 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useState } from 'react'
 import { isLocal, type Message,type TurnRequest,type Conversation, type Filing, type Issue, type Organizer, type Tuning } from '../../core/contracts'
 import { inputBudget, minimumInput, modelBudget, reasoningState, validTuning } from '../../core/capabilities'
-import { unwrap, type Workspace } from './workspace'
-import { publicIssue } from '../../core/errors'
+import type { Workspace } from './workspace'
 
 // Run settings follow reply parents. Pins, graph edges and selected context
 // do not introduce a new path. Editing a prompt creates a sibling.
@@ -41,9 +40,7 @@ function readControls(): Controls {
 
 export function useOrganization(workspace: Workspace, path: string[]) {
   const { snapshot, profileId, catalog, catalogs, setIssue } = workspace
-  const [data, setData] = useState<Organizer>({ folders: {}, chats: {} })
-  const [loaded, setLoaded] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const { organizer:data, organize:save, saving } = workspace
   const [prefs, setPrefs] = useState(readControls)
   // Remember the first selection even when the user never touched the picker.
   // A later reorder or removal must not silently change the destination.
@@ -61,27 +58,6 @@ export function useOrganization(workspace: Workspace, path: string[]) {
     try { localStorage.setItem(storage, JSON.stringify(next)) }
     catch { setIssue('storage') }
   }, [catalogs, prefs, setIssue,workspace.host])
-  useEffect(() => {
-    const refresh=()=>void window.chatlas.organizer(undefined).then(unwrap).then(value => {
-      setData(value)
-      setLoaded(true)
-    }).catch(error => setIssue(publicIssue(error)))
-    refresh()
-    window.addEventListener('chatlas:organizer',refresh)
-    return ()=>window.removeEventListener('chatlas:organizer',refresh)
-  }, [setIssue])
-
-  async function save(next: Organizer) {
-    if (!loaded || saving) return false
-    setSaving(true)
-    try {
-      unwrap(await window.chatlas.organize(next))
-      setData(next)
-      return true
-    } catch (e) { setIssue(publicIssue(e)); return false }
-    finally { setSaving(false) }
-  }
-
   const chat = snapshot?.conversation
   const folders = lineage(data, chat && filing(data, chat).folder)
   const boundary = folders.findLastIndex(id => data.folders[id]!.isolated)
@@ -187,7 +163,7 @@ export function useOrganization(workspace: Workspace, path: string[]) {
   }
   return { data, save, saving, model, modelFor, modelAt, pickerScope, settingsScope, reasoning, tuning, tuningFor, promptTuning, get, update, inherited, initial, preferred, budgetIssue,
     inheritedEffort: (scope: string, name: string,provider=profileId) => preferencesBefore(scope, name,provider).effort,
-    ready: Boolean(loaded && !budgetIssue && catalog?.models.includes(model) && catalog.profile.available && workspace.profile?.available &&
+    ready: Boolean(snapshot && !budgetIssue && catalog?.models.includes(model) && catalog.profile.available && workspace.profile?.available &&
       !workspace.refreshing && (profileId !== 'unsloth' ||
         (!workspace.switching && !catalog.studio?.loading && catalog.studio?.active === model))),
     scopes: ['global', ...shared, chat?.id ?? '', ...path.slice(-1)] }

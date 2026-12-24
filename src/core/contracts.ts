@@ -5,7 +5,7 @@ import type { Version,VersionRef,DefinitionChange,FindDefinitions,GroupCheck,Gro
 import type { PromptStage,ImportStyles } from './prompts'
 import type { ToolAdmin,ToolQuery,ToolState,Candidate,Outcome,Invocation } from './tools'
 import type { MemoryMapInfo, RecallQuery } from './library'
-import type { Evidence, RecallPlan, RecallOptions, LibraryInfo, ProjectEdit, Memory, MemoryEdit, SearchInput, SearchResult, Removal } from './library'
+import type { Evidence, RecallPlan, RecallOptions, LibraryInfo, ProjectEdit, Memory, MemoryEdit, SearchInput, SearchResult, Removal, TrashRemoval } from './library'
 import type { TransferInput } from './graph'
 import type { ReplayInput, ReplayPlan, ReplayResult } from './graph'
 import type { Geometry, SynthesisInput, SynthesisReview, CardRevision, Graph, GraphRequest, MaterialRef, SentInput, SourceRef } from './graph'
@@ -338,6 +338,8 @@ export type Requests = {
   rebuild: { input: undefined; output: boolean }
   previewRemoval: { input: string; output: Removal }
   removeChat: { input: { id:string;stamp:string;confirmed:true }; output: void }
+  previewTrash: { input: string; output: TrashRemoval }
+  emptyTrash: { input: { projectId:string;stamp:string;confirmed:true }; output: void }
   projectChat: { input: string; output: string }
   estimateRecall: { input: RecallQuery; output: RecallPlan }
   openSource: { input: { conversationId:string;id:string }; output: void }

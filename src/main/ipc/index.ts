@@ -134,13 +134,19 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   handle('project', input => store.library.change(input))
   handle('memory', input => store.library.memory(input))
   handle('rebuild', () => store.library.rebuildOnline())
+  function afterRemoval(ids:string[]) {
+    for (const id of ids) router.browser?.dispose(id)
+    clear()
+    archives.cancel()
+  }
   handle('previewRemoval', id => store.library.previewRemoval(id))
   handle('removeChat', ({ id,stamp,confirmed }) => {
     store.library.remove(id,stamp,confirmed)
-    router.browser?.dispose(id)
-    gateway.revalidate()
-    clear()
-    archives.cancel()
+    afterRemoval([id])
+  })
+  handle('previewTrash', projectId => store.library.previewTrash(projectId))
+  handle('emptyTrash', ({ projectId,stamp,confirmed }) => {
+    afterRemoval(store.library.emptyTrash(projectId,stamp,confirmed))
   })
   handle('resultResource',async action=>{
     const resource=()=>resultResource(store.library.db,action,store.displaySources(action.answerId))

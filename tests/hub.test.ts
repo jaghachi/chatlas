@@ -78,6 +78,21 @@ async function fixture(t:TestContext) {
     left,right,viewer,first,second,watch,client,a,b,c,alice,bob,reader,lockedId,config,generation,calls,target,launch,plan,identity }
 }
 
+test('hub editors cannot reopen trashed conversations or authorize permanent Trash deletion',async t=>{
+  const { store,left,id,alt,projectId,owner,a,first }=await fixture(t)
+  await left.invoke('open',alt)
+  store.organize({folders:{},chats:{[id]:{state:'trash'}}})
+  await assert.rejects(left.invoke('open',id),{issue:'restricted'})
+  assert.equal((await left.invoke('list',undefined)).currentId,alt)
+  const { stamp }=store.library.previewTrash(projectId)
+  for (const [method,input] of [['previewTrash',projectId],['emptyTrash',{projectId,stamp,confirmed:true}]]) {
+    const reply=await owner.handle(publicId(a),{...first.session,op:'command',method,operation:randomUUID(),input})
+    assert.equal(reply.ok,false)
+  }
+  store.organize({folders:{},chats:{}})
+  assert.equal((await left.invoke('open',id)).conversation.id,id)
+})
+
 test('P6-02 two independently signed clients reconnect in reverse order, operation replay, revocation, lock and cursor',async t=>{
   const f=await fixture(t)
   const { left,right,viewer,id,alt,attempt,other,store,config,lockedId,owner,calls,a,b,watch,client }=f

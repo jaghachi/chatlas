@@ -13,6 +13,7 @@ type Props = {
   org: Organization
   search: string
   importChats: () => void
+  manageTrash: () => void
 }
 
 // Keep folder headings, the active conversation and keyboard focus mounted.
@@ -48,7 +49,7 @@ function ChatRows({items,current,render}:{items:Conversation[];current:string;re
   </div>
 }
 
-export function Folders({ conversations, current, open, org, search, importChats }: Props) {
+export function Folders({ conversations, current, open, org, search, importChats, manageTrash }: Props) {
   const { data, save } = org
   const { folders, chats } = data
   const [collapsed, fold] = useState<string[]>([])
@@ -57,6 +58,11 @@ export function Folders({ conversations, current, open, org, search, importChats
   const [multi, setMulti] = useState(false)
   const [manage, setManage] = useState<string[]>([])
   const [view, setView] = useState('Chats')
+  const inTrash = view === 'Trash'
+  // The Trash dialog can restore or permanently delete selected sidebar rows.
+  useEffect(() => {
+    if (inTrash) select(ids => ids.filter(id => chats[id]?.state === 'trash'))
+  }, [inTrash, chats])
   useEffect(()=>{
     const reset=()=>{setView('Chats');select([]);fold([]);setMulti(false)}
     window.addEventListener('chatlas:organizer',reset)
@@ -69,7 +75,7 @@ export function Folders({ conversations, current, open, org, search, importChats
   const folderPath = (id: string) => lineage(data, id).map(key => folders[key]!.name).join(' / ')
   const rows = conversations.filter(c => {
     const info = filing(data, c)
-    const visible = view === 'Trash' ? info.state === 'trash' : view === 'Archived' ? info.state === 'archive' :
+    const visible = inTrash ? info.state === 'trash' : view === 'Archived' ? info.state === 'archive' :
       !info.state && (view !== 'Favorites' || info.favorite)
     return visible && (!query||[c.title, info.tags, c.importedProject, folderPath(info.folder ?? '')].join(' ').toLowerCase().includes(query))
   }).sort((a,b) => Number(!!chats[b.id]?.pinned) - Number(!!chats[a.id]?.pinned) ||
@@ -107,7 +113,8 @@ export function Folders({ conversations, current, open, org, search, importChats
     return <div className="file-row" key={c.id} draggable onDragStart={e => e.dataTransfer.setData(dragType, c.id)}>
       {multi && <input type="checkbox" aria-label={'Select ' + c.title} checked={selection.includes(c.id)}
         onChange={e => select(e.target.checked ? [...selection, c.id] : selection.filter(id => id !== c.id))}/>}
-      <button aria-current={c.id === current ? 'page' : undefined} title={[c.title, info.tags, c.importedProject].filter(Boolean).join(' · ')} onClick={() => open(c.id)}>
+      <button aria-current={c.id === current ? 'page' : undefined} title={[c.title, info.tags, c.importedProject].filter(Boolean).join(' · ')}
+        onClick={() => inTrash ? setManage([c.id]) : open(c.id)}>
         {info.pinned ? <Pin/> : info.favorite ? <Star/> : <MessageSquare/>}<span>{c.title}</span>
       </button>
       <button className="icon" aria-label={'Organize ' + c.title} onClick={() => setManage([c.id])}><Ellipsis/></button>
@@ -172,7 +179,7 @@ export function Folders({ conversations, current, open, org, search, importChats
         <h2 {...drop('')}>Unfiled chats</h2>
         {chatList(grouped.get(''))}
       </>}
-      {!rows.length && <p>No matches</p>}
+      {!rows.length && <p>{inTrash && !query ? 'Trash is empty' : 'No matches'}</p>}
     </nav>
     {edit && <Modal className="organize" close={() => setEdit(undefined)}>
       <header><h2>{edit.id ? 'Edit folder' : 'New folder'}</h2></header>
@@ -205,7 +212,12 @@ export function Folders({ conversations, current, open, org, search, importChats
     </Modal>}
     {!!manage.length && <Modal className="organize" close={() => setManage([])}>
       <header><h2>Organize {manage.length === 1 ? 'chat' : manage.length + ' chats'}</h2><button onClick={() => setManage([])}>Close</button></header>
-      <div className="fields">
+      {inTrash ? <div className="fields">
+        {manage.length === 1 && <strong>{conversations.find(c => c.id === manage[0])?.title}</strong>}
+        <p>Restore to Chats to open {manage.length === 1 ? 'this conversation' : 'these conversations'}.</p>
+        <button disabled={org.saving} onClick={() => void apply(manage, { state: '' })}>Restore</button>
+        <button onClick={() => { setManage([]); manageTrash() }}>Manage Trash</button>
+      </div> : <div className="fields">
         <label>Move to<select value="" onChange={e => void apply(manage, { folder: e.target.value === 'root' ? '' : e.target.value, state: '' })}>
           <option disabled value="">Choose folder</option><option value="root">Unfiled chats</option>
           {entries.map(([id]) => <option key={id} value={id}>{folderPath(id)}</option>)}
@@ -216,10 +228,10 @@ export function Folders({ conversations, current, open, org, search, importChats
           <label>Tags<input name="tags" maxLength={500} defaultValue={manage.length === 1 ? item.tags : ''}/></label>
           <button className="secondary">Save tags</button>
         </form>
-        {view === 'Trash' || view === 'Archived' ? <button onClick={() => void apply(manage, { state: '' })}>Restore</button> :
+        {view === 'Archived' ? <button onClick={() => void apply(manage, { state: '' })}>Restore</button> :
           <button onClick={() => void apply(manage, { state: 'archive' })}>Archive</button>}
-        {view !== 'Trash' && <button onClick={() => void apply(manage, { state: 'trash' })}>Move to trash</button>}
-      </div>
+        <button disabled={org.saving} onClick={() => void apply(manage, { state: 'trash' })}>Move to trash</button>
+      </div>}
     </Modal>}
   </>
 }

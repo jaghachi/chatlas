@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { type AttemptRef, type Catalog, type Change, type Conversation, type Issue, type ExecutionHost, type Preview,
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type AttemptRef, type Catalog, type Change, type Conversation, type Issue, type ExecutionHost, type Organizer, type Preview,
   type Profile, type Result, type Snapshot, type TurnRequest, type View, builtinProfileId, isLocal, isOpen } from '../../core/contracts'
 import { Fault, publicIssue } from '../../core/errors'
 import { catalogLifetime, catalogReasoning, excludeModel, rejectReasoning } from '../../core/capabilities'
 import { patchPositions,type Graph, type GraphEdit,type PositionPatch } from '../../core/graph'
 import { usePreferences } from './preferences'
+import { filing } from './organization'
 
 export function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new Fault(result.issue)
@@ -33,7 +34,12 @@ export function applyChange(snapshot: Snapshot, change: Change): Snapshot {
 export function useWorkspace() {
   const api = window.chatlas
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
-  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [allConversations, setConversations] = useState<Conversation[]>([])
+  const [organizer, setOrganizer] = useState<Organizer>({ folders:{}, chats:{} })
+  const [saving, setSaving] = useState(false)
+  // Only the sidebar filter and Trash manager need the complete list.
+  const conversations = useMemo(() => allConversations.filter(c => organizer.chats[c.id]?.state !== 'trash'),
+    [allConversations, organizer])
   const [host,setHost]=useState<ExecutionHost>()
   const [connected,setConnected]=useState(true)
   const [profiles, setProfiles] = useState<Profile[]>([])
@@ -91,7 +97,7 @@ export function useWorkspace() {
   const [working, setWorking] = useState(false)
   const [preview, setPreview] = useState<{ request: TurnRequest; data: Preview } | null>(null)
   const lock = useRef(false)
-  const current = useRef<{ id: string; navigation: number } | null>(null)
+  const current = useRef<{ id: string; projectId?: string; navigation: number } | null>(null)
   const nav = useRef(0)
   const selectionRevision = useRef(0)
   const latest = useRef(new Map<string, Change>())
@@ -187,24 +193,82 @@ export function useWorkspace() {
     const currentBatch = result.live ? applyChange({ ...result, sequence: result.live.sequence - 1 }, result.live) : result
     const snapshot = change ? applyChange(currentBatch, change) : currentBatch
     latest.current.delete(result.conversation.id)
-    current.current = { id: snapshot.conversation.id, navigation: nav.current }
+    current.current = { id: snapshot.conversation.id, projectId: snapshot.conversation.projectId, navigation: nav.current }
     setSnapshot(snapshot)
     setConversations(previous => [snapshot.conversation, ...previous.filter(c => c.id !== snapshot.conversation.id)])
   }, [])
 
-  const open = useCallback(async (id?: string) => {
+  const open = useCallback(async (id?: string, newInProject?: string) => {
     const token = ++nav.current
     setPreview(null)
     setIssue(null)
     try {
+      if (!id && newInProject) {
+        id = unwrap(await api.projectChat(newInProject))
+        if (nav.current !== token) return
+      }
       const result = unwrap(await (id ? api.open(id) : api.create(undefined)))
       if (nav.current === token) show(result)
     } catch (error) {
       if (nav.current !== token) return
       if (current.current) current.current = { ...current.current, navigation: token }
+      else setSnapshot(null)
       report(error)
     }
   }, [report, show])
+
+  // A removed chat has no successor. Keep the project, never open an unrelated
+  // transcript, and invalidate any request still resolving for the old canvas.
+  const startBlank = useCallback((projectId?:string) => {
+    current.current = null
+    return open(undefined, projectId)
+  }, [open])
+
+  async function organize(next:Organizer) {
+    if (saving) return false
+    setSaving(true)
+    try {
+      unwrap(await api.organize(next))
+      const active = current.current
+      if (active && next.chats[active.id]?.state === 'trash') await startBlank(active.projectId)
+      setOrganizer(next)
+      return true
+    } catch (error) { report(error); return false }
+    finally { setSaving(false) }
+  }
+
+  async function removed(ids:string[], dependent:number) {
+    const deleted = new Set(ids)
+    for (const id of ids) latest.current.delete(id)
+    setConversations(rows => rows.filter(c => !deleted.has(c.id)))
+    setOrganizer(previous => {
+      const chats = { ...previous.chats }
+      for (const id of ids) delete chats[id]
+      return { ...previous, chats }
+    })
+    const active = current.current
+    if (!active) return
+    if (deleted.has(active.id)) await startBlank(active.projectId)
+    // Refresh any redacted excerpts in place without switching chats.
+    else if (dependent && active.navigation === nav.current) await open(active.id)
+  }
+
+  const reload = useCallback(async (hub = false) => {
+    const token = nav.current
+    // Resolve filing before the first open, including profiles whose saved
+    // currentId still points into Trash from an earlier version.
+    const [list, data] = await Promise.all([api.list(undefined).then(unwrap), api.organizer(undefined).then(unwrap)])
+    if (token !== nav.current) return
+    setConversations(list.conversations)
+    setOrganizer(data)
+    const id = current.current?.id ?? list.currentId
+    // A newly attached hub editor starts without a personal selection. On a
+    // standalone desktop a null selection can mean deletion interrupted by exit.
+    const selected = id ? list.conversations.find(c => c.id === id)
+      : hub ? list.conversations.find(c => !filing(data, c).state) : undefined
+    if (selected && data.chats[selected.id]?.state !== 'trash') await open(selected.id)
+    else await startBlank(selected?.projectId ?? current.current?.projectId)
+  }, [open, startBlank])
 
   useEffect(() => {
     const connection=api.subscribeHost(available=>{
@@ -218,13 +282,8 @@ export function useWorkspace() {
       selectionRevision.current++
       if (!available) { setIssue('hubUnavailable'); return }
       void loadProfiles().catch(report)
-      api.list(undefined).then(unwrap).then(({ conversations,currentId })=>{
-        setConversations(conversations)
-        const selected=current.current?.id ?? currentId ?? conversations[0]?.id
-        if (selected) void open(selected)
-      }).catch(report)
+      void reload(true).catch(report)
     })
-    api.execution(undefined).then(unwrap).then(setHost).catch(report)
     const cleanup = api.subscribe(change => {
       latest.current.set(change.conversationId, change)
       setSnapshot(previous => previous ? applyChange(previous, change) : null)
@@ -255,13 +314,13 @@ export function useWorkspace() {
       // only local profile metadata, never refetch or switch the catalog.
       if (change.failure && !isOpen(change.status)) void loadProfiles().catch(report)
     })
-    api.list(undefined).then(unwrap).then(({ conversations, currentId }) => {
-      setConversations(conversations)
-      if (!nav.current) void open(currentId ?? conversations[0]?.id)
-    }).catch(report)
+    void api.execution(undefined).then(unwrap).then(host => {
+      setHost(host)
+      return host.mode === 'hub'
+    }).catch(error => { report(error); return false }).then(reload).catch(report)
     void loadProfiles().catch(report)
     return ()=>{connection();cleanup()}
-  }, [open, loadProfiles, report])
+  }, [reload, loadProfiles, report])
 
   const select = useCallback((messageId: string | null) => {
     const conversationId = current.current?.id
@@ -379,12 +438,8 @@ export function useWorkspace() {
   function manageUsage() {
     api.manageUsage(undefined).then(unwrap).catch(report)
   }
-  async function reload() {
-    const { conversations } = unwrap(await api.list(undefined))
-    setConversations(conversations)
-    if (current.current) await open(current.current.id)
-  }
   return { host,setHost,connected,reload, editGraph, moveMessages, applyGraph, report, snapshot, conversations, catalog, issue, setIssue, manageUsage, prefs, override,
+    organizer, organize, saving, allConversations, removed,
     saveCanvas: (canvas: typeof prefs.canvas) => { if (!save({ canvas })) setIssue('storage') },
     profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, acceptCatalog,
     fetchModels, refreshingIds, refreshing: refreshingIds.has(profileId), switching, switchStudio, loadProgress,

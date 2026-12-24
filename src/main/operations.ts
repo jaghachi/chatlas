@@ -8,6 +8,7 @@ import type { DebateCoordinator } from './debate'
 import { validate } from './ipc/validate'
 import { Participants,Comparisons } from './participants'
 import type { SQLiteStore } from './storage'
+import { ownership } from './storage/policy'
 import type { ToolGateway } from './tools/gateway'
 
 export const editorMethods=[
@@ -38,7 +39,7 @@ export class Operations {
     check(handler,'restricted')
     validate(method,input)
     const value=await handler(input)
-    if (['project','memory','removeChat','graph','organize','saveCard','readDocument'].includes(method)) {
+    if (['project','memory','removeChat','emptyTrash','graph','organize','saveCard','readDocument'].includes(method)) {
       this.gateway.revalidate()
       this.turns.revalidateSources()
     }
@@ -100,7 +101,10 @@ export function editorOperations(store:SQLiteStore,connections:Connections,turns
     const { conversations,currentId } = store.list()
     return turns.open(store.create(conversations.find(c => c.id===currentId)?.projectId))
   })
-  handle('open', id => turns.open(id))
+  handle('open', id => {
+    check(ownership(store.library.db,id).state!=='trash','restricted')
+    return turns.open(id)
+  })
   handle('select', ({ conversationId, messageId }) => store.select(conversationId, messageId))
   handle('saveView', ({ conversationId, view }) => store.saveView(conversationId, view))
   handle('profiles', () => connections.profiles())

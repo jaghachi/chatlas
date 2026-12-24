@@ -64,8 +64,13 @@ export interface MemoryMapInfo {
   chats:{ id:string; title:string; mainId:string|null; mainText?:string }[]
   truncated:boolean
 }
-export interface Removal { id:string; title:string; messages:number; revisions:number; dependent:number; stamp:string }
+export interface Removal {
+  id:string; title:string; projectId:string; inTrash:boolean
+  messages:number; revisions:number; dependent:number; stamp:string
+}
+export type TrashRemoval = Omit<Removal,'id'|'title'|'inTrash'> & { ids:string[] }
 export const confirmRemoval = z.strictObject({ id:uid,stamp:uid,confirmed:z.literal(true) })
+export const confirmTrash = confirmRemoval.omit({ id:true }).extend({ projectId:uid })
 export interface ReadScope {
   projectId:string
   // A missing allowlist is reserved for the local owner. A supplied empty

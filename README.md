@@ -104,7 +104,11 @@ For an interactive page, open **Browser panel → Use on this node**. A guest se
 
 ## Organize and import conversations
 
-Use **New folder** in the sidebar to group chats. Drag a conversation into a folder, or open its **Organize** menu to move it, add tags, mark it as a favorite, pin it in the sidebar, archive it or move it to trash. Use the conversation filter to find and restore archived or trashed chats. A sidebar pin affects ordering. A message pin changes what goes to the model.
+Use **New folder** in the sidebar to group chats. Drag a conversation into a folder, or open its **Organize** menu to move it, add tags, mark it as a favorite, pin it in the sidebar, archive it or move it to Trash. The **Chats** filter changes the sidebar list. The canvas shows one conversation and its branches. A sidebar pin affects ordering. A message pin changes what goes to the model.
+
+Open **Trash** in the sidebar or **Settings → Data → Trash** to see the current project’s deleted conversations. Choose **Restore** to return one to Chats, or **Delete permanently** to remove one. **Empty Trash** asks you to confirm the total across all pages in that project. It leaves archived chats and other projects alone. Restore a conversation before opening it again.
+
+Moving the open conversation to Trash starts a blank conversation in the same project. **Data → Delete** skips Trash for the open conversation and also starts a blank one. Managing other conversations in Trash leaves the current canvas and draft in place.
 
 The ordinary branch composer includes folder instructions and notes in that folder and its subfolders. **Ignore parent folder context and defaults** starts a new inheritance boundary. Model preferences apply from global to folder, chat and then branch, with more specific settings taking priority.
 

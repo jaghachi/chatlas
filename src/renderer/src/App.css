@@ -99,6 +99,8 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.025em; }
   white-space: nowrap;
 }
 .sidebar nav p { padding: 6px 10px; color: var(--muted); font-size: 13px; }
+.sidebar-trash { flex: none; margin-top: 6px; padding: 7px; gap: 9px; }
+.sidebar-trash span { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .appearance { margin-top: 10px; border-top: var(--line); padding: 17px 7px 18px; }
 .appearance > div, .storage-note { display: flex; align-items: center; gap: 8px; color: var(--secondary); font-size: 12.5px; font-weight: 500; }
 .appearance div > span { margin-left: auto; color: var(--muted); font-size: 12px; }

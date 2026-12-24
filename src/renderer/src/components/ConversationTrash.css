@@ -1,0 +1,17 @@
+.trash-bar { gap: 12px; }
+.trash-bar h2, .trash-review h2 { overflow-wrap: anywhere; }
+.trash-bar span { font-size: 13px; color: var(--muted); }
+.trash-bar button { margin-left: auto; }
+.trash-row { display: flex; align-items: center; gap: 8px; padding-top: 12px; border-top: var(--line); }
+.trash-row > div { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.trash-row button { flex: none; }
+.data-dialog .trash-row span { color: var(--muted); font-size: 12px; }
+.data-dialog .trash-action { color: var(--danger); }
+.data-dialog .trash-action.secondary { border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+.data-dialog .trash-action:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.trash-review { align-items: flex-start; }
+.trash-review > .time-buttons:first-child { width: 100%; justify-content: space-between; padding-bottom: 14px; border-bottom: var(--line); }
+@media (max-width: 600px) {
+  .trash-row { flex-wrap: wrap; }
+  .trash-row > div { flex-basis: 100%; }
+}

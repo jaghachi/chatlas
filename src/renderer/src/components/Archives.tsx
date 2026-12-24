@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2,ChevronRight,FileArchive,FolderOpen,ShieldCheck } from 'lucide-react'
 import { contentTypes, type ExportPreview,type ImportActivity,type ImportOptions,type ImportPreview,type ImportProgress } from '../../../core/archives'
-import type { Folder } from '../../../core/contracts'
 import { issues } from '../../../core/contracts'
 import { publicIssue } from '../../../core/errors'
 import { unwrap, type Workspace } from '../workspace'
@@ -62,8 +61,7 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
   const [activity,monitor]=useState<ImportActivity|null>(null)
   const [busy,setBusy]=useState(false)
   const [error,report]=useState('')
-  const [folders,load]=useState<Record<string,Folder>>({})
-  const [filing,file]=useState<Record<string,{folder?:string}>>({})
+  const {folders,chats:filing}=l.workspace.organizer
   const token=useRef(0)
   const body=useRef<HTMLDivElement>(null)
   const api=window.chatlas
@@ -75,7 +73,6 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
   const needsChoice=!!groups.length&&(!options.organization||options.groups?.some(c=>
     (c.name!==undefined&&!c.name.trim())||(c.action.startsWith('existing')&&!c.target)))
   useEffect(()=>{
-    void api.organizer(undefined).then(unwrap).then(o=>load(o.folders)).catch(l.workspace.report)
     return ()=>{token.current++;void api.discardArchive(undefined)}
   },[])
   useEffect(()=>{body.current?.scrollTo({top:0})},[step,busy])
@@ -88,9 +85,6 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
   },[preview?.stamp,busy,done])
   async function refresh() {
     window.dispatchEvent(new Event('chatlas:organizer'))
-    const org=unwrap(await api.organizer(undefined))
-    load(org.folders)
-    file(org.chats)
     return l.reload()
   }
   async function reset() {

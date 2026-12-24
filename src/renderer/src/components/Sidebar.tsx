@@ -1,4 +1,4 @@
-import { Database, ScanSearch, Palette, Plus, Search, ShieldCheck, X } from 'lucide-react'
+import { Database, ScanSearch, Palette, Plus, Search, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useEffect,useState } from 'react'
 import type { Conversation } from '../../../core/contracts'
 import { type Theme, themes } from '../themes'
@@ -42,7 +42,10 @@ export default function Sidebar({ org, library, conversations, current, open, th
       {search && <button className="icon" onClick={() => setSearch('')} aria-label="Clear search"><X/></button>}
     </label>
     <Folders key={library.active} org={org} conversations={conversations.filter(c => c.projectId===library.active)} current={current} open={open}
-      search={search} importChats={() => library.open('Import')}/>
+      search={search} importChats={() => library.open('Import')} manageTrash={() => library.open('Trash')}/>
+    <button className="sidebar-trash" aria-label="Trash" title="View and manage Trash in this project" onClick={() => library.open('Trash')}>
+      <Trash2/>Trash <span>{library.trash.length.toLocaleString()}</span>
+    </button>
     <section className="appearance">
       <div><Palette size={16}/> Theme <span>{themes[theme].label}</span></div>
       <div className="swatches">

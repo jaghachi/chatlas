@@ -221,7 +221,7 @@ function App() {
   if (!snapshot) return <div className="startup" style={styles}>{issue ? issues[issue] : 'Opening your conversations…'}</div>
 
   return <RunContext value={runs}><DiscussionContext value={discussion.actions}><AgentContext value={agents}><ActivityContext value={tools}><div className="workspace" data-theme={theme} style={styles}>
-    {sidebar && <Sidebar org={org} library={library} conversations={workspace.conversations} current={id} open={open} theme={theme} setTheme={setTheme}/>}
+    {sidebar && <Sidebar org={org} library={library} conversations={workspace.allConversations} current={id} open={open} theme={theme} setTheme={setTheme}/>}
     <main>
       <header className="chat-header">
         <button className="icon" aria-label="Toggle conversations" title="Toggle conversations" aria-expanded={sidebar}

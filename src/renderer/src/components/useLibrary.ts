@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { unassigned, type Citation, type LibraryInfo } from '../../../core/library'
+import { filing } from '../organization'
 import { unwrap, type Workspace } from '../workspace'
 import type { Canvas } from './useCanvas'
 
-export type DataTab = 'Projects'|'Search'|'Memory'|'Import'|'Export'|'Archive'|'Delete'
+export type DataTab = 'Projects'|'Search'|'Memory'|'Import'|'Export'|'Archive'|'Trash'|'Delete'
 export type MapView = { tab:'Project'|'Draft'|'Reply'|'Preview'; answer?:string }
 type Location = Citation | (Pick<Citation,'id'|'conversationId'> & {kind?:never})
 export function useLibrary(w:Workspace,c:Canvas) {
@@ -14,6 +15,8 @@ export function useLibrary(w:Workspace,c:Canvas) {
   const [pending,navigate] = useState<Location>()
   const chat = w.snapshot?.conversation.id
   const active = w.snapshot?.conversation.projectId ?? unassigned
+  const trash = useMemo(() => w.allConversations.filter(c =>
+    c.projectId === active && w.organizer.chats[c.id]?.state === 'trash'), [w.allConversations, w.organizer, active])
   useEffect(() => { showMap(undefined) },[chat,active])
   const refresh = useCallback(async () => {
     if (!chat) return
@@ -44,13 +47,10 @@ export function useLibrary(w:Workspace,c:Canvas) {
     if (chat!==ref.conversationId) void w.open(ref.conversationId)
   }
   async function switchProject(id:string) {
-    try {
-      const selected = w.conversations.find(chat => chat.projectId===id)
-      const next = selected?.id ?? unwrap(await window.chatlas.projectChat(id))
-      close()
-      await w.open(next)
-    } catch (e) { w.report(e) }
+    const selected = w.conversations.find(chat => chat.projectId===id && !filing(w.organizer,chat).state)
+    close()
+    await w.open(selected?.id, id)
   }
-  return { active,info,refresh,reload,open,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap }
+  return { active,info,refresh,reload,open,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
 }
 export type LibraryPanel = ReturnType<typeof useLibrary>

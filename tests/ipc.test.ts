@@ -16,6 +16,18 @@ test('IPC checks frame identity, owning window and exact document', () => {
   assert.ok(!trustedFrame(frame, frame, sender, sender, url + '#other', url))
 })
 
+test('Empty Trash requires a valid project, a preview stamp and explicit confirmation', () => {
+  const projectId = randomUUID()
+  const stamp = randomUUID()
+  validate('previewTrash',projectId)
+  validate('emptyTrash',{ projectId,stamp,confirmed:true })
+  assert.throws(() => validate('previewTrash','all'),Fault)
+  for (const input of [{ projectId,stamp },{ projectId,confirmed:true },{ projectId,stamp,confirmed:false },
+    { projectId,stamp,confirmed:true,ids:[randomUUID()] },{ projectId:'all',stamp,confirmed:true }]) {
+    assert.throws(() => validate('emptyTrash',input),Fault)
+  }
+})
+
 test('IPC checks port and model boundaries and rejects arrays in place of records', () => {
   for (const port of [1024, 65535]) {
     validate('startStudio', port)
