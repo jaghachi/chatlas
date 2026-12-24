@@ -255,6 +255,8 @@ The renderer's meter and the main process use the same [context planner](src/cor
 
 ## Project history and license
 
-Chatlas builds on [Chatvas (Chat Nodes Canvas)](https://github.com/Kaleab-Ayenew/chatvas) by Kaleab Ayenew. The [Phase 0 cleanup report](docs/phase-0-cleanup.md) records the state of this fork before the rename.
+A big shoutout to Xia Chen for [ThoughtDAG](https://github.com/chenxiachan/thoughtdag) and Kaleab Ayenew for [Chatvas (Chat Nodes Canvas)](https://github.com/Kaleab-Ayenew/chatvas). Both projects inspired Chatlas.
+
+Chatlas started as a fork of Chatvas. ThoughtDAG helped shape how you [connect ideas on the canvas and revisit them on the timeline](docs/chatlas/THIRD_PARTY_NOTICES.md#canvas-and-timeline). The [Phase 0 cleanup report](docs/phase-0-cleanup.md) records the state of the fork before the rename.
 
 [MIT](LICENSE). Ollama and model weights are obtained separately under their own licenses. The ChatGPT mark is used solely on the approved sign-in button under [OpenAI’s UI guidance](https://developers.openai.com/siwc/ui-ux-guidelines).
