@@ -1,6 +1,7 @@
-import { useRef,useState } from 'react'
+import { useEffect,useRef,useState } from 'react'
 import { FileText,FolderClosed,FolderTree,Check,Layers3 } from 'lucide-react'
-import { contentLabels,contentTypes,estimateTypes,type ContentType,type GroupChoice,type ImportGroup,type ImportMapping,
+import { contentLabels,contentTypes,defaultGroupName,suggestedGroupName,estimateTypes,importTitlePageSize,type ImportTitleHit,
+  type ContentType,type GroupChoice,type ImportGroup,type ImportMapping,
   type ImportOptions,type ImportPreview,type MappingGuide } from '../../../core/archives'
 import type { Folder } from '../../../core/contracts'
 import type { Project } from '../../../core/library'
@@ -57,33 +58,120 @@ export function ContentPicker({plan,selected,choices,change}:{plan:ImportPreview
   </section>
 }
 
-type GroupProps={groups:ImportGroup[];method:ImportOptions['organization'];choices:GroupChoice[];projects:Project[];
-  folders:Record<string,Folder>;scope:string;change:(method:ImportOptions['organization'],choices:GroupChoice[])=>void}
-export function ProjectPicker({groups,method,choices,projects,folders,scope,change}:GroupProps) {
+const month=new Intl.DateTimeFormat(undefined,{month:'short',year:'numeric'})
+function useImportTitles(stamp:string,search:string,group?:string,offset=0) {
+  const [result,show]=useState<{request:string;hits?:Map<string,ImportTitleHit>}>()
+  const request=JSON.stringify([stamp,search,group,offset])
+  const active=!!search||!!group
+  useEffect(()=>{
+    if(!active)return
+    let live=true
+    const timer=setTimeout(async()=>{
+      try {
+        const response=await window.chatlas.importTitles({stamp,search,group,offset})
+        if(live)show({request,hits:response.ok?new Map(response.value.map(h=>[h.key,h])):undefined})
+      } catch {if(live)show({request})}
+    },group?0:130)
+    return ()=>{live=false;clearTimeout(timer)}
+  },[active,request,stamp,search,group,offset])
+  const current=result?.request===request?result:undefined
+  return {pending:active&&!current,failed:!!current&&!current.hits,hits:current?.hits}
+}
+type HintProps={stamp:string;group:ImportGroup;name:string;rename?:(value:string)=>void;search:string;hit?:ImportTitleHit}
+function GroupHints({stamp,group:g,name,rename,search,hit}:HintProps) {
+  const [offset,move]=useState<number>()
+  const open=offset!==undefined
+  const {hits,pending,failed}=useImportTitles(stamp,open&&hit?search:'',open?g.key:undefined,offset)
+  const total=hit?.total??g.titleCount
+  const selected=g.suggestions?.find(s=>s.name===name)
+  const examples=hit?.titles??selected?.examples??g.suggestions?.[0]?.examples??g.examples
+  const title=(text:string)=>rename?
+    <button key={text} onClick={()=>rename(text.slice(0,100).toWellFormed().trim())}
+      aria-label={'Use chat title “'+text+'” for '+g.label} title={text.length>100?'Use the first 100 characters':'Use as name'}>{text}</button>:
+    <span key={text}>{text}</span>
+  return <div className="import-hints">
+    {!!g.suggestions?.length&&<div className="import-suggestions">
+      <span>{suggestedGroupName(g)?'Suggested':'Topics'}</span>
+      {g.suggestions.map(s=>rename?
+        <button key={s.name} aria-pressed={name===s.name} aria-label={'Use “'+s.name+'” for '+g.label+' · '+count(s.matches,'title')}
+          onClick={()=>rename(s.name)}>{s.name} <span>· {count(s.matches,'title')}</span></button>:
+        <span key={s.name}>{s.name} · {count(s.matches,'title')}</span>)}
+      {rename&&name!==g.label&&<button onClick={()=>rename(g.label)}>Use {g.label}</button>}
+    </div>}
+    <div className="import-samples">
+      <span>{hit?'Matching titles':total===1?'Chat title':'Sample titles'}</span>
+      {!open&&(examples.length?examples.slice(0,2).map(title):<span>No descriptive chat titles.</span>)}
+      {(total>Math.min(examples.length,2)||open)&&
+        <button className="browse-titles" aria-expanded={open} onClick={()=>move(open?undefined:0)}>
+          {open?'Hide list':total===1?'View title':'View all '+count(total,'title')}</button>}
+    </div>
+    {open&&<div className="import-title-list" aria-label={'Chat titles for '+g.label}>
+      {pending?<small role="status">Loading titles…</small>:failed?<small role="alert">Could not load titles. Refresh the preview.</small>:
+        hits?.get(g.key)?.titles.map(title)}
+      {total>importTitlePageSize&&<div className="time-buttons">
+        <button disabled={!offset} onClick={()=>move(offset-importTitlePageSize)}>Previous titles</button>
+        <span>{offset+1}–{Math.min(offset+importTitlePageSize,total)} of {number(total)}</span>
+        <button disabled={offset+importTitlePageSize>=total} onClick={()=>move(offset+importTitlePageSize)}>Next titles</button>
+      </div>}
+    </div>}
+  </div>
+}
+
+type GroupProps={stamp:string;groups:ImportGroup[];options:ImportOptions;projects:Project[];
+  folders:Record<string,Folder>;patch:(value:Partial<ImportOptions>)=>void}
+export function ProjectPicker({stamp,groups,options,projects,folders,patch}:GroupProps) {
   const [query,search]=useState('')
   const [filter,setFilter]=useState('all')
   const [page,move]=useState(0)
+  const reviewDraft=useRef<GroupChoice[]>([])
+  const searchTerm=query.trim().normalize('NFKC').toLowerCase()
+  const {hits,pending,failed}=useImportTitles(stamp,options.organization==='review'?query.trim():'')
   if(!groups.length)return null
+  const {organization:method,groups:choices=[],projectId:scope,useSuggestedNames=true}=options
+  const change=(organization:ImportOptions['organization'],groups:GroupChoice[])=>patch({organization,groups})
   const auto=method==='folders'||method==='projects'
   const confirmed=groups.filter(g=>g.evidence==='confirmed').length
   const possible=groups.filter(g=>g.evidence==='possible').length
-  const rows=groups.filter(g=>(filter==='all'||g.evidence===filter)&&
-    [g.label,...g.examples].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-  const choiceFor=(g:ImportGroup):GroupChoice=>choices.find(c=>c.key===g.key)??(g.saved?
-    {key:g.key,action:g.action,target:g.target}:{key:g.key,action:'folder',name:g.label})
+  const suggested=groups.filter(g=>!g.saved&&suggestedGroupName(g))
+  const byKey=new Map(choices.map(c=>[c.key,c]))
+  const choiceFor=(g:ImportGroup):GroupChoice=>byKey.get(g.key)??(g.saved?
+    {key:g.key,action:g.action,target:g.target}:{key:g.key,action:options.reviewDefault==='projects'?'project':'folder'})
+  const rows=groups.filter(g=>{
+    if(filter==='numbered'&&(!g.suggestions||suggestedGroupName(g)))return false
+    if(filter==='suggested'&&!suggestedGroupName(g))return false
+    if(!['all','numbered','suggested',g.evidence].includes(filter))return false
+    return !searchTerm||hits?.has(g.key)||[g.label,...(g.suggestions??[]).map(s=>s.name)]
+      .some(s=>s.normalize('NFKC').toLowerCase().includes(searchTerm))
+  })
   const set=(choice:GroupChoice)=>change('review',[...choices.filter(c=>c.key!==choice.key),choice])
+  const skipFiltered=()=>{
+    const next=new Map(byKey)
+    for(const g of rows)next.set(g.key,{key:g.key,action:'skip',name:byKey.get(g.key)?.name?.trim()||undefined})
+    change('review',[...next.values()])
+  }
   const saved=groups.filter(g=>g.saved).length
   const list=Object.entries(folders).filter(([,f])=>!f.projectId||f.projectId===scope)
   return <section className="import-section">
     <h3>Organize {count(groups.length,'detected group')}</h3>
     <p>{count(groups.reduce((n,g)=>n+g.count,0),'chat')} in groups.
-      {!!(possible+confirmed)&&' '+count(confirmed,'confirmed project')+' · '+number(possible)+' possible. Numbered names are placeholders.'}
+      {!!(possible+confirmed)&&' '+count(confirmed,'confirmed project')+' · '+number(possible)+' possible.'}
       {' '}Chats without a group stay in your destination. {saved>0&&count(saved,'previous choice')+' will be reused.'}</p>
     <div className="import-actions">
-      <button aria-pressed={method!=='review'} onClick={()=>change(method==='review'?undefined:method,[])}
+      <button aria-pressed={method!=='review'} onClick={()=>{
+        if(method==='review'){reviewDraft.current=choices;change(options.reviewDefault,[])}
+      }}
         data-choice="auto"><Layers3/> Auto import</button>
-      <button aria-pressed={method==='review'} onClick={()=>change('review',choices)}><FolderTree/> Review detected projects</button>
+      <button aria-pressed={method==='review'} onClick={()=>{
+        if(method!=='review')patch({organization:'review',reviewDefault:auto?method:undefined,groups:reviewDraft.current})
+      }}>
+        <FolderTree/> Review detected projects</button>
     </div>
+    {!!suggested.length&&<label className="import-naming">
+      <input type="checkbox" checked={useSuggestedNames} onChange={e=>patch({useSuggestedNames:e.target.checked})}/>
+      <span>Use suggested names for {count(suggested.length,'group')}
+        <small>Chatlas looks for words shared by at least 10% of each group’s distinct chat titles, with a minimum of two titles.</small>
+      </span>
+    </label>}
     {method!=='review'?<>
       <p>Choose one method for all new groups.</p>
       <div className="import-options">
@@ -92,40 +180,47 @@ export function ProjectPicker({groups,method,choices,projects,folders,scope,chan
         <button aria-pressed={method==='projects'} onClick={()=>change('projects',[])}><FolderTree/>
           <span><strong>Separate Chatlas projects</strong>Keep each group’s search and recall separate.</span>{method==='projects'&&<Check/>}</button>
       </div>
-      {auto&&<p>New {method} use editable names. Automatic recall stays off for imported history.</p>}
+      {auto&&<p>Choose Review detected projects to edit names. Automatic recall stays off for imported history.</p>}
       {groups.some(g=>g.conflict)&&<p role="alert">A saved destination has changed. Review detected projects to choose where those chats go.</p>}
     </>:<>
+      <p>Pick a topic or a chat title to fill in the name, or type your own. Numbered names are placeholders.</p>
       <div className="time-buttons">
-        <input type="search" aria-label="Filter detected projects" placeholder="Find a group or sample chat" value={query}
+        <input type="search" aria-label="Filter detected projects" placeholder="Find a name or chat title" maxLength={256} value={query}
           onChange={e=>{search(e.target.value);move(0)}}/>
         <select aria-label="Project evidence" value={filter} onChange={e=>{setFilter(e.target.value);move(0)}}>
           <option value="all">All groups</option><option value="confirmed">Confirmed</option>
-          <option value="possible">Possible</option><option value="explicit">Named by source</option>
+          <option value="possible">Possible</option><option value="explicit">Grouped by source</option>
+          <option value="suggested">Has a suggested name</option><option value="numbered">No suggested name</option>
         </select>
-        <button onClick={()=>change('review',groups.map(g=>rows.includes(g)?{key:g.key,action:'skip'}:choiceFor(g)))}>Skip filtered</button>
+        <button disabled={pending||failed||!rows.length} onClick={skipFiltered}>Skip filtered</button>
         <button onClick={()=>change('review',[])}>Reset choices</button>
       </div>
+      {pending?<small role="status">Searching chat titles…</small>:failed?<small role="alert">Could not search titles. Refresh the preview.</small>:
+        !rows.length&&<p>No groups match your filters.</p>}
       {rows.slice(page*8,page*8+8).map(g=>{
         const choice=choiceFor(g)
+        const name=choice.name??defaultGroupName(g,useSuggestedNames)
+        const rename=choice.action==='folder'||choice.action==='project'?(name:string)=>set({...choice,name}):undefined
         return <div key={g.key} className="import-group">
-          <div><strong>{g.label}</strong><small>{count(g.count,'chat')} · {g.evidence}{g.saved?' · saved':''}</small>
-            <details><summary>Sample titles</summary>{g.examples.map((title,i)=><p key={i}>{title}</p>)}</details>
+          <div><strong>{g.label}</strong><small>{count(g.count,'chat')} · {g.evidence}{g.saved?' · saved':''}
+            {!!g.firstChat&&!!g.lastChat&&' · '+month.formatRange(g.firstChat,g.lastChat)}</small>
             {g.conflict&&<p role="alert">{g.conflict}</p>}</div>
           <select aria-label={'Destination for '+g.label} value={choice.action}
-            onChange={e=>set({key:g.key,action:e.target.value as GroupChoice['action']})}>
+            onChange={e=>set({key:g.key,action:e.target.value as GroupChoice['action'],
+              name:choice.name?.trim()?choice.name:undefined})}>
             <option value="folder">New folder</option><option value="project">New project</option>
             <option value="existingFolder" disabled={!list.length}>Existing folder</option>
             <option value="existingProject">Existing project</option>
             <option value="unfiled">Leave unfiled</option><option value="skip">Skip this group</option>
           </select>
-          {(choice.action==='folder'||choice.action==='project')&&<input aria-label={'Name for '+g.label} value={choice.name??g.label}
-            maxLength={100} onChange={e=>set({...choice,name:e.target.value})}/>}
+          {rename&&<input aria-label={'Name for '+g.label} value={name} maxLength={100} onChange={e=>rename(e.target.value)}/>}
           {(choice.action==='existingFolder'||choice.action==='existingProject')&&
             <select aria-label={'Map '+g.label+' to'} value={choice.target??''} onChange={e=>set({...choice,target:e.target.value})}>
               <option value="" disabled>Choose destination</option>
               {choice.action==='existingFolder'?list.map(([id,f])=><option key={id} value={id}>{f.name}</option>):
                 projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
             </select>}
+          <GroupHints key={searchTerm} stamp={stamp} group={g} name={name} rename={rename} search={query.trim()} hit={hits?.get(g.key)}/>
         </div>
       })}
       <div className="time-buttons"><button disabled={!page} onClick={()=>move(page-1)}>Previous</button>

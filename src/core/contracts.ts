@@ -328,6 +328,7 @@ export type Requests = {
   transfer: { input: TransferInput; output: { conversationId:string;source:SourceRef } }
   applyImport: { input: { stamp:string;confirmed:true }; output: ImportProgress }
   reviseImport:{input:{stamp:string;options:ImportOptions};output:ImportPreview}
+  importTitles:{input:import('./archives').ImportTitleQuery;output:import('./archives').ImportTitleHit[]}
   importActivity:{input:string|undefined;output:import('./archives').ImportActivity|null}
   recovery:{input:import('./archives').RecoveryQuery;output:import('./archives').RecoveryPage}
   importResource:{input:import('./archives').ImportResource;output:string|null}

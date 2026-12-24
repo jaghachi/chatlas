@@ -88,6 +88,97 @@ test('Import wizard · folder, project selection, Recovery, expandable history a
   } finally {await session.close()}
 })
 
+test('Project name suggestions · check the titles, accept a hint, edit and review before creating folders',async t=>{
+  const dir=temporaryProfile(t),file=join(dir,'conversations.json')
+  const source=[
+    ['garden','Planning the garden'],['garden','Rose garden watering'],['garden','Garden lighting'],
+    ['garden','Winter garden'],['garden','Watering schedule'],['garden','Mulching'],
+    ['garden','Soil samples'],['garden','Growing mint'],['garden','Gravel path'],['garden','Fence costs'],
+    ['garden','Grafting'],['garden','Landscaping'],['garden','Strawberries'],['ocean','Tidal currents'],
+    ['solar','Solar panel cost'],['solar','Solar panel efficiency'],['solar','Solar panel installation']
+  ]
+  writeFileSync(file,JSON.stringify(source.map(([group,title],index)=>({id:'chat-'+index,title,
+    conversation_template_id:'g-p-'+group,create_time:1700000000+index*2592000,
+    mapping:{q:{parent:null,message:{author:{role:'user'},content:{parts:['Sample message']}}}}}))))
+  const session=await desktop(dir)
+  const {app,page,db}=session
+  try {
+    await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},file)
+    await button(page,'Import conversations').click()
+    await button(page,'Choose files and preview').click()
+    const suggestions=page.getByRole('checkbox',{name:/Use suggested names/})
+    await suggestions.waitFor()
+    assert.equal(await suggestions.isChecked(),true)
+    await page.getByRole('button',{name:/Separate Chatlas projects/}).click()
+    await button(page,'Review detected projects').click()
+    assert.equal(await page.getByLabel('Destination for Project 01').inputValue(),'project')
+    await button(page,'Auto import').click()
+    await page.getByRole('button',{name:/Folders in one project/}).click()
+    await button(page,'Review import').click()
+    await page.getByText('Garden · Folder · 13 chats').waitFor()
+    await page.getByText('Project 02 · Folder · 1 chat').waitFor()
+    await page.getByText('Solar panel · Folder · 3 chats').waitFor()
+    await button(page,'Change choices').click()
+    await button(page,'Review detected projects').click()
+    const name=(n:number)=>page.getByLabel('Name for Project 0'+n)
+    assert.equal(await name(1).inputValue(),'Garden')
+    if(process.env.CHATLAS_IMPORT_SHOTS)await page.screenshot({scale:'css',animations:'disabled',path:join(process.env.CHATLAS_IMPORT_SHOTS,'choices.png')})
+    await page.locator('.import-group').nth(2).scrollIntoViewIfNeeded()
+    if(process.env.CHATLAS_IMPORT_SHOTS)await page.screenshot({scale:'css',path:join(process.env.CHATLAS_IMPORT_SHOTS,'hints.png')})
+    await suggestions.uncheck()
+    assert.equal(await name(1).inputValue(),'Project 01')
+    await button(page,'Use “Watering” for Project 01 · 2 titles').click()
+    await page.getByText('Watering schedule',{exact:true}).waitFor()
+    await page.getByRole('button',{name:/Use chat title “Tidal currents”/}).click()
+    await suggestions.check()
+    assert.equal(await name(1).inputValue(),'Watering')
+    assert.equal(await name(2).inputValue(),'Tidal currents')
+    assert.equal(await name(3).inputValue(),'Solar panel')
+    await button(page,'View all 13 titles').click()
+    await page.getByText('Garden lighting',{exact:true}).waitFor()
+    await button(page,'Next titles').click()
+    await page.getByText('Strawberries',{exact:true}).waitFor()
+    await button(page,'Previous titles').click()
+    await page.getByText('Garden lighting',{exact:true}).waitFor()
+    await button(page,'Hide list').click()
+    await page.getByLabel('Filter detected projects').fill('Tidal')
+    await page.getByLabel('Filter detected projects').fill('LIGHTING')
+    await page.getByText('Garden lighting',{exact:true}).waitFor()
+    assert.equal(await page.locator('.import-group').count(),1)
+    await page.getByLabel('Filter detected projects').fill('No such title')
+    await page.getByText('No groups match your filters.').waitFor()
+    assert.equal(await button(page,'Skip filtered').isDisabled(),true)
+    await page.getByLabel('Filter detected projects').fill('')
+    await page.getByLabel('Project evidence').selectOption('numbered')
+    assert.equal(await page.locator('.import-group').count(),1)
+    await name(2).fill('Ocean research')
+    await page.getByLabel('Destination for Project 02').selectOption('project')
+    assert.equal(await name(2).inputValue(),'Ocean research')
+    await page.getByLabel('Destination for Project 02').selectOption('folder')
+    await button(page,'Skip filtered').click()
+    assert.equal(await page.getByLabel('Destination for Project 02').inputValue(),'skip')
+    await page.getByLabel('Destination for Project 02').selectOption('folder')
+    assert.equal(await name(2).inputValue(),'Ocean research')
+    await button(page,'Auto import').click()
+    await button(page,'Review detected projects').click()
+    await page.getByLabel('Project evidence').selectOption('all')
+    assert.equal(await name(1).inputValue(),'Watering')
+    assert.equal(await name(2).inputValue(),'Ocean research')
+    await button(page,'Review import').click()
+    await page.getByText('Watering · Folder · 13 chats').waitFor()
+    await page.getByText('Ocean research · Folder · 1 chat').waitFor()
+    assert.equal(db.prepare('SELECT count(*) n FROM import_groups').get()!.n,0)
+    await button(page,'Apply import').click()
+    await page.getByText('Import complete',{exact:true}).waitFor()
+    const org=JSON.parse(String(db.prepare('SELECT organizer FROM workspace').get()!.organizer))
+    assert.deepEqual(Object.values(org.folders as Record<string,{name:string}>).map(f=>f.name).sort(),
+      ['Ocean research','Solar panel','Watering'])
+  } catch(e) {
+    if(process.env.CHATLAS_IMPORT_SHOTS)await page.screenshot({scale:'css',path:join(process.env.CHATLAS_IMPORT_SHOTS,'hints-error.png')})
+    throw e
+  } finally {await session.close()}
+})
+
 test('Large import sidebar reaches the last chat and keeps search and archive filters usable',async t=>{
   const dir=temporaryProfile(t),file=join(dir,'conversations.json')
   const rows=Array.from({length:620},(_,i)=>({id:'c'+i,title:'Trial '+i,create_time:1700000000+i,update_time:1700000000+i,

@@ -8,7 +8,7 @@ import { targetSettings,tuningInput,versionRef,definitionChange,findDefinitions,
 import { exportStyles,importStyles } from '../../core/prompts'
 import { agentUse } from '../../core/agents'
 import { toolAdmin,toolQuery,manualCall,toolCard } from '../../core/tools'
-import { importOptions,exportOptions,importResource,recoveryQuery } from '../../core/archives'
+import { importOptions,importTitleQuery,exportOptions,importResource,recoveryQuery } from '../../core/archives'
 import { recallOptions,memoryEdit,projectEdit,searchInput,confirmRemoval,confirmTrash } from '../../core/library'
 import { transferInput } from '../../core/graph'
 import { replayInput } from '../../core/graph'
@@ -81,6 +81,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'transfer': return check(transferInput.safeParse(value).success)
     case 'applyImport': return check(z.strictObject({ stamp:uid,confirmed:z.literal(true) }).safeParse(value).success)
     case 'reviseImport': return check(z.strictObject({stamp:uid,options:importOptions}).safeParse(value).success)
+    case 'importTitles':return check(importTitleQuery.safeParse(value).success)
     case 'importActivity':return check(value===undefined||uuid(value))
     case 'recovery':return check(recoveryQuery.safeParse(value).success)
     case 'importResource':return check(importResource.safeParse(value).success)

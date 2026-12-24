@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { rename,unlink,writeFile } from 'node:fs/promises'
 import { check,Fault } from '../../core/errors'
-import { exportOptions,importOptions,type ExportOptions,type ExportPreview,type ImportOptions,type ImportPreview,
+import { exportOptions,importOptions,type ExportOptions,type ExportPreview,type ImportOptions,type ImportPreview,type ImportTitleQuery,
   type ImportActivity,type ImportProgress,type Unsupported,type RecoveryPage,type RecoveryQuery,recoveryQuery } from '../../core/archives'
 import { emptyPreview,applyPlan } from './import'
 import { ImportStage } from './importStage'
@@ -26,6 +26,11 @@ export class Archives {
   activity(stamp?:string) {
     if(stamp&&this.staged?.stamp===stamp)this.staged.expiry.refresh()
     return this.step
+  }
+  titles(query:ImportTitleQuery) {
+    const pending=this.staged
+    check(pending&&pending.stamp===query.stamp&&!pending.progress.processed,'staleImport')
+    return pending.routes.titles(query)
   }
   async revise(stamp:string,options:ImportOptions) {
     const pending=this.staged

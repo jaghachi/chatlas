@@ -23,7 +23,19 @@ A gap in numbering or a mismatch with the manifest produces a warning. Check the
 | **Auto import → Separate Chatlas projects** | One Chatlas project per new group, each with a separate search and recall scope. Automatic recall starts off. |
 | **Review detected projects** | Review sample titles, rename groups, create folders or projects, map to existing destinations, leave chats unfiled or skip groups. Filter the list to apply **Skip filtered** to several groups. |
 
-A ChatGPT template ID beginning with `g-p-` is a possible project. A matching project record in the library confirms it. A normal custom GPT alone does not establish a project. **Project 01** and similar labels stand in for missing names. If the names matter, choose Review and rename them using the sample titles.
+A ChatGPT template ID beginning with `g-p-` is a possible project. A matching project record in the library confirms it. A normal custom GPT alone does not establish a project. Even a confirmed project can lack a name. **Project 01** and similar labels identify unnamed groups in the preview.
+
+### Recognize an unnamed group
+
+**Use suggested names** starts on when there are suggestions. Chatlas looks for recurring words and phrases in conversation titles on this device. It never sends titles to a model or uses message bodies or file contents to suggest names. A suggestion is a guess about a topic. Only the source can supply the original project name.
+
+Chatlas fills in a name when a phrase appears in at least two distinct titles and at least 10% of that group’s distinct titles. Repeated copies of one title count once. Rarer topics can still appear as clues. Groups with too little evidence keep their numbers. Clear **Use suggested names** to keep the numbered names for all unedited, unnamed groups.
+
+In **Review detected projects**, check the chat dates, title counts and examples. Choose a topic to see supporting titles and use it as the name. You can also pick a chat title or type your own name. The search field checks all grouped chat titles, including those outside the samples. **View all** opens a paged list of distinct titles. To focus on the groups that need help, filter by **No suggested name**.
+
+If you want a separate project for every group, choose **Auto import → Separate Chatlas projects** before opening **Review detected projects**. The review keeps that default while you edit names.
+
+Your edits take priority over suggestions. Groups with the same proposed name stay separate. Check the final names under **Review import → destinations** before applying. Saved destinations keep their existing names.
 
 Ungrouped chats stay in the chosen destination. A newly created folder has no instructions or notes. An existing folder may add its own or its ancestors’ context to future prompts. Review that warning before applying. Chatlas creates destinations alongside their first accepted chats.
 
@@ -100,6 +112,7 @@ The optional checks below take a local extracted ChatGPT export. Keep the export
 node --import tsx tests/import/inventory.ts "<export directory>"
 node --import tsx tests/import/trial.ts "<export directory>" --media
 node --import tsx tests/import/trial.ts "<export directory>" --media --projects --enrich
+node --import tsx tests/import/desktopTrial.ts "<export directory>" --preview
 node --import tsx tests/import/desktopTrial.ts "<export directory>"
 ```
 

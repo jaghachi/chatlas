@@ -33,6 +33,31 @@ test('Full local export via the desktop wizard',{timeout:900000},async t=>{
     const selected=await page.locator('.import-type input:checked').count()
     assert.equal(selected,7)
     console.log('Scanned',JSON.stringify({seconds:elapsed(),selected}))
+    if(process.argv.includes('--preview')) {
+      step='review names without saving'
+      await button(page,'Review detected projects').click()
+      const rows=page.locator('.import-group')
+      const totals={groups:0,named:0,withTopics:0,withTitles:0,pages:0}
+      do {
+        await rows.first().waitFor()
+        totals.pages++
+        totals.groups+=await rows.count()
+        totals.named+=await rows.locator('.import-suggestions button[aria-pressed=true]').count()
+        totals.withTopics+=await rows.locator('.import-suggestions').count()
+        totals.withTitles+=await rows.locator('.import-samples:has(button[title])').count()
+        assert.ok(await rows.evaluateAll(list=>list.every(row=>row.scrollWidth<=row.clientWidth+1)))
+        if(await button(page,'Next').isDisabled())break
+        await button(page,'Next').click()
+      } while(true)
+      console.log('Title hints',JSON.stringify(totals))
+      await button(page,'Start over').click()
+      await button(page,'Choose folder and preview').waitFor()
+      assert.equal(count('import_receipts'),0)
+      assert.equal(count('messages'),0)
+      assert.equal(count('import_blobs'),0)
+      assert.equal(count('import_groups'),0)
+      return
+    }
     await page.getByRole('button',{name:/Folders in one project/}).click()
     await button(page,'Review import').click()
     step='review'

@@ -106,6 +106,7 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   })
   handle('applyImport', ({ stamp,confirmed }) => archives.apply(stamp,confirmed))
   handle('reviseImport',({stamp,options})=>archives.revise(stamp,options))
+  handle('importTitles',query=>archives.titles(query))
   handle('importActivity',stamp=>archives.activity(stamp))
   handle('recovery',query=>archives.recovery(query))
   handle('importResource',async action=>{

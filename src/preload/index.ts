@@ -30,6 +30,7 @@ const bridge: ChatlasBridge = {
   transfer: operation('transfer'),
   applyImport: operation('applyImport'),
   reviseImport:operation('reviseImport'),
+  importTitles:operation('importTitles'),
   importActivity:operation('importActivity'),
   recovery:operation('recovery'),
   importResource:operation('importResource'),

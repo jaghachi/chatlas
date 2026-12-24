@@ -94,7 +94,7 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
     if(progress||stopped)await refresh()
     setBusy(false);show(undefined);update(undefined);monitor(null);move('source')
     report(stopped?'Import stopped. Completed batches stay in your library. Choose the same source and account to resume.':'')
-    patch({mapping:undefined,reader:undefined,organization:undefined,groups:undefined,content:contentTypes,restore:false,linkLegacy:false})
+    patch({mapping:undefined,reader:undefined,organization:undefined,reviewDefault:undefined,groups:undefined,content:contentTypes,restore:false,linkLegacy:false})
   }
   async function run() {
     const generation=++token.current
@@ -151,7 +151,7 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
         if(processed)await refresh()
         if(generation!==token.current)return
         show(undefined);update(undefined);move('source')
-        patch({mapping:undefined,reader:undefined,groups:undefined,organization:undefined,linkLegacy:false,restore:false})
+        patch({mapping:undefined,reader:undefined,groups:undefined,organization:undefined,reviewDefault:undefined,linkLegacy:false,restore:false})
       }
     } finally {if(generation===token.current)setBusy(false)}
   }
@@ -223,8 +223,7 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
           <MappingEditor guide={preview.mapping} value={options.mapping} change={mapping=>patch({mapping})}/>:step==='choose'?<>
           <ImportCounts plan={preview}/>
           {preview.mapping&&<button className="import-jump" onClick={()=>move('map')}>Edit saved field choices<ChevronRight/></button>}
-          <ProjectPicker groups={groups} method={options.organization} choices={options.groups??[]} projects={projects}
-            folders={folders} scope={options.projectId} change={(organization,choices)=>patch({organization,groups:choices})}/>
+          <ProjectPicker stamp={preview.stamp} groups={groups} options={options} projects={projects} folders={folders} patch={patch}/>
           <ContentPicker plan={preview} selected={options.content??[]} choices={options.groups??[]} change={content=>patch({content})}/>
         </>:<PreviewDetails plan={preview}/>}
       </>}

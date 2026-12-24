@@ -133,7 +133,9 @@ The ordinary branch composer includes folder instructions and notes in that fold
 
 Open **Import conversations** in the sidebar or **Settings → Data → Import**. Choose the original ChatGPT ZIP, an extracted folder or the JSON parts. Use a consistent local alias for each account. Chatlas scans locally and shows messages, voice transcripts, archived chats, files and groups before you save anything. For other structured histories, use the field mapper or the [universal JSON examples](docs/chatlas/imports/README.md#universal-json).
 
-Choose **Auto import** and select folders in one project or separate Chatlas projects. **Review detected projects** lets you rename, map, skip or leave groups unfiled. Check the content choices and storage estimate, then **Review import → Apply import**. Keep the same alias to resume or add files later. **Recovery** holds messages with unresolved reply links. Whole chats marked archived by the source appear under **Archived**.
+Choose **Auto import** and select folders in one project or separate Chatlas projects. For unnamed groups, Chatlas suggests names locally from words that recur in chat titles. Open **Review detected projects** to search all grouped titles, check dates and examples, choose a name, map, skip or leave groups unfiled. Clear **Use suggested names** to keep numbered placeholders.
+
+Check the content choices and storage estimate, then **Review import → Apply import**. Keep the same alias to resume or add files later. **Recovery** holds messages with unresolved reply links. Whole chats marked archived by the source appear under **Archived**.
 
 ChatGPT ZIPs and streamed conversation arrays have no fixed byte limit. Individual conversations need to fit in memory. Large exports also need space for temporary encrypted preview data, the library and its indexes. See the [import guide](docs/chatlas/imports/README.md) for supported inputs, project evidence, media verification and repeat imports.
 

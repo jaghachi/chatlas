@@ -25,13 +25,29 @@ export const routingSchema = z.strictObject({
   target:uid.optional(),name:bodyText(100).optional()
 })
 export type GroupChoice=z.infer<typeof routingSchema>
+export type NameSuggestion={name:string;matches:number;examples:string[]}
 export type ImportGroup = GroupChoice & { count:number; evidence:'confirmed'|'possible'|'explicit'; examples:string[];
-  label:string; conflict?:string; saved?:boolean }
+  label:string; suggestions?:NameSuggestion[]; titleCount:number; firstChat?:number; lastChat?:number; conflict?:string; saved?:boolean }
+// Small clusters within a large group are still useful clues during review.
+// Only prefill a name when it occurs in at least a tenth of distinct titles.
+export function suggestedGroupName(group:ImportGroup) {
+  return group.suggestions?.find(s=>s.matches>=2&&s.matches*10>=group.titleCount)?.name
+}
+export function defaultGroupName(group:ImportGroup,useSuggestedNames=true) {
+  return useSuggestedNames?suggestedGroupName(group)??group.label:group.label
+}
+export const importTitleQuery=z.strictObject({stamp:uid,search:field,group:bodyText(512).optional(),offset:z.int().nonnegative()})
+  .refine(q=>!!q.group||!!q.search.trim()&&q.offset===0)
+export type ImportTitleQuery=z.infer<typeof importTitleQuery>
+export type ImportTitleHit={key:string;titles:string[];total:number}
+export const importTitlePageSize=12
 export const importOptions = z.strictObject({ alias:bodyText(100),projectId:uid,restore:z.boolean(),linkLegacy:z.boolean(),
   reader:z.enum(['chatgpt','mapping']).optional(),
   folder:z.boolean().optional(),content:z.array(z.enum(contentTypes)).min(1).max(contentTypes.length)
     .refine(a=>new Set(a).size===a.length).optional(),
   organization:z.enum(['folders','projects','review','unfiled']).optional(),
+  reviewDefault:z.enum(['folders','projects']).optional(),
+  useSuggestedNames:z.boolean().optional(),
   groups:z.array(routingSchema).max(10000).optional(),mapping:mappingSchema.optional() })
 export type ImportOptions = z.infer<typeof importOptions>
 export type ImportReport = { added:number; updated:number; skipped:number; omitted:number }

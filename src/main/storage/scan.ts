@@ -134,7 +134,7 @@ export async function scan(db:DatabaseSync,stage:ImportStage,files:string[],root
   preview.unlinked=catalogs.reduce((sum,item)=>sum+item.unlinked,0)
   preview.internalFiles=catalogs.reduce((sum,item)=>sum+item.internalFiles,0)
   const hash=createHash('sha256').update(JSON.stringify(['reader-v3',format,account,options.projectId,options.content??defaultTypes,
-    options.organization,options.groups,mapping,options.restore,options.linkLegacy]))
+    options.organization,options.reviewDefault,options.groups,options.useSuggestedNames??true,mapping,options.restore,options.linkLegacy]))
   for(let i=0;i<total;i++) {
     check(!signal.aborted,'importFailed')
     const chat=stage.collection(i)

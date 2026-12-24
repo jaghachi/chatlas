@@ -178,7 +178,8 @@ main { flex: 1; container-type: inline-size; }
 .picker.connection { color: var(--accent); background: var(--tint); border-color: transparent; flex: 0 1 auto; max-width: 40%; }
 .picker.model { flex: 0 1 auto; max-width: 37%; }
 .picker select { opacity: 0; position: absolute; inset: 0; width: 100%; }
-.picker option { color: var(--text); background: var(--raised); }
+.picker.model select, .picker option { color: var(--text); background: var(--raised); }
+.picker.model optgroup { color: var(--accent); background: var(--tint); font-style: normal; font-weight: 600; }
 .context { margin-left: auto; color: var(--muted); }
 button.refresh { width: 25px; }
 .send { width: 35px; height: 35px; border-radius: 10px; flex: none; margin-left: 1px; }

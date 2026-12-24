@@ -8,7 +8,7 @@ import { setImmediate } from 'node:timers/promises'
 import { SQLiteStore } from '../../src/main/storage'
 import { Archives } from '../../src/main/storage/archives'
 import { verifyDatabase } from '../../src/main/storage/migrations'
-import { contentTypes,defaultTypes,type ImportOptions } from '../../src/core/archives'
+import { contentTypes,defaultTypes,suggestedGroupName,type ImportOptions } from '../../src/core/archives'
 import { unassigned } from '../../src/core/library'
 import { inventory,digest } from './inventory'
 import { fingerprint } from '../../src/main/storage/library'
@@ -49,6 +49,10 @@ async function run() {
     console.log('Preview',JSON.stringify({seconds:Math.round((performance.now()-start)/1000),
       chats:preview.conversations,parts:preview.parts,groups:preview.groups.length,
       confirmed:preview.groups.filter(g=>g.evidence==='confirmed').length,grouped:preview.groups.reduce((s,g)=>s+g.count,0),
+      suggestedNames:preview.groups.filter(g=>suggestedGroupName(g)).length,
+      withTopics:preview.groups.filter(g=>g.suggestions?.length).length,
+      withExamples:preview.groups.filter(g=>g.examples.length).length,withDates:preview.groups.filter(g=>g.firstChat).length,
+      searchableTitles:preview.groups.reduce((n,g)=>n+g.titleCount,0),
       fresh:preview.fresh,recovery:preview.recovery,archived:preview.archivedChats,excluded:preview.excluded,
       internal:preview.internal,empty:preview.empty,types:preview.types,unlinked:preview.unlinked,internalFiles:preview.internalFiles,
       verified:preview.files,missing:preview.unavailable,unverified:preview.unverified,
