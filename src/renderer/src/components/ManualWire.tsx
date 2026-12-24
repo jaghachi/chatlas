@@ -4,6 +4,7 @@ import { X, ArrowUpRight, Settings2 } from 'lucide-react'
 import { inputCost, quotePrompt } from '../../../core/conversations'
 import { quotedMaterial, refOf } from '../../../core/graph'
 import { MaterialContent } from './MaterialNode'
+import { draftId } from './layout'
 import type { Canvas, Wire } from './useCanvas'
 import { framePorts } from '../../../core/frameLinks'
 
@@ -26,10 +27,9 @@ export function ManualWire(props:EdgeProps) {
   const {getNode}=useReactFlow()
   const link=w.wires.find(l=>l.id===props.id)
   if(!link) return null
-  // Bend an external return wire around the window instead of drawing a
-  // diagonal under its members. Prefer the gap between the two endpoints.
+  // Route upward wires through the gap between the cards when possible.
   let bend:number|undefined
-  if ((props.sourceHandleId==='out' || props.targetHandleId==='in') && props.targetY<props.sourceY) {
+  if ((props.source===draftId || props.sourceHandleId==='out' || props.targetHandleId==='in') && props.targetY<props.sourceY) {
     const sourceHalf=(getNode(props.source)?.measured?.width ?? 0)/2
     const targetHalf=(getNode(props.target)?.measured?.width ?? 0)/2
     const {sourceX,targetX}=props
@@ -42,7 +42,7 @@ export function ManualWire(props:EdgeProps) {
   const ref='ref' in link?link.ref:undefined
   const fixed='order' in link?link.fixed:ref?.fixed?ref.revision:undefined
   const item=fixed?w.versions.find(m=>m.id===link.source && m.revision===fixed):w.items.get(link.source)
-  const text=item?('body' in item?item.body:item.text):w.drafts.prompt(link.source)?.text
+  const text=item?('body' in item?item.body:item.text):w.drafts.promptSource(link.source)?.text
   const cost=link.enabled && link.kind==='context' && text && w.eligible(link.source)?
     inputCost(item && 'body' in item && (!ref?.instruction || item.kind==='instruction' && item.trusted) ? quotedMaterial(item,ref ?? refOf(item)) :
       {role:'user',content:item?text:quotePrompt(text)}):0

@@ -20,9 +20,10 @@ export function ConnectPanel({ canvas:c }: { canvas:Canvas }) {
   const draft = target === draftId || !!c.drafts.prompt(target)
   const {sourceHandle,targetHandle}=framePorts({source,target},c.frames)
   const route=sourceHandle && c.drafts.resolve({source,target})
-  const localOnly=draft || !!c.drafts.board.frames[target] || !!c.drafts.board.frames[source] || !!c.drafts.prompt(source)
+  const sourceDraft=c.drafts.promptSource(source)
+  const localOnly=draft || !!c.drafts.board.frames[target] || !!c.drafts.board.frames[source] || !!sourceDraft
   const version = fixed ? c.versions.find(m=>m.id===source && m.revision===fixed) : item
-  const text = version ? 'body' in version ? version.body : version.text : c.drafts.prompt(source)?.text
+  const text = version ? 'body' in version ? version.body : version.text : sourceDraft?.text
   const pinned = c.selection.pinned.has(source)
   const existing = localOnly ? c.drafts.links.find(l=>l.source===source && l.target===target) : undefined
   const cutting = old ?? existing
@@ -39,7 +40,10 @@ export function ConnectPanel({ canvas:c }: { canvas:Canvas }) {
   }
   return <><div className="work-body">
     <label>Source<select aria-label="Link source" value={source} onChange={e => { from(e.target.value); fix(undefined); trust(false) }}>
-      <option value="" disabled>Choose a card</option>{prompts}{frames}{options}</select></label>
+      <option value="" disabled>Choose a card</option>
+      {c.drafts.promptSource(draftId)?.kind==='chat' && <option value={draftId}>Current draft · This session</option>}
+      {c.drafts.sourceBranch(source)!==undefined && <option value={source}>{c.label(source)}</option>}
+      {prompts}{frames}{options}</select></label>
     <label>Target<select aria-label="Link target" value={target} onChange={e => {
       to(e.target.value);trust(false)
     }}>
@@ -57,7 +61,7 @@ export function ConnectPanel({ canvas:c }: { canvas:Canvas }) {
     </>}
     <strong>{source?c.label(source):'Choose source'} → {c.label(target)}</strong>
     {problem && <p role="alert">{problem}</p>}
-    {c.drafts.prompt(source) && kind==='context' && !text?.trim() && <p>Pending prompt. Fill it in before sending.</p>}
+    {sourceDraft && kind==='context' && !text?.trim() && <p>Pending prompt. Fill it in before sending.</p>}
     {route && kind==='context' ? <p>{sourceHandle==='pull'?'Frame input':'Frame output'} · {route.map(s=>c.label(s.source)).join(', ') || 'No source connected'}</p> :
       <p>{kind === 'context' ? item && 'kind' in item ? item.kind : 'Full message' : kind} · {fixed && !version?'Check version':'~'+cost+' tokens before formatting'} · This conversation</p>}
     {kind === 'reviewer' ? <p>Choose a completed branch message as source and a reviewer card as target. Reviews run only on request.</p> :

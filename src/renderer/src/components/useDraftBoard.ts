@@ -28,10 +28,10 @@ type Board = {
 type Step = { before:Board; after:Board; cursor:number; saved:boolean; moved?:{before:PositionPatch;after:PositionPatch} }
 type Session = {
   board:Board; undo:Step[]; redo:Step[]; revision?:number; redoThrough?:number
-  scope?:string; promptOrder:number; mainThrough:number
+  scope?:string; promptOrder:number; mainThrough:number; sent:Map<string,string>
 }
 const emptySession=():Session=>({
-  board:{prompts:[],inputs:{},frames:{},primary:{}},undo:[],redo:[],promptOrder:0,mainThrough:0
+  board:{prompts:[],inputs:{},frames:{},primary:{}},undo:[],redo:[],promptOrder:0,mainThrough:0,sent:new Map()
 })
 export const isPrompt=(key:string)=>key.startsWith('prompt-')
 const current=(s:Source)=>s.enabled && s.kind==='context'
@@ -39,6 +39,18 @@ const makeInput=(source:string,target:string,ref?:MaterialRef):Source=>({
   id:target===draftId ? 'context-'+source : 'wire-'+crypto.randomUUID(),source,kind:'context',enabled:true,ref
 })
 const keyFor=(target:string,scope:string)=>target===draftId ? scope : target
+
+// The canvas reuses one "draft" node for every branch. Store its connections
+// under the UUID of the conversation root or reply so changing branches can't
+// silently substitute another draft's text.
+const branchPrompt=(scope:string)=>scope.endsWith('/continue') ? 'prompt-'+scope.split('/')[0] : undefined
+
+function replaceSource(inputs:Board['inputs'],from:string,to?:string|null) {
+  for (const [key,list] of Object.entries(inputs)) {
+    if (!list.some(s=>s.source===from)) continue
+    inputs[key]=to ? list.map(s=>s.source===from?{...s,source:to}:s) : list.filter(s=>s.source!==from)
+  }
+}
 
 type Placement=Pick<Prompt,'id'|'position'|'size'>
 // Only send structural changes through the tree layout. Editors read current
@@ -71,6 +83,8 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
   const session=sessions.current.get(chat)!
   const {board}=session
   const primary=board.primary[scope] ?? emptyEntry
+  const primaryId=branchPrompt(scope)
+  const sourceKey=(id:string)=>id===draftId && primaryId ? primaryId : id
   const closed=!!board.primary[scope]?.closed
   const placements=usePlacements(board.prompts)
   // Branch navigation supersedes existing prompts, even across undo/redo.
@@ -106,12 +120,20 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
   },[frames])
   // Wires touching drafts and session frames stay in this window. The main
   // composer has one private input list per branch and editing mode.
-  const links=useMemo<LocalLink[]>(()=>Object.entries(board.inputs).flatMap(([key,list])=>{
-    if (key.includes('/') && key!==scope) return []
-    const target=key===scope?draftId:key
-    return list.filter(s=>!s.inherited).map(s=>({...s,target}))
-  }),[board.inputs,scope])
-  const wires=useMemo(()=>[...graph?.links ?? [],...links],[graph?.links,links])
+  const {links,wires,dependencies}=useMemo(()=>{
+    const links:LocalLink[]=[],otherBranches:LocalLink[]=[]
+    for (const [key,list] of Object.entries(board.inputs)) {
+      // A branch can still participate in a cycle while its editor is hidden.
+      const hidden=key.includes('/') && key!==scope
+      const target=hidden ? branchPrompt(key) : key===scope ? draftId : key
+      if (!target) continue
+      const destination=hidden ? otherBranches : links
+      for (const s of list) if (!s.inherited)
+        destination.push({...s,source:s.source===primaryId?draftId:s.source,target})
+    }
+    const wires=[...graph?.links ?? [],...links]
+    return {links,wires,dependencies:otherBranches.length?[...wires,...otherBranches]:wires}
+  },[board.inputs,scope,primaryId,graph?.links])
   const resolve=useMemo(()=>frameRouting(frames,wires,items),[frames,wires,items])
   const cursor=graph?.cursor ?? 0
   // A saved edit and an in-memory edit both begin a new history branch.
@@ -135,6 +157,17 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
   const sources=(target:string,data=board):Source[]=>data.inputs[keyFor(target,scope)] ?? (target===draftId ? inherited() : [])
   const promptIndex=useMemo(()=>new Map(board.prompts.map(p=>[p.id,p])),[board.prompts])
   const prompt=(id:string)=>promptIndex.get(id)
+  function sourceBranch(id:string) {
+    if(!isPrompt(id) || promptIndex.has(id)) return undefined
+    const key=id.slice('prompt-'.length)
+    return key===chat ? null : items.has(key) ? key : undefined
+  }
+  function promptSource(id:string):Entry|undefined {
+    if(id===draftId || id===primaryId) return primaryId && !closed ? primary : undefined
+    const branch=sourceBranch(id)
+    if(branch===undefined) return prompt(id)
+    return board.primary[(branch ?? chat)+'/continue'] ?? emptyEntry
+  }
   const unavailable=(id:string)=>{
     const message=items.get(id)
     return !message || !('role' in message) || message.status!=='completed' || !!message.restricted
@@ -227,7 +260,8 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     const direct=new Set(physical.map(s=>s.source))
     const on=physical.flatMap(s=>{
       if (!frames.has(s.source)) return [s]
-      const resolved=resolve({source:s.source,target})
+      const resolved=resolve({source:s.source,target}).map(input=>input.source===draftId ?
+        {...input,source:sourceKey(input.source)} : input)
       routes.set(s.id,resolved)
       return resolved.filter(input=>{
         if (direct.has(input.source) || via.has(input.source)) return false
@@ -274,7 +308,7 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     }
     const pending=on.filter(s=>isPrompt(s.source))
     const draftSources=pending.map(s=>{
-      const p=prompt(s.source)
+      const p=promptSource(s.source)
       return {id:s.source,text:p?.kind==='chat'?p.text:''}
     })
     const unresolved=[...routes.values()].some(r=>!r.length) || draftSources.some(s=>!s.text.trim()) || refs.some(ref=>{
@@ -324,7 +358,7 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
   }
   function source(id:string,target:string) {
     const card=snapshot?.graph?.materials.find(m=>m.id===id)
-    return makeInput(id,target,card && card.kind!=='frame'?refOf(card):undefined)
+    return makeInput(sourceKey(id),target,card && card.kind!=='frame'?refOf(card):undefined)
   }
   function create(position:Point,from:(string|MaterialRef)[]=[],targetId:string|null=null,kind:NodeKind='chat') {
     const id='prompt-'+crypto.randomUUID()
@@ -356,7 +390,7 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     const entry=source(from,to)
     const next={...entry,...(old && {id:old.id,kind:old.kind,enabled:old.enabled}),
       ...(old?.source===from && old.target===to && {ref:old.ref,summary:old.summary}),...patch}
-    const existing=list.findIndex(s=>s.source===from)
+    const existing=list.findIndex(s=>s.source===entry.source)
     if(existing>=0) list.splice(existing,1,next)
     else if(old?.target===to) list.splice(sources(to,session.board).findIndex(s=>s.id===old.id),0,next)
     else list.push(next)
@@ -364,14 +398,34 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     if(to===draftId || isPrompt(to)) focus(to)
   }
   function cut(ids:Set<string>,saved?:Graph) { write(unlink(session.board,ids),true,saved) }
-  function reset(key=scope,consume=false) {
+  function reset(key=scope,consume=false,answerId?:string) {
     const inputs={...session.board.inputs}
     const primary={...session.board.primary}
     delete inputs[key]
-    if(consume) delete primary[key]
+    if(consume) {
+      delete primary[key]
+      const source=branchPrompt(key)
+      if(source && answerId && Object.values(inputs).some(list=>list.some(s=>s.source===source)))
+        session.sent.set(source,answerId)
+    }
     session.undo=[];session.redo=[]
     write({...session.board,inputs,primary},false)
   }
+  // A send may finish while another chat is open. Rebind outgoing wires to
+  // the saved user message as soon as this chat's snapshot includes the reply.
+  useLayoutEffect(()=>{
+    if (!session.sent.size) return
+    const inputs={...session.board.inputs}
+    let changed=false
+    for (const [source,id] of session.sent) {
+      const answer=items.get(id)
+      if (!answer || !('parentId' in answer) || !answer.parentId) continue
+      replaceSource(inputs,source,answer.parentId)
+      session.sent.delete(source)
+      changed=true
+    }
+    if(changed) write({...session.board,inputs},false)
+  },[session,items,board.inputs])
   // Only the initiating prompt is consumed. A failed or interrupted attempt
   // leaves the editor available alongside its immutable attempt record.
   function started(id:string,answer:string) {
@@ -470,6 +524,7 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     const data=session.board
     const inputs={...data.inputs}
     delete inputs[scope]
+    if(primaryId) replaceSource(inputs,primaryId)
     write({...data,inputs,primary:{...data.primary,[scope]:{...emptyEntry,closed:true}}},true,saved)
   }
   // An empty editor may feed a different branch or an archived draft whose
@@ -478,19 +533,19 @@ export function useDraftBoard(w:Workspace,scope:string,path:string[],question:st
     const ids=new Set<string>()
     for(const [target,list] of Object.entries(board.inputs)) {
       for(const source of list) if(!source.inherited) {
-        ids.add(source.source)
+        ids.add(source.source===primaryId?draftId:source.source)
         ids.add(target===scope?draftId:target)
       }
     }
     return ids
-  },[board.inputs,scope])
+  },[board.inputs,scope,primaryId])
   function valid(source:string,target:string,old?:LocalLink|Link) {
     if (source===target) return 'A card cannot link to itself.'
-    if(board.inputs[keyFor(target,scope)]?.some(s=>s.source===source && !s.inherited && s.id!==old?.id)) return 'This input is already connected.'
+    if(board.inputs[keyFor(target,scope)]?.some(s=>s.source===sourceKey(source) && !s.inherited && s.id!==old?.id)) return 'This input is already connected.'
     if (target===draftId && source===question) return 'That prompt is already sent last.'
     return ''
   }
-  const main=useMemo(()=>inputs(draftId),[session,scope,board.inputs,board.prompts,view,question,working,graph,items,path,w.saveView,resolve])
-  return {active,focus,arrival,arrive,board,placements,inputId,activateBranch,main,primary,closed,changeEntry,discard,inputs,create,update,prompt,move,links,linked,valid,connect,cut,reset,started,batch,
-    frames,owners,group,toggleFrame,wires,resolve,history,undo:!!step(true) || !!graph?.undo,redo}
+  const main=useMemo(()=>inputs(draftId),[session,scope,board.inputs,board.prompts,board.primary,view,question,working,graph,items,path,w.saveView,resolve])
+  return {active,focus,arrival,arrive,board,placements,inputId,activateBranch,main,primary,primaryId,promptSource,sourceBranch,closed,changeEntry,discard,inputs,create,update,prompt,move,links,linked,valid,connect,cut,reset,started,batch,
+    frames,owners,group,toggleFrame,wires,dependencies,resolve,history,undo:!!step(true) || !!graph?.undo,redo}
 }

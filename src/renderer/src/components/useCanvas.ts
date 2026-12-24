@@ -114,7 +114,12 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
   function close() { setPanel(undefined) }
   function start(mode: Mode) { close(); selectEdge(undefined); setMode(mode); say(''); show() }
   function open(id: string) { setInspect(id); setPanel('Inspect') }
-  function locate(id: string) { close(); show(); setJump({ id }) }
+  function locate(id: string) {
+    close(); show()
+    const branch=drafts.sourceBranch(id)
+    if (branch!==undefined && id!==drafts.primaryId) workspace.select(branch)
+    setJump({ id:branch===undefined?id:draftId })
+  }
   function create() {
     close();endMode()
     reveal(drafts.create(viewpoint.current({width:500,height:300}),[],null,'note'))
@@ -123,11 +128,16 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
   function toggle(id: string) { pick(set => set.includes(id) ? set.filter(k => k !== id) : [...set,id]) }
   function eligible(id:string) {
     const item=items.get(id)
-    const p=drafts.prompt(id)
+    const p=drafts.promptSource(id)
     return item ? usable(item) : p?.kind==='chat' && !!p.text.trim()
   }
   function label(id:string) {
-    if(id===draftId) return 'Current draft'
+    if(id===draftId || id===drafts.primaryId) return 'Current draft'
+    const branch=drafts.sourceBranch(id)
+    if(branch!==undefined) {
+      const parent=branch && items.get(branch)
+      return parent && 'ordinal' in parent ? 'Draft from #'+parent.ordinal : 'Starting draft'
+    }
     if(drafts.board.frames[id]) return 'Session frame '+(Object.keys(drafts.board.frames).indexOf(id)+1)
     const p=drafts.prompt(id)
     if(p && p.kind!=='chat') return 'New '+p.kind+' · '+(p.title.trim() || 'Untitled')
@@ -184,15 +194,15 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
     if(workspace.working) return 'Wait for the current request to finish.'
     if(from===to) return 'A card cannot link to itself.'
     if([from,to].some(id=>id===draftId ? drafts.closed || drafts.primary.kind!=='chat' :
-      isPrompt(id) && drafts.prompt(id)?.kind!=='chat')) return 'Save the card or switch to Chatbox before connecting.'
+      isPrompt(id) && drafts.promptSource(id)?.kind!=='chat')) return 'Save the card or switch to Chatbox before connecting.'
     const source=items.get(from),target=items.get(to)
-    if(!source && !drafts.prompt(from) && !frames.has(from)) return 'Choose a valid source.'
+    if(!source && !drafts.promptSource(from) && !frames.has(from)) return 'Choose a valid source.'
     if(source && !usable(source) && !frames.has(from) && kind!=='reference') return 'This card cannot supply context.'
     if(to===draftId || drafts.prompt(to)) {
       if(kind==='reviewer') return 'A watch needs a reviewer.'
       const reason=drafts.valid(from,to,old)
-      if(reason || kind==='reference' || to===draftId || !frames.size && !isPrompt(from)) return reason
-      return checkFrameLink({source:from,target:to},frames,wires,items,old)
+      if(reason || kind==='reference' || !frames.size && from!==draftId && !isPrompt(from)) return reason
+      return checkFrameLink({source:from,target:to},frames,drafts.dependencies,items,old)
     }
     if(!target && !frames.has(to) || target && 'role' in target && (target.status!=='completed'||target.restricted)) return 'Choose an available target.'
     if(!source && !frames.has(from) && !frames.has(to)) return 'An unsent prompt can only feed a draft or frame.'
@@ -200,7 +210,7 @@ export function useCanvas(workspace:Workspace,scope:string,path:string[],questio
     if(kind==='reference') return ''
     if(kind==='reviewer') return source && 'role' in source && target && 'kind' in target && target.kind==='reviewer' ? '' : 'Choose a message and reviewer.'
     if(target && !usable(target) && !frames.has(to)) return 'This target cannot receive context.'
-    return checkFrameLink({source:from,target:to},frames,wires,items,old)
+    return checkFrameLink({source:from,target:to},frames,drafts.dependencies,items,old)
   }
   async function wire(source:string,target:string,old?:Wire,patch?:WireChange) {
     const previous=old && 'order' in old ? old:undefined

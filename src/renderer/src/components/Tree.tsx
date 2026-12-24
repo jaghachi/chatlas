@@ -37,6 +37,9 @@ function Draft({ data }: NodeProps<DraftNode>) {
     <Handle type="target" position={Position.Top} isConnectableStart={false}/>
     {work.scope.endsWith('/continue') ? <NodeEditor id={draftId}>{content}</NodeEditor> :
       <><MoveGrip label="draft"/><div className="draft-scroll">{content}</div></>}
+    <Handle type="source" position={Position.Bottom} className="draft-output"
+      aria-label="Chatbox output" title="Drag to a prompt or drop on blank canvas to create one"
+      isConnectableStart={work.drafts.promptSource(draftId)?.kind==='chat'}/>
     <Handles id={draftId} custom={data.custom} reset={data.reset}/>
   </section>
 }
@@ -438,7 +441,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
 
   // A pending input changes style when its editor is filled or cleared.
   // Ordinary keystrokes and stream deltas leave the edge index untouched.
-  const pendingWires=work.wires.filter(link=>link.source.startsWith('prompt-') && !work.eligible(link.source))
+  const pendingWires=work.wires.filter(link=>(link.source===draftId || link.source.startsWith('prompt-')) && !work.eligible(link.source))
     .map(link=>link.id).join('/')
   const projected = useMemo(() => {
     if(!wires && !work.wires.length) return edges
@@ -488,8 +491,12 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
   const located = useRef(work.jump)
   useLayoutEffect(() => {
     if (!work.jump || !flow || located.current === work.jump) return
-    located.current = work.jump
     const id=work.jump.id
+    // A linked editor can be taller than its estimate, especially while its
+    // source is empty. Virtual nodes may need an initial pan to mount.
+    const measuring=work.jump.reveal && id.startsWith('prompt-') && !measurements.has(id)
+    if (measuring && !virtual) return
+    if (!measuring) located.current=work.jump
     if(work.jump.reveal) {
       const point=positions.get(id),size=sizes.get(id)
       if(!size || !point) return
@@ -499,7 +506,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       const dy=Math.max(18-top,Math.min(0,canvas.height-top-size.height*zoom-76))
       if(dx || dy) {camera.current={mode:'manual'};void flow.setViewport({x:x+dx,y:y+dy,zoom})}
     } else locate(id,true)
-  },[work.jump,flow,positions,sizes,canvas])
+  },[work.jump,flow,positions,sizes,canvas,measurements,virtual])
 
   function locate(id: string, read = false) {
     if (!flow) return

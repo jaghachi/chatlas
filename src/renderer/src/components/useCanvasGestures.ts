@@ -154,8 +154,9 @@ export function useCanvasGestures(work:Canvas,local:(p:Point)=>Point,cards:Bound
       void w.wire(from,to,d.old).catch(w.failed)
     } else if(!d.old && !d.reverse && pane(hit)) {
       if (d.handle==='pull') {w.say('Pull the input to a member of this frame.');return}
-      if (d.handle!=='out' && w.drafts.prompt(d.from)?.kind!=='chat' && !w.eligible(d.from)) { w.say('This card cannot supply context.');return }
-      w.spawn(local(point),[d.from])
+      if (d.handle!=='out' && w.drafts.promptSource(d.from)?.kind!=='chat' && !w.eligible(d.from)) { w.say('This card cannot supply context.');return }
+      const created=w.spawn(local(point),[d.from])
+      if (d.from===draftId) w.reveal(created)
     }
   }
   return {box,down,move,lost:(e:PointerEvent)=>{if(gesture.current?.pointer===e.pointerId) cancel()},

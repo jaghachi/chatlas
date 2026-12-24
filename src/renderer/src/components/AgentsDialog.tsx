@@ -24,7 +24,7 @@ function initial(kind:Kind):Definition {
     case 'group': return { kind,name:'',slots:[] }
   }
 }
-interface Props { agents:AgentPicker;library:LibraryPanel;used:()=>void }
+interface Props { agents:AgentPicker;library:LibraryPanel;used:(answerId:string)=>void }
 export function AgentsDialog({ agents:a,library:l,used }:Props) {
   const { workspace:w,canvas:c }=l
   const [kind,tab]=useState<Kind>(a.kind)

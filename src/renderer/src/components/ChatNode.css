@@ -24,6 +24,7 @@
 }
 .graph .react-flow .react-flow__handle-top { background: var(--raised); border: 3px solid var(--accent); top: -1px; }
 .graph .react-flow .react-flow__handle-bottom { bottom: -1px; }
+.graph .react-flow .draft-output:not(.connectablestart) { visibility: hidden; }
 .graph .react-flow .react-flow__handle:hover { box-shadow: 0 0 0 6px var(--tint), 0 0 0 1px var(--accent); }
 .react-flow .canvas-map {
   position: absolute; bottom: 18px; left: 18px; z-index: 5; overflow: hidden;

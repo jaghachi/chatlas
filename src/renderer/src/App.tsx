@@ -172,7 +172,7 @@ function App() {
     else if (accepted && turn.runtime && turn.action!=='answer') {
       setTree(true)
       track(prev=>({...prev,[id]:{scope,key,answer:accepted.answerId,text:turn.text,target:turn.targetId}}))
-    } else if (accepted) used(turn)
+    } else if (accepted) used(turn,accepted.answerId)
   }
 
   // A committed attempt is not a successful runtime turn. Keep the original
@@ -186,7 +186,7 @@ function App() {
     if(result.status==='completed') {
       if((canvas.drafts.board.primary[pending.scope]?.text ?? drafts[pending.key])===pending.text){
         dismissDraft(pending.key)
-        canvas.drafts.reset(pending.scope,true)
+        canvas.drafts.reset(pending.scope,true,pending.answer)
         setRecalls(prev=>{const next={...prev};delete next[pending.scope];return next})
       }
     } else if(selectedId===pending.answer) {
@@ -196,14 +196,14 @@ function App() {
     }
   },[pending,messages,snapshot?.live?.saveFailed,selectedId,id])
 
-  function used(turn:TurnRequest) {
+  function used(turn:TurnRequest,answerId:string) {
     setTree(true)
     if (discussion.view?.tab==='run' && turn.materials?.some(s=>canvas.graph?.materials.find(m=>m.id===s.id)?.debate)) {
       discussion.actions.close()
       return
     }
     if (turn.action !== 'answer') dismissDraft(turn.targetId ?? turn.conversationId)
-    canvas.drafts.reset(scope,turn.action!=='answer')
+    canvas.drafts.reset(scope,turn.action!=='answer',answerId)
     if (turn.recall) setRecall()
     if (turn.agent) agents.clear()
   }
@@ -281,7 +281,7 @@ function App() {
     <CanvasDialog library={library} canvas={canvas} workspace={workspace} org={org} request={request} root={root}/>
     {!workspace.prefs.provider && <FirstConnection workspace={workspace}/>}
     {discussion.view && <DebateDialog actions={discussion.actions} view={discussion.view} library={library} agents={agents} org={org}/>}
-    {agents.show && <AgentsDialog agents={agents} library={library} used={()=>used(request)}/>}
+    {agents.show && <AgentsDialog agents={agents} library={library} used={answerId=>used(request,answerId)}/>}
     {workspace.host?.mode==='standalone' && <DecisionDialog/>}
     {tools.view && <ToolsDialog library={library} view={tools.view} version={tools.version} open={tools.open}/>}
     {showSettings && <Settings workspace={workspace} tools={()=>tools.open({ tab:'Access' })} org={org} data={() => library.open('Import')} close={() => setShowSettings(false)}/>}

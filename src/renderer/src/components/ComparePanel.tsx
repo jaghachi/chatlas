@@ -9,7 +9,7 @@ import { Routes } from './AgentFields'
 
 interface Props {
   w:Workspace; request:TurnRequest; selection:Version; options:Version[]
-  settingsFor:AgentPicker['settingsFor']; back:()=>void; used:()=>void; lock:(busy:boolean)=>void
+  settingsFor:AgentPicker['settingsFor']; back:()=>void; used:(answerId:string)=>void; lock:(busy:boolean)=>void
 }
 export function ComparePanel({ w,request,selection,options,back,used,lock,settingsFor }:Props) {
   const [pair,edit]=useState<[AgentUse,AgentUse]>([{ ref:versionOf(selection),role:'answer' },
@@ -41,7 +41,8 @@ export function ComparePanel({ w,request,selection,options,back,used,lock,settin
     try {
       const list=unwrap(await window.chatlas.compare({ stamp:preview.stamp,confirmed:true }))
       finish(list)
-      if (list.some(r=>r.answerId)) used()
+      const answer=list.find(r=>r.answerId)?.answerId
+      if (answer) used(answer)
       await w.reload()
     } catch (e) { w.report(e);inspect(undefined) } finally { wait(false);lock(false);cancel([]) }
   }
