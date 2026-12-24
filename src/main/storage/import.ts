@@ -17,7 +17,7 @@ export type Collection = { key:string; title:string; at:number; updated:number; 
 type Parent = { id:string; key:string; role:Role }
 type Incoming = Candidate & { id:string; parentId:string|null; role:Role }
 export type Plan = {
-  chat:Collection; source:string; namespace:string; existing:boolean; id:string; ordinal:number; nodes:Incoming[];
+  chat:Omit<Collection,'nodes'|'conflicts'>; source:string; namespace:string; existing:boolean; id:string; ordinal:number; nodes:Incoming[];
   rejected:Candidate[]; map:Map<string,string>; selected:string|null; blocked:boolean; restore:boolean; projectId:string
 }
 
@@ -47,7 +47,8 @@ function candidate(key:string,raw:unknown,defaultModel:string):Candidate {
     fingerprint:fingerprint([parent,role,text.normalize('NFC').replaceAll('\r\n','\n'),model,reason]) }
 }
 
-export function collect(rows:unknown[],chats = new Map<string,Collection>(),offset = 0) {
+type Collections = { get(key:string):Collection|undefined; set(key:string,chat:Collection):void }
+export function collect(rows:unknown[],chats:Collections,offset = 0) {
   let invalid = 0
   for (const [i,row] of rows.entries()) {
     if (!object(row) || !object(row.mapping)) { invalid++; continue }
@@ -60,7 +61,6 @@ export function collect(rows:unknown[],chats = new Map<string,Collection>(),offs
       chat = { key,title,at,updated:time(row.update_time),project:(clean(row.project_name) || clean(row.project_id) ||
         clean(row.gizmo_id)).slice(0,256),archived:row.is_archived === true,selected:keyFor(clean(row.current_node)),
         nodes:new Map(),conflicts:[],uncertain:!source }
-      chats.set(key,chat)
     }
     if (time(row.update_time) > chat.updated) {
       chat.updated = time(row.update_time)
@@ -78,8 +78,9 @@ export function collect(rows:unknown[],chats = new Map<string,Collection>(),offs
       }
       check(chat.nodes.size <= 50000 && chat.conflicts.length <= 10000,'importFailed')
     }
+    chats.set(key,chat)
   }
-  return { chats,invalid }
+  return invalid
 }
 
 export function emptyPreview(stamp:string,batch:string):ImportPreview {
@@ -97,7 +98,8 @@ export function planChat(db:DatabaseSync,chat:Collection,options:ImportOptions,p
   const id = prior ? String(prior.id) : randomUUID()
   const deleted = db.prepare('SELECT 1 FROM erased_sources WHERE fingerprint=?').get(fingerprint(source))
   const blocked = !!((deleted && !options.restore) || (prior && prior.projectId !== options.projectId))
-  const result:Plan = { chat,source,namespace,existing:!!prior,id,ordinal:Number(prior?.nextOrdinal ?? 1),nodes:[],
+  const { nodes,conflicts,...header } = chat
+  const result:Plan = { chat:header,source,namespace,existing:!!prior,id,ordinal:Number(prior?.nextOrdinal ?? 1),nodes:[],
     rejected:[],map:new Map(),selected:null,blocked,restore:options.restore,projectId:options.projectId }
   preview.conversations++
   if (blocked) { preview.blocked++; return result }
@@ -122,9 +124,9 @@ export function planChat(db:DatabaseSync,chat:Collection,options:ImportOptions,p
   }
   const children = new Map<string,Candidate[]>()
   const queue:{ node:Candidate; parent:Parent|null; failed:boolean }[] = []
-  for (const node of chat.nodes.values()) {
+  for (const node of nodes.values()) {
     const old = known.get(node.parent)
-    if (!node.parent || (!chat.nodes.has(node.parent) && old)) {
+    if (!node.parent || (!nodes.has(node.parent) && old)) {
       queue.push({ node,parent:old ? { ...old,key:node.parent } : null,failed:false })
     } else {
       const list = children.get(node.parent) ?? []
@@ -162,8 +164,8 @@ export function planChat(db:DatabaseSync,chat:Collection,options:ImportOptions,p
     if (chat.selected === node.key && !failed) result.selected = parent?.id ?? null
     for (const child of children.get(node.key) ?? []) queue.push({ node:child,parent,failed })
   }
-  for (const node of chat.nodes.values()) if (!seen.has(node.key)) reject(node,'Cycle or orphan')
-  for (const conflict of chat.conflicts) reject(conflict,'Conflicting shard')
+  for (const node of nodes.values()) if (!seen.has(node.key)) reject(node,'Cycle or orphan')
+  for (const conflict of conflicts) reject(conflict,'Conflicting shard')
   result.selected ??= last
   if (preview.sample.length < 3) {
     const visible = result.nodes.slice(0,8)
@@ -209,7 +211,8 @@ export function applyPlan(db:DatabaseSync,plan:Plan,allowEmpty = false):ImportRe
 // Compatibility for already-authorized internal callers. The renderer uses
 // the same normalization and commit functions through the preview service.
 export function importBatch(db:DatabaseSync,rows:unknown[]) {
-  const { chats,invalid } = collect(rows)
+  const chats = new Map<string,Collection>()
+  const invalid = collect(rows,chats)
   const report:ImportReport = { added:0,updated:0,skipped:invalid,omitted:0 }
   const options = { projectId:unassigned,alias:'legacy',restore:false,linkLegacy:false }
   for (const chat of chats.values()) {

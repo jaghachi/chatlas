@@ -56,6 +56,14 @@ export type SearchInput = z.infer<typeof searchInput>
 export interface Match { source:Citation; title:string; snippet:string; author:string; model:string; at:number }
 export interface SearchResult { matches:Match[]; more:boolean; engine:'fts5'|'literal' }
 export interface LibraryInfo { projects:Project[]; memories:Memory[]; engine:'fts5'|'literal'; unsupported:number; active:string }
+// An opted-in personal memory can be shown without disclosing its origin in a different project.
+export type MappedMemory = Omit<Memory,'projectId'|'conversationId'> & { projectId?:string; conversationId?:string }
+export interface MemoryMapInfo {
+  project:Project
+  memories:MappedMemory[]
+  chats:{ id:string; title:string; mainId:string|null; mainText?:string }[]
+  truncated:boolean
+}
 export interface Removal { id:string; title:string; messages:number; revisions:number; dependent:number; stamp:string }
 export const confirmRemoval = z.strictObject({ id:uid,stamp:uid,confirmed:z.literal(true) })
 export interface ReadScope {

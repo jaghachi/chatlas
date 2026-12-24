@@ -1,20 +1,21 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { rename,unlink,writeFile } from 'node:fs/promises'
 import { setImmediate } from 'node:timers/promises'
 import { check,Fault } from '../../core/errors'
 import { exportOptions, importOptions, type ExportOptions, type ExportPreview, type ImportOptions,
   type ImportProgress, type Unsupported } from '../../core/archives'
-import { collect, emptyPreview, planChat, applyPlan, type Collection, type Plan } from './import'
+import { collect, emptyPreview, planChat, applyPlan } from './import'
+import { ImportStage } from './importStage'
 import { fingerprint } from './library'
 import { readExport } from './exportFile'
 import { asExternal, projectExport, restorePortable, validatePortable, type Portable } from './portable'
 import type { SQLiteStore } from './index'
 
-type Staged = { plans:Plan[]; progress:ImportProgress; stamp:string; expires:number; portable?:Portable; projectId:string; revision:number }
+type Staged = { stage:ImportStage; progress:ImportProgress; stamp:string; expiry:NodeJS.Timeout; portable?:Portable; projectId:string; revision:number }
 type Saving = { options:ExportOptions; stamp:string; digest:string; expires:number; policy:string[] }
 
-// Staging lives only in the trusted process. Reopening a file after a crash
-// rebuilds the plan from committed identities. Receipts contain counts only.
+// Reopening a file after a crash rebuilds the plan from committed identities.
+// Receipts contain counts only.
 export class Archives {
   private staged?:Staged
   private saving?:Saving
@@ -25,9 +26,9 @@ export class Archives {
     check(importOptions.safeParse(options).success && !this.reader,'importFailed')
     const project = this.store.library.projects().find(p => p.id === options.projectId)
     check(project,'project')
+    this.discardStage()
+    const stage = new ImportStage()
     const controller = this.reader = new AbortController()
-    this.staged = undefined
-    const chats = new Map<string,Collection>()
     let invalid = 0, offset = 0
     let portable:Portable|undefined
     try {
@@ -37,33 +38,41 @@ export class Archives {
           check(!offset && files.length===1,'importFailed')
           portable = validatePortable(part.portable)
           for (const row of portable.chats) {
-            collect([asExternal(row)],chats)
+            collect([asExternal(row)],stage)
             if (++offset%32===0) await setImmediate()
           }
         } else {
-          invalid += collect(part.rows,chats,offset).invalid
+          invalid += collect(part.rows,stage,offset)
           offset += part.rows.length
         }
       }
-      check(chats.size,'importFailed')
+      const total = stage.size
+      check(total,'importFailed')
       const stamp = randomUUID()
       const format = portable ? 'chatlas-'+portable.namespace : 'chatgpt'
-      const batch = fingerprint([format,options.alias,project.id,[...chats].map(([k,c]) =>
-        [k,[...c.nodes].map(([key,n]) => [key,n.fingerprint])]),portable ? fingerprint(portable) : null])
-      const preview = emptyPreview(stamp,batch)
+      // Preserve the receipt hash of [format,alias,project,chats,portable]
+      // without building one JSON string containing every message identity.
+      const hash = createHash('sha256').update(JSON.stringify([format,options.alias,project.id]).slice(0,-1)+',[')
+      const preview = emptyPreview(stamp,'')
       preview.portable = !!portable
       preview.unsupported = invalid
-      const plans:Plan[] = []
-      for (const chat of chats.values()) {
+      for (let i=0; i<total; i++) {
         check(!controller.signal.aborted,'importFailed')
-        plans.push(planChat(this.store.library.db,chat,options,preview,format))
-        if (plans.length%32===0) await setImmediate()
+        const chat = stage.collection(i)
+        if (i) hash.update(',')
+        hash.update(JSON.stringify([chat.key,[...chat.nodes].map(([key,n]) => [key,n.fingerprint])]))
+        stage.savePlan(i,planChat(this.store.library.db,chat,options,preview,format))
+        if ((i+1)%32===0) await setImmediate()
       }
       check(!controller.signal.aborted,'importFailed')
-      this.staged = { stamp,plans,expires:Date.now()+900000,portable,projectId:project.id,revision:project.revision,
-        progress:{ added:0,updated:0,skipped:invalid,omitted:0,batch,processed:0,total:plans.length,done:false } }
+      const batch = hash.update('],'+JSON.stringify(portable ? fingerprint(portable) : null)+']').digest('hex')
+      preview.batch = batch
+      const expiry = setTimeout(() => this.discardStage(),900000).unref()
+      this.staged = { stamp,stage,expiry,portable,projectId:project.id,revision:project.revision,
+        progress:{ added:0,updated:0,skipped:invalid,omitted:0,batch,processed:0,total,done:false } }
       return preview
     } catch (e) {
+      stage.close()
       if (e instanceof Fault && ['project','staleImport'].includes(e.issue)) throw e
       throw new Fault('importFailed')
     } finally { this.reader = undefined }
@@ -71,18 +80,18 @@ export class Archives {
 
   apply(stamp:string,confirmed:true,limit=8):ImportProgress {
     const staged = this.staged
-    check(staged && confirmed === true && staged.stamp === stamp && Date.now() < staged.expires,'staleImport')
-    const { progress,plans,portable } = staged
+    check(staged && confirmed === true && staged.stamp === stamp,'staleImport')
+    const { progress,stage,portable } = staged
     check(this.store.library.projects().find(p => p.id === staged.projectId)?.revision === staged.revision,'staleImport')
     // Amortize a FULL WAL sync over small conversations. Never split a tree,
     // wait on the renderer or advance the checkpoint inside a transaction.
-    const end = Math.min(progress.processed+limit,plans.length)
+    const end = Math.min(progress.processed+limit,progress.total)
     const next = { ...progress }
     this.store.atomic(db => {
       const receipt = db.prepare('INSERT OR IGNORE INTO import_receipts VALUES (?,?,?,?,?)')
       let rows = 0
       while (next.processed < end) {
-        const plan = plans[next.processed]!
+        const plan = stage.plan(next.processed)
         const size = plan.nodes.length+plan.rejected.length
         if (rows && rows+size > 300) break
         const counts = applyPlan(db,plan,!!portable)
@@ -95,14 +104,23 @@ export class Archives {
         rows += size
       }
     })
-    next.done = next.processed === plans.length
-    if (next.done) this.staged = undefined
-    else staged.progress = next
+    next.done = next.processed === progress.total
+    if (next.done) this.discardStage()
+    else {
+      staged.progress = next
+      staged.expiry.refresh()
+    }
     return { ...next }
+  }
+  private discardStage() {
+    if (!this.staged) return
+    clearTimeout(this.staged.expiry)
+    this.staged.stage.close()
+    this.staged = undefined
   }
   cancel() {
     this.reader?.abort()
-    this.staged = undefined
+    this.discardStage()
     this.saving = undefined
   }
   providerLink(chat:string,id:string) {

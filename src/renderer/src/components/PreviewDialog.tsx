@@ -10,7 +10,8 @@ import { unwrap } from '../workspace'
 import { ToolSelections } from './ServiceDialog'
 import { Modal } from './Controls'
 
-export function PreviewDialog({ preview, messages: archive, send, close, update, disabled, options, locate, correct, revise }: {
+export function PreviewDialog({ preview, messages: archive, send, close, update, disabled, options, locate, correct, revise, map }: {
+  map: () => void
   options?:RecallOptions; locate:(source:Citation)=>void; correct:(source:Citation)=>void; revise:(options:RecallOptions)=>void
   preview: Preview; messages: Message[]; send: () => void; close: () => void; disabled: boolean
   update: (preview: Preview) => void
@@ -142,6 +143,7 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
     <footer><span role="status">{busy ? edits ? 'Applying edits…' : 'Summarizing…' :
       summaryRequests ? 'Review and edit before sending.' : empty ? 'Return to your draft to add a prompt.' :
       messages.length + (messages.length === 1 ? ' message' : ' messages')}</span>
+      {!summaryRequests && !edits && <button className="secondary" onClick={map} disabled={busy}>Map inputs</button>}
       <button className="secondary" onClick={close}>{busy ? 'Stop' : !summaryRequests && slots.length ? 'Back to draft' : 'Cancel'}</button>
       {summaryRequests || edits ?
         <button className="primary" onClick={apply} disabled={disabled || busy || edits?.some(text => !text.trim())}>

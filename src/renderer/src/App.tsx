@@ -1,6 +1,6 @@
 import { BrowserPanel,useBrowserPanel } from './components/BrowserPanel'
 import { RunContext,useRunPicker } from './components/RuntimePicker'
-import { MessagesSquare } from 'lucide-react'
+import { BrainCircuit, MessagesSquare } from 'lucide-react'
 import { DiscussionContext,useDiscussion } from './components/Discussion'
 import { DebateDialog } from './components/DebateDialog'
 import { useAgents,AgentBadge,AgentContext } from './components/AgentUse'
@@ -16,6 +16,7 @@ import type { RecallOptions } from '../../core/library'
 import { refOf, type CardRevision } from '../../core/graph'
 import { useLibrary } from './components/useLibrary'
 import { LibraryDialog } from './components/LibraryDialog'
+import { MemoryMap } from './components/MemoryMap'
 import { useCanvas } from './components/useCanvas'
 import { Attachments, CanvasDialog } from './components/CanvasDialog'
 import { contextWires } from './components/contextWires'
@@ -235,6 +236,8 @@ function App() {
           onClick={() => canvas.setPanel('Cards')}><Layers/><span className="optional-label">Cards</span></button>
         <button className="tree-switch" title="Timeline (Ctrl+Shift+T)" aria-label="Timeline" aria-pressed={timeline}
           onClick={() => { setTree(true); setTimeline(!timeline) }}><History/><span className="optional-label">Timeline</span></button>
+        <button className="tree-switch memory-launch" aria-label="Memory map" title="Memory map"
+          onClick={() => library.showMap({ tab:'Project' })}><BrainCircuit/><span className="optional-label">Memory map</span></button>
         <button className="icon" title="Show context connections" aria-label="Context connections" aria-pressed={overlay}
           onClick={() => setOverlay(!overlay)}><Workflow/></button>
         {!!snapshot.messages.length && <button className="tree-switch" onClick={() => { if (tree) setTimeline(false); setTree(!tree) }}
@@ -256,7 +259,8 @@ function App() {
         <AgentBadge/>
         {!!project?.recall && <div className="recall-toggle"><label title={project.name}>
           <input type="checkbox" checked={!recall?.disabled} disabled={working} onChange={() => setRecall(recall?.disabled ? {} : { disabled:true })}/>
-          Recall · {project.name}</label><button onClick={() => library.open('Memory')}>Memory</button></div>}
+          Recall · {project.name}</label><button onClick={() => library.showMap({tab:'Draft'})}>Map draft</button>
+          <button onClick={() => library.open('Memory')}>Memory</button></div>}
         <Composer unresolved={canvas.main.unresolved} recallActive={project?.recall ? project.revision : undefined} org={org} input={input} workspace={workspace} request={request} retry={!!retry}
           budget={inspection?.ok ? inspection.value : undefined} budgetIssue={budgetIssue}
           openSettings={() => setShowSettings(true)}
@@ -282,6 +286,7 @@ function App() {
     {tools.view && <ToolsDialog library={library} view={tools.view} version={tools.version} open={tools.open}/>}
     {showSettings && <Settings workspace={workspace} tools={()=>tools.open({ tab:'Access' })} org={org} data={() => library.open('Import')} close={() => setShowSettings(false)}/>}
     {preview && <PreviewDialog key={preview.data.stamp} preview={preview.data} messages={snapshot.messages}
+      map={() => library.showMap({tab:'Preview'})}
       options={preview.request.recall} locate={source => { closePreview(); library.locate(source) }}
       correct={source => { closePreview(); library.open('Memory',source) }}
       revise={options => {
@@ -291,6 +296,10 @@ function App() {
       }}
       close={closePreview} update={workspace.updatePreview}
       disabled={!!snapshot.live || working} send={() => void send(preview.request, 'send', preview.data)}/>}
+    {library.map && <MemoryMap key={id + '/' + library.active + '/' + (project?.revision ?? '')}
+      library={library} view={library.map} snapshot={snapshot} preview={preview?.data}
+      request={mainRun.request ?? agents.estimate} projectOnly={!mainRun.enabled && agents.active?.identity.memory==='project'}
+      budget={mainRun.enabled ? (mainRun.ready ? mainRun.budget : undefined) : inspection?.ok ? inspection.value : undefined}/>}
   </div></ActivityContext></AgentContext></DiscussionContext></RunContext>
 }
 export default App

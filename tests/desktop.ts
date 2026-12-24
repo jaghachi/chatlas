@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import './settingsDesktop'
+import './memoryMapDesktop'
 import './toolsDesktop'
 import './agentsDesktop'
 import './debateDesktop'

@@ -4,13 +4,17 @@ import { unwrap, type Workspace } from '../workspace'
 import type { Canvas } from './useCanvas'
 
 export type DataTab = 'Projects'|'Search'|'Memory'|'Import'|'Export'|'Archive'|'Delete'
+export type MapView = { tab:'Project'|'Draft'|'Reply'|'Preview'; answer?:string }
+type Location = Citation | (Pick<Citation,'id'|'conversationId'> & {kind?:never})
 export function useLibrary(w:Workspace,c:Canvas) {
   const [info,setInfo] = useState<LibraryInfo>()
   const [tab,setTab] = useState<DataTab>()
+  const [map,showMap] = useState<MapView>()
   const [source,target] = useState<Citation>()
-  const [pending,navigate] = useState<Citation>()
+  const [pending,navigate] = useState<Location>()
   const chat = w.snapshot?.conversation.id
   const active = w.snapshot?.conversation.projectId ?? unassigned
+  useEffect(() => { showMap(undefined) },[chat,active])
   const refresh = useCallback(async () => {
     if (!chat) return
     try { setInfo(unwrap(await window.chatlas.library(chat))) }
@@ -34,7 +38,7 @@ export function useLibrary(w:Workspace,c:Canvas) {
     void refresh()
   }
   function close() { setTab(undefined) }
-  function locate(ref:Citation) {
+  function locate(ref:Location) {
     close()
     navigate(ref)
     if (chat!==ref.conversationId) void w.open(ref.conversationId)
@@ -47,6 +51,6 @@ export function useLibrary(w:Workspace,c:Canvas) {
       await w.open(next)
     } catch (e) { w.report(e) }
   }
-  return { active,info,refresh,reload,open,source,locate,close,tab,switchProject,workspace:w,canvas:c }
+  return { active,info,refresh,reload,open,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap }
 }
 export type LibraryPanel = ReturnType<typeof useLibrary>

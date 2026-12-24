@@ -38,8 +38,9 @@ export function ImportArchive({ project, projects, refresh }: { project:string;p
   }
   return <><div className="work-body">
     {!preview ? <>
-      <p>Choose one account and destination before selecting ChatGPT ZIP, numbered JSON parts or a Chatlas archive.
-        Select all related parts together. Files stay on this device.</p>
+      <p>Choose an account and destination, then select your original ChatGPT ZIP, all related JSON parts together,
+        or a Chatlas archive. Files stay on this device.</p>
+      <p>Large ZIPs don’t need splitting. Chatlas reads conversations and skips attachments.</p>
       <label>Local account alias<input value={alias} maxLength={100} onChange={e => name(e.target.value)}/></label>
       <p>Use the same alias on repeat imports. Give different accounts different aliases, even if their conversations have identical names.</p>
       <label>Destination project<select value={scope} onChange={e => choose(e.target.value)}>
@@ -67,7 +68,7 @@ export function ImportArchive({ project, projects, refresh }: { project:string;p
       active.current++; void api.discardArchive(undefined); setBusy(false); show(undefined); void refresh()
     }}>Cancel import</button>}
     <button className="primary" disabled={busy || !alias.trim()} onClick={() => void run()}>
-      {busy ? 'Working…' : preview ? 'Apply import' : 'Choose files and preview'}</button>
+      {busy ? (preview ? 'Importing…' : 'Reading files…') : preview ? 'Apply import' : 'Choose files and preview'}</button>
   </footer></>
 }
 

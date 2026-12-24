@@ -84,6 +84,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'unsupported': return check(uid.safeParse(value).success)
     case 'planExport': return check(exportOptions.safeParse(value).success)
     case 'writeExport': return check(z.strictObject({ stamp:uid,confirmed:z.literal(true) }).safeParse(value).success)
+    case 'memoryMap':
     case 'library': return check(uid.safeParse(value).success)
     case 'project': return check(projectEdit.safeParse(value).success)
     case 'memory': return check(memoryEdit.safeParse(value).success)

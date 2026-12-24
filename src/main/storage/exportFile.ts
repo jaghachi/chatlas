@@ -12,7 +12,6 @@ export async function* readExport(files:string|string[],root = process.cwd(),sig
     stdout:true, stderr:true
   })
   const stop = () => { void worker.terminate() }
-  const timer = setTimeout(stop,60000)
   signal?.addEventListener('abort',stop,{ once:true })
   type Event = ArchiveChunk | { done:true } | { failed:true }
   let next = Promise.withResolvers<Event>()
@@ -20,7 +19,9 @@ export async function* readExport(files:string|string[],root = process.cwd(),sig
   const fail = () => { failed = true; next.resolve({ failed:true }) }
   worker.on('message',(result:Event) => next.resolve(result))
   worker.on('error',fail)
-  worker.on('exit',code => { if (code) fail() })
+  // The done message is the only successful end. An exit without it must
+  // unblock the reader even when the worker's exit code was zero.
+  worker.on('exit',fail)
   try {
     for (;;) {
       check(!signal?.aborted && !failed,'importFailed')
@@ -34,7 +35,6 @@ export async function* readExport(files:string|string[],root = process.cwd(),sig
   } catch { throw new Fault('importFailed') }
   finally {
     signal?.removeEventListener('abort',stop)
-    clearTimeout(timer)
     await worker.terminate()
   }
 }

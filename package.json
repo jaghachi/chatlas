@@ -74,7 +74,8 @@
     },
     "fileOptions": {
       "files": [
-        "out/**/*"
+        "out/**/*",
+        "src/main/storage/archiveWorker.mjs"
       ]
     },
     "win": {

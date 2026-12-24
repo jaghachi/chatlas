@@ -4,7 +4,7 @@ import type { DeveloperKey } from './developer'
 import type { Version,VersionRef,DefinitionChange,FindDefinitions,GroupCheck,GroupReview,CompareRequest,ComparePreview,CompareResult } from './agents'
 import type { PromptStage,ImportStyles } from './prompts'
 import type { ToolAdmin,ToolQuery,ToolState,Candidate,Outcome,Invocation } from './tools'
-import type { RecallQuery } from './library'
+import type { MemoryMapInfo, RecallQuery } from './library'
 import type { Evidence, RecallPlan, RecallOptions, LibraryInfo, ProjectEdit, Memory, MemoryEdit, SearchInput, SearchResult, Removal } from './library'
 import type { TransferInput } from './graph'
 import type { ReplayInput, ReplayPlan, ReplayResult } from './graph'
@@ -321,6 +321,7 @@ export type Requests = {
   planExport: { input: ExportOptions; output: ExportPreview }
   writeExport: { input: { stamp:string;confirmed:true }; output: boolean }
   library: { input: string; output: LibraryInfo }
+  memoryMap: { input: string; output: MemoryMapInfo }
   project: { input: ProjectEdit; output: string }
   memory: { input: MemoryEdit; output: Memory|null }
   search: { input: SearchInput; output: SearchResult }
@@ -439,7 +440,7 @@ export const issues = {
   denied: 'This source or action is outside the current permissions. Review access and try again.',
   document: 'Choose a readable text, Markdown or text-based PDF file under 16 MiB with up to 200 pages and two million characters. Image-only and password-protected files are unavailable.',
   unavailable: 'This revision is unavailable or was removed. Choose a current source.',
-  importFailed: 'Choose a safe ChatGPT ZIP, conversations JSON or Chatlas data archive. Maximum 64 MiB per part, 256 MiB total.',
+  importFailed: 'Could not read the import. Choose an intact, unencrypted ChatGPT ZIP, conversations JSON or Chatlas data archive.',
   tuning: 'These model settings are unavailable. Reset them or select another model.',
   runtimeSignin:'Sign in to the Codex CLI with ChatGPT, then recheck Codex.',
   runtimeUnavailable:'Codex is unavailable or the account, model or project changed. Recheck Codex and review the input.',

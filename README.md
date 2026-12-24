@@ -110,7 +110,19 @@ The ordinary branch composer includes folder instructions and notes in that fold
 
 Open **Settings → Data**. Select a project when importing local ChatGPT ZIP or JSON files or Chatlas data. Review the preview, conflicts, skipped records and target before applying. Imports preserve supported branches and avoid duplicate nodes on repeat import. Unsupported or ambiguous fragments are separate from normal chat. Pick a main path for imported history before relying on automatic path recall.
 
+Choose the original ChatGPT ZIP, even for multi-gigabyte exports. Chatlas has no fixed ZIP or conversation file size limit. It streams `conversations.json` and numbered parts, skipping attachments. Large histories can use temporary disk space for an encrypted preview. Applying, canceling or letting the preview expire clears that temporary data. Individual conversations still need to fit in memory, and archive safety and message validation checks still apply.
+
 Projects control recall and sharing. Unassigned starts private. Use Memory to propose, approve, correct or forget evidence. Review the citations in the preview. Forgetting excludes a record from future recall and keeps its source conversation. A portable export is **plaintext** and can contain sensitive selected content. For recovery, use an [encrypted backup](docs/chatlas/HUB.md#encrypted-backups).
+
+### Trace memory on the canvas
+
+Open **Memory map** beside **Timeline**. Select a card to read its text, follow the highlighted connections and see why it appears. **Show on canvas** locates the source when it is available.
+
+- **Project** shows saved entries and the main paths of active chats. New named projects start with automatic recall on. Personal memories can cross project boundaries only when the receiving project opts in under **Project settings**. Unassigned keeps automatic cross-chat recall off. The map lists up to 1,000 saved entries, with verified entries first.
+- **Draft** estimates what the main branch draft will include using the current model budget. Chatlas matches words in the prompt and up to three recent branch messages. Verified preferences can qualify without a match. For the actual plan, open **Preview context → Map inputs**. This also works for floating prompts, which start with project recall off.
+- **Reply** uses the recorded inputs for a completed answer. Pick a reply from the menu or use **Inspect → Map reply inputs** on the answer. The record shows the context Chatlas included, without attributing the model’s conclusions to particular sources. Some imported or older replies have no input record.
+
+Switch between **Recalled**, **Chat context** (including pins, summaries and instructions) and **Omitted**. Omitted sources are grouped by reason. Opening the map does not dispatch a model request, change the draft or save new canvas connections.
 
 ## Connect ideas on the canvas
 

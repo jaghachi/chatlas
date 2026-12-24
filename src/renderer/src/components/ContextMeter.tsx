@@ -5,12 +5,12 @@ import type { Catalog, ContextBudget, Result, Snapshot, TurnRequest, Tuning } fr
 import { buildContext, inputCost, measuredPrefix } from '../../../core/conversations'
 import { inputBudget, framing } from '../../../core/capabilities'
 import { runtimeEstimate } from '../../../core/runtime'
-import { quotedMaterial } from '../../../core/graph'
+import { quotedMaterial, type CardRevision } from '../../../core/graph'
 import type { RecallPlan } from '../../../core/library'
 import { planContext,recallQuery,withEvidence } from '../../../core/contextPlan'
 
-// Fetch model metadata only on model/catalog changes. Draft text never crosses
-// the bridge for the meter, and a measurement cannot consume a preview receipt.
+// Fetch model metadata only on model/catalog changes. This budget lookup
+// doesn't need draft text or consume a preview receipt.
 export function useBudget(catalog: Catalog | undefined, model: string, revision?: number, tuning: Tuning = {}) {
   const { limit, context } = tuning
   const [result, setResult] = useState<{ catalog: Catalog; model: string; response: Result<ContextBudget>;
@@ -28,45 +28,67 @@ export function useBudget(catalog: Catalog | undefined, model: string, revision?
     result.limit === limit && result.context === context ? result.response : undefined
 }
 
-export function ContextMeter({ snapshot, request, budget, review, disabled, recallActive,projectOnly }: {
-  projectOnly?:boolean
-  recallActive?:number
+interface RecallInputs {
   snapshot: Snapshot; request: TurnRequest; budget: ContextBudget | null | undefined
+  projectOnly?: boolean; recallActive?: number; materials?: CardRevision[]
+}
+type RecallEstimate = { plan?: RecallPlan; status: 'off' | 'unavailable' | 'loading' | 'ready' | 'error' }
+
+export function draftContext(messages: Snapshot['messages'], request: TurnRequest, view: Snapshot['view'], materials?: CardRevision[]) {
+  const evidence = request.materials?.map(ref => {
+    const card = materials?.find(c => c.id === ref.id && c.revision === ref.revision)
+    if (!card) throw new Error('Revision changed')
+    return quotedMaterial(card, ref)
+  })
+  return buildContext(messages, request, view, true, evidence)
+}
+
+// Both the meter and the map estimate recall against the local owner. Only
+// Preview and Send can confirm the final plan, including any generated summaries.
+export function useRecallEstimate({ snapshot, request, budget, recallActive, projectOnly,
+  materials = snapshot.graph?.materials }: RecallInputs): RecallEstimate {
+  const { messages, view, live } = snapshot
+  const off = (request.recall?.disabled || (!request.recall && request.placement)) ||
+    (!recallActive && !request.recall?.include?.length)
+  const key = !off && !live && budget && inputBudget(budget) > 0 && request.conversationId === snapshot.conversation.id ?
+    JSON.stringify([request, view.pinned, view.autoSummary, view.summaryMode, snapshot.graph?.revision,
+      snapshot.sequence, snapshot.conversation.projectId, budget, recallActive, projectOnly]) : ''
+  // Keep large immutable histories and loaded card revisions out of JSON. A
+  // fresh token prevents an old result flashing when a user restores a draft.
+  const token = useMemo(() => Symbol(), [key, messages, request.materials?.length ? materials : undefined])
+  const [local, setLocal] = useState<{ token: symbol; plan?: RecallPlan }>()
+  useEffect(() => {
+    if (!key || !budget) return
+    let active = true
+    const timer = setTimeout(async () => {
+      try {
+        const context = draftContext(messages, request, view, materials)
+        const { messages: prepared } = planContext(context, budget)
+        const result = await window.chatlas.estimateRecall({ ...recallQuery(request, context, prepared, budget), projectOnly })
+        if (active) setLocal({ token, plan: result.ok ? result.value : undefined })
+      } catch {
+        if (active) setLocal({ token })
+      }
+    }, 180)
+    return () => { active = false; clearTimeout(timer) }
+  }, [token])
+  if (off) return { status: 'off' }
+  if (!key) return { status: 'unavailable' }
+  if (local?.token !== token) return { status: 'loading' }
+  return local.plan ? { status: 'ready', plan: local.plan } : { status: 'error' }
+}
+
+export function ContextMeter({ snapshot, request, budget, review, disabled, recallActive, projectOnly }: Omit<RecallInputs, 'materials'> & {
   review: () => void; disabled: boolean
 }) {
   const { messages, view, live } = snapshot
-  const materials=useContext(MaterialContent)?.versions ?? snapshot.graph?.materials
-  const [local,setLocal] = useState<{ key:string; plan:RecallPlan }>()
-  const recallKey = !live && budget && (recallActive || request.recall?.include?.length) && !request.recall?.disabled ?
-    JSON.stringify([request,view.pinned,view.autoSummary,view.summaryMode,snapshot.graph?.revision,budget,recallActive]) : ''
-  useEffect(() => {
-    if (!recallKey || !budget) return
-    let active = true
-    // Debounce this local-only lookup. There is no provider access here.
-    const timer = setTimeout(() => {
-      try {
-        const evidence = request.materials?.map(ref => quotedMaterial(materials?.find(m => m.id===ref.id &&
-          m.revision===ref.revision)!,ref))
-        const context = buildContext(messages,request,view,true,evidence)
-        const { messages:prepared } = planContext(context,budget)
-        void window.chatlas.estimateRecall({ ...recallQuery(request,context,prepared,budget),projectOnly }).then(result => {
-          if (active && result.ok) setLocal({ key:recallKey,plan:result.value })
-        })
-      } catch { /* The send-time checks show any validation failure. */ }
-    },180)
-    return () => { active=false; clearTimeout(timer) }
-  },[recallKey,materials])
-  const recalled = local?.key === recallKey ? local.plan : undefined
+  const materials = useContext(MaterialContent)?.versions ?? snapshot.graph?.materials
+  const { plan: recalled } = useRecallEstimate({ snapshot, request, budget, recallActive, projectOnly, materials })
   const available = budget ? inputBudget(budget) : 0
   const plan = useMemo(() => {
     if (!budget || available <= 0 || live) return
     try {
-      const evidence = request.materials?.map(ref => {
-        const card = materials?.find(c => c.id === ref.id && c.revision === ref.revision)
-        if (!card) throw new Error('Revision changed')
-        return quotedMaterial(card, ref)
-      })
-      const context = buildContext(messages, request, view, true, evidence)
+      const context = draftContext(messages, request, view, materials)
       const plan = planContext(context, budget)
       const ai = plan.messages.some(m => m.modelSummary)
       const measured = ai ? planContext({ ...context, auto: false, summaries: new Set() }, budget) : plan

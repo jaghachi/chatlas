@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync,writeFileSync } from 'node:fs'
-import { crc32 } from 'node:zlib'
+import { spawnSync } from 'node:child_process'
+import { closeSync,openSync,readFileSync,statSync,writeFileSync,writeSync } from 'node:fs'
+import { crc32,deflateRawSync } from 'node:zlib'
 import { unassigned } from '../src/core/library'
 import { refOf } from '../src/core/graph'
 import { Archives } from '../src/main/storage/archives'
@@ -10,30 +11,34 @@ import { pending,temporary } from './helpers'
 
 const box = { x:15,y:40,width:352,height:204 }
 const options = { projectId:unassigned,alias:'One',linkLegacy:false,restore:false }
-function archive(entries:{ name:string; data:string; symlink?:boolean }[]) {
+function archive(entries:{ name:string; data:string; symlink?:boolean; deflated?:boolean; sparse?:{ length:number; crc:number } }[]) {
   const local:Buffer[] = [],central:Buffer[] = []
-  for (const { name,data,symlink } of entries) {
+  let offset = 0
+  for (const { name,data,symlink,deflated,sparse } of entries) {
     const filename = Buffer.from(name), body = Buffer.from(data)
+    const packed = deflated ? deflateRawSync(body,{ level:1 }) : body
     const start = Buffer.alloc(30),dir = Buffer.alloc(46)
     start.writeUInt32LE(0x04034b50)
     start.writeUInt16LE(20,4)
-    start.writeUInt32LE(crc32(body),14)
-    start.writeUInt32LE(body.length,18)
-    start.writeUInt32LE(body.length,22)
+    start.writeUInt16LE(deflated ? 8 : 0,8)
+    start.writeUInt32LE(sparse?.crc ?? crc32(body),14)
+    start.writeUInt32LE(sparse?.length ?? packed.length,18)
+    start.writeUInt32LE(sparse?.length ?? body.length,22)
     start.writeUInt16LE(filename.length,26)
     dir.writeUInt32LE(0x02014b50)
     dir.writeUInt16LE(0x0314,4)
     start.copy(dir,6,4)
     dir.writeUInt32LE(symlink ? 0xa1ff0000 : 0x81a40000,38)
-    dir.writeUInt32LE(Buffer.concat(local).length,42)
-    local.push(start,filename,body)
+    dir.writeUInt32LE(offset,42)
+    local.push(start,filename,packed)
+    offset += start.length + filename.length + (sparse?.length ?? packed.length)
     central.push(dir,filename)
   }
   const end = Buffer.alloc(22)
   end.writeUInt32LE(0x06054b50)
   end.writeUInt16LE(entries.length,8); end.writeUInt16LE(entries.length,10)
   end.writeUInt32LE(Buffer.concat(central).length,12)
-  end.writeUInt32LE(Buffer.concat(local).length,16)
+  end.writeUInt32LE(offset,16)
   return Buffer.concat([...local,...central,end])
 }
 const msg = (parent:string|null,role:string,text:string) => ({ parent,message:{ author:{ role },content:{ parts:[text] } } })
@@ -42,6 +47,31 @@ const first = { id:'same',title:'Synthetic',mapping:{ q:msg(null,'user','Questio
   x:msg('y','user','Cycle'),y:msg('x','assistant','Cycle') } }
 const second = { id:'same',title:'Synthetic',mapping:{ two:msg('q','assistant','Sibling'),q:msg(null,'user','Question') } }
 const more = { id:'other',mapping:{ root:msg(null,'user','Other question') } }
+
+test('preview and apply conversations beyond the 2 GiB offset in a ZIP with over 8192 entries',async t => {
+  const { filename,store } = temporary(t)
+  const file = filename+'.zip'
+  const name = 'files/attachment.bin'
+  // A 2 GiB run of zeroes with its precomputed CRC, stored as a sparse hole.
+  const sparse = { length:2**31,crc:0x4dbdf21c }
+  const zip = archive([{ name,data:'',sparse },
+    ...Array.from({length:8192},(_,i) => ({ name:'files/'+i+'.png',data:'' })),
+    { name:'conversations.json',data:JSON.stringify([more]),deflated:true }])
+  const header = 30+Buffer.byteLength(name)
+  writeFileSync(file,zip.subarray(0,header))
+  if (process.platform==='win32' && spawnSync('fsutil.exe',['sparse','setflag',file],{ windowsHide:true }).status!==0) {
+    return t.skip('Sparse files unavailable on this volume')
+  }
+  const fd = openSync(file,'r+')
+  try { writeSync(fd,zip,header,zip.length-header,header+sparse.length) }
+  finally { closeSync(fd) }
+  assert.ok(statSync(file).size > 2**31)
+  const api = new Archives(store)
+  const preview = await api.preview([file],options)
+  assert.equal(preview.fresh,1)
+  assert.equal(api.apply(preview.stamp,true).added,1)
+  assert.equal(store.library.db.prepare('SELECT text FROM messages').get()!.text,'Other question')
+})
 
 test('P2-02 shard assembly, crash resume, changed sources, ambiguity and namespace isolation', async t => {
   const { filename,store,reopen } = temporary(t)
@@ -171,6 +201,35 @@ test('P2-03 portable graph round trip remaps IDs, strips privileges and checks e
   store.library.change({ op:'move',chats:[id],projectId:unassigned })
   await assert.rejects(api.save(path,stale.stamp,true))
   assert.equal(readFileSync(path,'utf8'),text)
+})
+
+test('a deflated conversation part over 64 MiB streams through preview and apply',async t => {
+  const { filename,store } = temporary(t)
+  const file = filename+'.zip'
+  // Spread a large amount of ignored metadata across many small conversations.
+  const padding = 'x'.repeat(1024**2)
+  const data = JSON.stringify(Array.from({length:65},(_,i) => ({ ...more,id:'large-'+i,padding })))
+  writeFileSync(file,archive([{ name:'conversations-000.json',data,deflated:true }]))
+  const api = new Archives(store)
+  const preview = await api.preview([file],options)
+  assert.equal(preview.fresh,65)
+  assert.equal(store.list().conversations.length,1)
+  let progress = api.apply(preview.stamp,true)
+  while (!progress.done) progress = api.apply(preview.stamp,true)
+  assert.equal(progress.added,65)
+})
+
+test('a corrupt ZIP checksum after streamed batches invalidates the whole preview',async t => {
+  const { filename,store } = temporary(t)
+  const file = filename+'.zip'
+  const data = JSON.stringify(Array.from({length:40},(_,i) => ({ ...more,id:String(i) })))
+  const zip = archive([{ name:'conversations.json',data,deflated:true }])
+  const directory = zip.readUInt32LE(zip.length-6)
+  zip.writeUInt32LE((zip.readUInt32LE(directory+16)^1) >>> 0,directory+16)
+  writeFileSync(file,zip)
+  const api = new Archives(store)
+  await assert.rejects(api.preview([file],options),{ issue:'importFailed' })
+  assert.equal(store.list().conversations.length,1)
 })
 
 test('P7-02 a failed batch rolls back all mappings, index entries and receipt progress together',async t=>{

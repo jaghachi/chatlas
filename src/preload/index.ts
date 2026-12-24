@@ -34,6 +34,7 @@ const bridge: ChatlasBridge = {
   planExport: operation('planExport'),
   writeExport: operation('writeExport'),
   library: operation('library'),
+  memoryMap: operation('memoryMap'),
   project: operation('project'),
   memory: operation('memory'),
   search: operation('search'),

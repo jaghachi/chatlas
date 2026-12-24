@@ -206,6 +206,8 @@ export function InspectCard({ canvas:c, workspace:w, request, root,library }: Pr
       </div>}
       <Sources canvas={c} card={card}/></>}
     {'role' in item && <><pre>{item.text}</pre>
+      {item.role==='assistant' && item.status==='completed' && !item.restricted &&
+        <button onClick={() => library.showMap({tab:'Reply',answer:item.id})}>Map reply inputs</button>}
       {item.hasProviderLink && <button onClick={() => void window.chatlas.openSource({ conversationId:c.chat,id:item.id })
         .then(unwrap).catch(c.report)}>Open original on chatgpt.com ↗</button>}
       {item.status === 'completed' && <button onClick={() => c.synthesize(

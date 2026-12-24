@@ -12,7 +12,7 @@ import type { ToolGateway } from './tools/gateway'
 
 export const editorMethods=[
   'planRefresh', 'runRefresh', 'cancelRefresh', 'recoverRefresh', 'transfer',
-  'library', 'search', 'projectChat', 'estimateRecall', 'activityGraph',
+  'library', 'memoryMap', 'search', 'projectChat', 'estimateRecall', 'activityGraph',
   'definitions', 'definition', 'revise', 'groupReview', 'agentCard',
   'planComparison', 'compare', 'stopComparison', 'resolveIdentity', 'reviewDebate',
   'launchDebate', 'declineDebate', 'debates', 'debate', 'controlDebate',
@@ -61,6 +61,7 @@ export function editorOperations(store:SQLiteStore,connections:Connections,turns
   handle('recoverRefresh', id => replay.recover(id))
   handle('transfer', input => store.graph.transfer(input,id=>store.activate(id)))
   handle('library', id => store.library.info(id))
+  handle('memoryMap', id => store.library.memoryMap(id))
   handle('search', input => store.library.search(input))
   handle('projectChat', id => store.create(id))
   handle('estimateRecall', input => store.estimateRecall(input))

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { check } from '../../core/errors'
-import { memoryEdit, projectEdit, unassigned, type Citation, type LibraryInfo, type Memory, type MemoryEdit,
+import { memoryEdit, projectEdit, unassigned, type Citation, type LibraryInfo, type Memory, type MemoryEdit, type MemoryMapInfo,
   type Project, type ProjectEdit, type ReadScope, type Removal, type SearchInput } from '../../core/library'
 import type { Organizer } from '../../core/contracts'
 import { prepareSearch } from './librarySchema'
@@ -38,6 +38,41 @@ export class Library {
       ORDER BY effectiveAt DESC,id LIMIT 500`).all(active).map(memoryRow)
     const unsupported = Number(this.db.prepare('SELECT count(*) AS n FROM import_archive WHERE conversationId=?').get(chat)!.n)
     return { projects:this.projects(),active,memories,engine:ftsEnabled(this.db) ? 'fts5':'literal',unsupported }
+  }
+
+  memoryMap(chat:string):MemoryMapInfo {
+    const { projectId } = ownership(this.db,chat)
+    const project = this.projects().find(p => p.id===projectId)!
+    const onlyChat = projectId===unassigned ? chat : null
+    const active = `coalesce(json_extract(w.organizer,'$.chats."'||c.id||'".state'),
+      CASE WHEN c.importedArchive THEN 'archive' ELSE '' END)=''`
+    const chats = this.db.prepare(`SELECT c.id,c.title,
+      CASE WHEN c.mainId NOT IN (SELECT id FROM restricted_items) THEN c.mainId END AS mainId,
+      substr(s.body,1,180) AS mainText
+      FROM conversations c CROSS JOIN workspace w LEFT JOIN search_items s
+        ON s.id=c.mainId AND s.conversationId=c.id AND s.kind='message' AND c.classified=1
+        AND s.id NOT IN (SELECT id FROM forgotten) AND s.id NOT IN (SELECT id FROM restricted_items)
+      WHERE c.projectId=? AND (? IS NULL OR c.id=?) AND ${active}
+      ORDER BY c.updatedAt DESC,c.id`).all(projectId,onlyChat,onlyChat).map(c => ({
+        id:String(c.id),title:String(c.title),mainId:c.mainId ? String(c.mainId) : null,
+        ...(c.mainText && !onlyChat ? {mainText:String(c.mainText)} : {})
+      }))
+    const visible = new Set(chats.map(c => c.id))
+    const limit = 1000
+    const rows = this.db.prepare(`SELECT m.* FROM memory m
+      JOIN conversations c ON c.id=m.conversationId AND c.projectId=m.projectId CROSS JOIN workspace w
+      WHERE ${active} AND (? IS NULL OR c.id=?)
+        AND m.id NOT IN (SELECT id FROM restricted_items) AND m.id NOT IN (SELECT id FROM forgotten)
+        AND ((m.projectId=? AND m.scope='project' AND m.status IN ('accepted','proposal','review'))
+          OR (?=1 AND m.scope='personal' AND m.status='accepted'))
+      ORDER BY (m.status='accepted') DESC,m.effectiveAt DESC,m.id LIMIT ?`)
+      .all(onlyChat,onlyChat,projectId,Number(!onlyChat && project.personal),limit+1)
+    const memories = rows.slice(0,limit).map(row => {
+      const { projectId,conversationId,sources,...memory } = memoryRow(row)
+      if (!visible.has(conversationId)) return { ...memory,sources:[] }
+      return { ...memory,projectId,conversationId,sources:sources.filter(s => visible.has(s.conversationId)) }
+    })
+    return { project,chats,memories,truncated:rows.length>limit }
   }
 
   change(edit:ProjectEdit) {
