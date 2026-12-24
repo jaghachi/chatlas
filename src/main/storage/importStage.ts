@@ -14,15 +14,20 @@ export class ImportStage {
   private readonly save
   private readonly at
   private readonly replace
+  private readonly addChunk
+  private readonly chunks
   constructor() {
-    this.db.exec('CREATE TABLE stage (source TEXT UNIQUE, data BLOB)')
+    this.db.exec(`CREATE TABLE stage (source TEXT UNIQUE, data BLOB);
+      CREATE TABLE files (id TEXT, part INTEGER, data BLOB, PRIMARY KEY(id,part))`)
     this.lookup = this.db.prepare('SELECT data FROM stage WHERE source=?')
     this.save = this.db.prepare('INSERT INTO stage VALUES (?,?) ON CONFLICT(source) DO UPDATE SET data=excluded.data')
     this.at = this.db.prepare('SELECT data FROM stage WHERE rowid=?')
     this.replace = this.db.prepare('UPDATE stage SET data=? WHERE rowid=?')
+    this.addChunk=this.db.prepare('INSERT INTO files VALUES(?,?,?)')
+    this.chunks=this.db.prepare('SELECT data FROM files WHERE id=? ORDER BY part')
   }
 
-  private encode(value:Collection|Plan) {
+  private encode(value:Collection|Plan|Uint8Array) {
     const iv = randomBytes(12)
     const cipher = createCipheriv('aes-256-gcm',this.key,iv)
     return Buffer.concat([iv,cipher.update(serialize(value)),cipher.final(),cipher.getAuthTag()])
@@ -43,11 +48,20 @@ export class ImportStage {
     this.save.run(fingerprint(key),this.encode(chat))
   }
   get size() { return Number(this.db.prepare('SELECT count(*) n FROM stage').get()!.n) }
+  diskUsage() {
+    return Number(this.db.prepare('SELECT page_size*page_count AS bytes FROM pragma_page_size,pragma_page_count').get()!.bytes)
+  }
   collection(index:number):Collection { return this.decode(this.at.get(index+1)!.data as Uint8Array) }
   savePlan(index:number,plan:Plan) {
     this.replace.run(this.encode(plan),index+1)
   }
   plan(index:number):Plan { return this.decode(this.at.get(index+1)!.data as Uint8Array) }
+  append(id:string,part:number,data:Uint8Array) {
+    this.addChunk.run(id,part,this.encode(data))
+  }
+  *bytes(id:string):Generator<Uint8Array> {
+    for(const row of this.chunks.iterate(id))yield this.decode(row.data as Uint8Array)
+  }
   close() {
     this.key.fill(0)
     this.db.close()

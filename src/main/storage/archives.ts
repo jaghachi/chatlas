@@ -1,122 +1,116 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { rename,unlink,writeFile } from 'node:fs/promises'
-import { setImmediate } from 'node:timers/promises'
 import { check,Fault } from '../../core/errors'
-import { exportOptions, importOptions, type ExportOptions, type ExportPreview, type ImportOptions,
-  type ImportProgress, type Unsupported } from '../../core/archives'
-import { collect, emptyPreview, planChat, applyPlan } from './import'
+import { exportOptions,importOptions,type ExportOptions,type ExportPreview,type ImportOptions,type ImportPreview,
+  type ImportActivity,type ImportProgress,type Unsupported,type RecoveryPage,type RecoveryQuery,recoveryQuery } from '../../core/archives'
+import { emptyPreview,applyPlan } from './import'
 import { ImportStage } from './importStage'
-import { fingerprint } from './library'
-import { readExport } from './exportFile'
-import { asExternal, projectExport, restorePortable, validatePortable, type Portable } from './portable'
+import { ImportRoutes } from './importRoutes'
+import { checkCapacity,freeBytes,scan,sourceStamp } from './scan'
+import { projectExport,restorePortable } from './portable'
 import type { SQLiteStore } from './index'
 
-type Staged = { stage:ImportStage; progress:ImportProgress; stamp:string; expiry:NodeJS.Timeout; portable?:Portable; projectId:string; revision:number }
+type Staged=Awaited<ReturnType<typeof scan>>&{
+  stage:ImportStage; progress:ImportProgress; stamp:string; expiry:NodeJS.Timeout; routes:ImportRoutes
+  ready:boolean; files:string[]; root:string; mapping?:ImportPreview['mapping']; options:ImportOptions
+}
 type Saving = { options:ExportOptions; stamp:string; digest:string; expires:number; policy:string[] }
 
-// Reopening a file after a crash rebuilds the plan from committed identities.
-// Receipts contain counts only.
 export class Archives {
   private staged?:Staged
   private saving?:Saving
   private reader?:AbortController
-  constructor(private readonly store:SQLiteStore) {}
+  private step:ImportActivity|null=null
+  constructor(private readonly store:SQLiteStore,private readonly free=freeBytes) {}
 
-  async preview(files:string[],options:ImportOptions,root = process.cwd()) {
-    check(importOptions.safeParse(options).success && !this.reader,'importFailed')
-    const project = this.store.library.projects().find(p => p.id === options.projectId)
-    check(project,'project')
-    this.discardStage()
-    const stage = new ImportStage()
-    const controller = this.reader = new AbortController()
-    let invalid = 0, offset = 0
-    let portable:Portable|undefined
-    try {
-      for await (const part of readExport(files,root,controller.signal)) {
-        check(!portable && !controller.signal.aborted,'importFailed')
-        if ('portable' in part) {
-          check(!offset && files.length===1,'importFailed')
-          portable = validatePortable(part.portable)
-          for (const row of portable.chats) {
-            collect([asExternal(row)],stage)
-            if (++offset%32===0) await setImmediate()
-          }
-        } else {
-          invalid += collect(part.rows,stage,offset)
-          offset += part.rows.length
-        }
-      }
-      const total = stage.size
-      check(total,'importFailed')
-      const stamp = randomUUID()
-      const format = portable ? 'chatlas-'+portable.namespace : 'chatgpt'
-      // Preserve the receipt hash of [format,alias,project,chats,portable]
-      // without building one JSON string containing every message identity.
-      const hash = createHash('sha256').update(JSON.stringify([format,options.alias,project.id]).slice(0,-1)+',[')
-      const preview = emptyPreview(stamp,'')
-      preview.portable = !!portable
-      preview.unsupported = invalid
-      for (let i=0; i<total; i++) {
-        check(!controller.signal.aborted,'importFailed')
-        const chat = stage.collection(i)
-        if (i) hash.update(',')
-        hash.update(JSON.stringify([chat.key,[...chat.nodes].map(([key,n]) => [key,n.fingerprint])]))
-        stage.savePlan(i,planChat(this.store.library.db,chat,options,preview,format))
-        if ((i+1)%32===0) await setImmediate()
-      }
-      check(!controller.signal.aborted,'importFailed')
-      const batch = hash.update('],'+JSON.stringify(portable ? fingerprint(portable) : null)+']').digest('hex')
-      preview.batch = batch
-      const expiry = setTimeout(() => this.discardStage(),900000).unref()
-      this.staged = { stamp,stage,expiry,portable,projectId:project.id,revision:project.revision,
-        progress:{ added:0,updated:0,skipped:invalid,omitted:0,batch,processed:0,total,done:false } }
-      return preview
-    } catch (e) {
-      stage.close()
-      if (e instanceof Fault && ['project','staleImport'].includes(e.issue)) throw e
-      throw new Fault('importFailed')
-    } finally { this.reader = undefined }
+  activity(stamp?:string) {
+    if(stamp&&this.staged?.stamp===stamp)this.staged.expiry.refresh()
+    return this.step
   }
-
+  async revise(stamp:string,options:ImportOptions) {
+    const pending=this.staged
+    check(pending&&pending.stamp===stamp&&!pending.progress.processed,'staleImport')
+    return this.preview(pending.files,options,pending.root)
+  }
+  async preview(paths:string[],input:ImportOptions,root=process.cwd()):Promise<ImportPreview> {
+    const parsed=importOptions.safeParse(input)
+    check(parsed.success&&paths.length&&!this.reader,'importFailed')
+    const options=parsed.data
+    const files=[...paths].sort(new Intl.Collator('en',{numeric:true}).compare)
+    const routes=new ImportRoutes(options,this.store.library.projects(),this.store.organizer())
+    this.discardStage()
+    const stage=new ImportStage()
+    const controller=this.reader=new AbortController()
+    this.step={phase:'scan',processed:0,bytes:0}
+    const stamp=randomUUID()
+    const preview=emptyPreview(stamp,'')
+    try {
+      const result=await scan(this.store.library.db,stage,files,root,options,preview,routes,controller,step=>{this.step=step},this.free)
+      const expiry=setTimeout(()=>this.discardStage(),900000).unref()
+      this.staged={...result,stage,stamp,expiry,routes,files,root,options,ready:preview.ready,mapping:preview.mapping,
+        progress:{added:0,updated:0,skipped:result.invalid,omitted:0,batch:preview.batch,processed:0,total:result.total,done:false}}
+      return preview
+    } catch(e) {
+      stage.close()
+      this.step=null
+      if(e instanceof Fault)throw e
+      if(e instanceof Error&&('code' in e&&e.code==='ENOSPC'||'errcode' in e&&e.errcode===13))throw new Fault('importSpace')
+      throw new Fault('importFailed')
+    } finally {this.reader=undefined}
+  }
   apply(stamp:string,confirmed:true,limit=8):ImportProgress {
-    const staged = this.staged
-    check(staged && confirmed === true && staged.stamp === stamp,'staleImport')
-    const { progress,stage,portable } = staged
-    check(this.store.library.projects().find(p => p.id === staged.projectId)?.revision === staged.revision,'staleImport')
-    // Amortize a FULL WAL sync over small conversations. Never split a tree,
-    // wait on the renderer or advance the checkpoint inside a transaction.
-    const end = Math.min(progress.processed+limit,progress.total)
-    const next = { ...progress }
-    this.store.atomic(db => {
-      const receipt = db.prepare('INSERT OR IGNORE INTO import_receipts VALUES (?,?,?,?,?)')
-      let rows = 0
-      while (next.processed < end) {
-        const plan = stage.plan(next.processed)
-        const size = plan.nodes.length+plan.rejected.length
-        if (rows && rows+size > 300) break
-        const counts = applyPlan(db,plan,!!portable)
-        if (!plan.blocked) {
-          if (portable) restorePortable(this.store,db,plan,portable.chats[next.processed]!)
+    const staged=this.staged
+    check(staged&&confirmed===true&&staged.stamp===stamp&&staged.ready,'staleImport')
+    const {progress,stage,portable,routes,media,options}=staged
+    if(!progress.processed) {
+      checkCapacity(this.store.library.db,staged.requiredBytes,this.free)
+      try {check(staged.source===sourceStamp(staged.files),'staleImport')}
+      catch {throw new Fault('staleImport')}
+    }
+    const end=Math.min(progress.processed+limit,progress.total)
+    const next={...progress}
+    const updated=this.store.atomic(db=>{
+      const organizer=routes.begin(db)
+      if(!next.processed&&staged.mapping&&options.mapping?.save)
+        db.prepare('INSERT OR REPLACE INTO import_mappings VALUES(?,?)').run(staged.mapping.signature,
+          JSON.stringify({...options.mapping,confirmOrder:false}))
+      const receipt=db.prepare('INSERT OR IGNORE INTO import_receipts VALUES (?,?,?,?,?)')
+      let rows=0,bytes=0
+      while(next.processed<end) {
+        const plan=stage.plan(next.processed)
+        media.changes(plan)
+        const size=plan.nodes.length+plan.rejected.length
+        const files=plan.files.reduce((a,x)=>a+(x.ref.state==='available'?x.ref.size:0),0)
+        if(rows&&(rows+size>300||bytes+files>8*1024**2))break
+        routes.assign(db,organizer,plan)
+        const counts=applyPlan(db,plan,!!portable,next.batch)
+        if(!plan.blocked) {
+          media.persist(db,stage,plan)
+          if(portable)restorePortable(this.store,db,plan,portable.chats[next.processed]!)
           receipt.run(next.batch,plan.source,plan.id,Date.now(),JSON.stringify(counts))
         }
-        for (const key of Object.keys(counts) as (keyof typeof counts)[]) next[key] += counts[key]
+        for(const key of Object.keys(counts) as (keyof typeof counts)[])next[key]+=counts[key]
         next.processed++
-        rows += size
+        rows+=size
+        bytes+=files
       }
+      return routes.save(db,organizer)
     })
-    next.done = next.processed === progress.total
-    if (next.done) this.discardStage()
+    routes.committed(this.store.library.db,updated)
+    next.done=next.processed===progress.total
+    if(next.done)this.discardStage()
     else {
-      staged.progress = next
+      staged.progress=next
       staged.expiry.refresh()
     }
-    return { ...next }
+    return {...next}
   }
   private discardStage() {
     if (!this.staged) return
     clearTimeout(this.staged.expiry)
     this.staged.stage.close()
     this.staged = undefined
+    this.step=null
   }
   cancel() {
     this.reader?.abort()
@@ -131,8 +125,40 @@ export class Archives {
     return link
   }
   unsupported(chat:string):Unsupported[] {
-    return this.store.library.db.prepare(`SELECT id,reason,text,role,at FROM import_archive WHERE conversationId=?
-      ORDER BY at,id LIMIT 500`).all(chat) as unknown as Unsupported[]
+    const db=this.store.library.db
+    return db.prepare(`SELECT r.id,r.reason,r.text,r.role,r.at FROM import_archive r CROSS JOIN workspace w
+      WHERE r.conversationId=? AND r.id NOT IN (SELECT id FROM restricted_items)
+      AND coalesce(json_extract(w.organizer,'$.chats."'||r.conversationId||'".state'),'')!='trash'
+      ORDER BY r.at,r.id LIMIT 500`).all(chat) as unknown as Unsupported[]
+  }
+  recovery(query:RecoveryQuery):RecoveryPage {
+    check(recoveryQuery.safeParse(query).success&&(!query.parent||query.chat))
+    const db=this.store.library.db
+    const from=` FROM import_archive r JOIN conversations c ON c.id=r.conversationId CROSS JOIN workspace w
+      WHERE c.projectId=? AND r.id NOT IN (SELECT id FROM restricted_items) AND
+      coalesce(json_extract(w.organizer,'$.chats."'||c.id||'".state'),'')!='trash'`
+    const batches=db.prepare('SELECT DISTINCT r.batch'+from+' AND r.batch IS NOT NULL ORDER BY r.batch')
+      .all(query.projectId).map(v=>String(v.batch))
+    let filter=from
+    const args=[query.projectId]
+    if(query.chat){filter+=' AND c.id=?';args.push(query.chat)}
+    if(query.id){filter+=' AND r.id=?';args.push(query.id)}
+    if(query.batch){filter+=' AND r.batch=?';args.push(query.batch)}
+    if(query.parent){filter+=' AND r.sourceParent=?';args.push(query.parent)}
+    if(query.search){
+      filter+=' AND (instr(lower(r.text),lower(?)) OR instr(lower(c.title),lower(?)))'
+      args.push(query.search,query.search)
+    }
+    const reasons=db.prepare('SELECT r.reason,count(*) count'+filter+' GROUP BY r.reason ORDER BY count DESC')
+      .all(...args) as unknown as RecoveryPage['reasons']
+    if(query.reason){filter+=' AND r.reason=?';args.push(query.reason)}
+    const total=reasons.reduce((n,r)=>n+(!query.reason||query.reason===r.reason?r.count:0),0)
+    const items=db.prepare(`SELECT r.id,r.reason,r.role,r.at,r.source,r.sourceParent AS parent,r.batch,r.provider,c.title,c.id chat,
+      ${query.id?'r.text':'substr(r.text,1,180)'} text,
+      (SELECT count(*) FROM import_archive f WHERE f.conversationId=c.id AND f.sourceParent=r.source
+        AND f.id NOT IN (SELECT id FROM restricted_items)) children`
+      +filter+' ORDER BY c.updatedAt DESC,c.id,r.at,r.rowid LIMIT 50 OFFSET ?').all(...args,query.offset) as unknown as Unsupported[]
+    return {items,total,reasons,batches}
   }
   planExport(options:ExportOptions):ExportPreview {
     check(exportOptions.safeParse(options).success,'exportFailed')

@@ -8,7 +8,7 @@ import { targetSettings,tuningInput,versionRef,definitionChange,findDefinitions,
 import { exportStyles,importStyles } from '../../core/prompts'
 import { agentUse } from '../../core/agents'
 import { toolAdmin,toolQuery,manualCall,toolCard } from '../../core/tools'
-import { importOptions,exportOptions } from '../../core/archives'
+import { importOptions,exportOptions,importResource,recoveryQuery } from '../../core/archives'
 import { recallOptions,memoryEdit,projectEdit,searchInput,confirmRemoval } from '../../core/library'
 import { transferInput } from '../../core/graph'
 import { replayInput } from '../../core/graph'
@@ -80,6 +80,10 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'recoverRefresh': return check(uid.safeParse(value).success)
     case 'transfer': return check(transferInput.safeParse(value).success)
     case 'applyImport': return check(z.strictObject({ stamp:uid,confirmed:z.literal(true) }).safeParse(value).success)
+    case 'reviseImport': return check(z.strictObject({stamp:uid,options:importOptions}).safeParse(value).success)
+    case 'importActivity':return check(value===undefined||uuid(value))
+    case 'recovery':return check(recoveryQuery.safeParse(value).success)
+    case 'importResource':return check(importResource.safeParse(value).success)
     case 'discardArchive': return check(value === undefined)
     case 'unsupported': return check(uid.safeParse(value).success)
     case 'planExport': return check(exportOptions.safeParse(value).success)
@@ -143,7 +147,8 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       check(object(folders) && object(chats))
       const parents = new Map<string,string>()
       for (const [id, folder] of Object.entries(folders)) {
-        record(folder, ['parent','name','color','icon','instructions','notes','isolated'])
+        record(folder, ['parent','name','color','icon','instructions','notes','isolated'],['projectId'])
+        check(folder.projectId===undefined||uuid(folder.projectId))
         check(uuid(id) && typeof folder.parent === 'string' && typeof folder.isolated === 'boolean')
         check(['name','color','icon','instructions','notes'].every(k => typeof folder[k] === 'string' && folder[k].length <= 32000))
         parents.set(id, folder.parent)
@@ -162,6 +167,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
           check(k === 'folder' ? typeof v === 'string' && (!v || parents.has(v)) :
             k === 'state' ? v === '' || v === 'archive' || v === 'trash' :
             k === 'tags' ? typeof v === 'string' && v.length <= 500 :
+            k === 'pinnedAt' ? typeof v === 'number' && Number.isSafeInteger(v) && v>0 :
             (k === 'pinned' || k === 'favorite') && typeof v === 'boolean')
         }
       }

@@ -18,7 +18,7 @@ export interface Selection {
 }
 
 export function selectable(message: Message, selection: Selection) {
-  return !message.restricted && message.status === 'completed' && message.id !== selection.promptId && !selection.pinned.has(message.id)
+  return !message.restricted && message.contentKind!=='attachment' && message.status === 'completed' && message.id !== selection.promptId && !selection.pinned.has(message.id)
 }
 
 export function setChecked(selection: Selection, messages: Message[], checked: boolean, summarize?: boolean) {
@@ -37,7 +37,7 @@ export function setChecked(selection: Selection, messages: Message[], checked: b
 export function PinButton({ message, selection, inPicker = false }: {
   message: Message; selection: Selection; inPicker?: boolean
 }) {
-  if (message.status !== 'completed') return null
+  if (message.status !== 'completed'||message.contentKind==='attachment') return null
   const pinned = selection.pinned.has(message.id)
   return <button className="pin-message nodrag nopan" aria-pressed={pinned} disabled={selection.disabled}
     aria-label={(pinned ? 'Unpin' : 'Pin') + (inPicker ? ' context message ' : ' message ') + message.ordinal}

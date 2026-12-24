@@ -29,20 +29,25 @@ export function search(db:DatabaseSync,scope:ReadScope,input:SearchInput,forceLi
   }
   if (scope.personal !== true) filters.push("NOT EXISTS(SELECT 1 FROM memory m WHERE m.id=s.id AND m.scope='personal')")
   if (input.conversationId) { filters.push('c.id=?'); params.push(input.conversationId) }
-  if (input.author) { filters.push('s.author=? COLLATE NOCASE'); params.push(input.author) }
+  if (input.author) {
+    filters.push('(s.author=? COLLATE NOCASE OR h.speaker=? COLLATE NOCASE)')
+    params.push(input.author,input.author)
+  }
   if (input.model) { filters.push('s.model=? COLLATE NOCASE'); params.push(input.model) }
   if (input.since !== undefined) { filters.push('s.at>=?'); params.push(input.since) }
   if (input.until !== undefined) { filters.push('s.at<?'); params.push(input.until) }
   if (fts) { filters.push('s.seq IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)'); params.push(quote(query)) }
   else { filters.push('instr(lower(s.body),lower(?))>0'); params.push(query) }
-  const rows = db.prepare(`SELECT s.*,c.title FROM search_items s JOIN conversations c ON c.id=s.conversationId
+  const rows = db.prepare(`SELECT s.*,c.title,coalesce(h.speaker,s.author) AS speaker,h.provider FROM search_items s
+    JOIN conversations c ON c.id=s.conversationId LEFT JOIN import_history h ON h.messageId=s.id
     CROSS JOIN workspace w WHERE ${filters.join(' AND ')} ORDER BY s.at DESC,s.id LIMIT ? OFFSET ?`)
-    .all(...params,limit+1,input.offset ?? 0) as unknown as Row[]
+    .all(...params,limit+1,input.offset ?? 0) as unknown as (Row & {speaker:string;provider?:string})[]
   const matches = rows.slice(0,limit).map((row):Match => {
     const i = Math.max(0,row.body.toLowerCase().indexOf(query.toLowerCase()))
     const start = Math.max(0,i-75),end = Math.min(start+Math.max(260,query.length+150),row.body.length)
     return { source:{ conversationId:row.conversationId,id:row.id,kind:row.kind,revision:row.revision,start,end },
-      title:row.title,author:row.author,model:row.model,at:row.at,snippet:row.body.slice(start,end).toWellFormed() }
+      title:row.title,author:row.speaker,model:row.model,at:row.at,snippet:row.body.slice(start,end).toWellFormed(),
+      ...(row.provider&&{provider:row.provider}) }
   })
   return { matches,more:rows.length > limit,engine:fts ? 'fts5':'literal' }
 }

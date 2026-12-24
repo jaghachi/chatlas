@@ -9,6 +9,9 @@ import { migrate } from '../src/main/storage/schema'
 import { verifyDatabase } from '../src/main/storage/migrations'
 import { accept, activate, prepare, recover } from '../src/hub/handoff'
 import { persistResults,resultResource } from '../src/main/storage/results'
+import { Archives } from '../src/main/storage/archives'
+import { fileAccess,readChunks } from '../src/main/storage/importFiles'
+import { contentTypes } from '../src/core/archives'
 import { checksum,counts,history,snapshot } from '../src/hub/snapshot'
 import { deletionLedger,reserve,restore } from '../src/hub/restore'
 import { localLease,localOwner,sample,storagePlan,temporaryRoot } from './hubFixture'
@@ -215,7 +218,44 @@ test('P7 backup validates a detached large copy while the owner serves reads and
   } finally {clearInterval(timer)}
 })
 
-test('Version 12 recovery preserves generated media and citations, excludes browser state and upgrades older offline backups',async t=>{
+test('Version 13 snapshots restore imported history, folders, Recovery links and attachment bytes',async t=>{
+  const {store,db,root,workspace,projectId}=await sample(t)
+  const {plan,identity}=await storagePlan(t)
+  const dir=temporaryRoot(t)
+  const data=Buffer.from('This attachment belongs to the assistant opening.')
+  writeFileSync(join(dir,'local.txt'),data)
+  writeFileSync(join(dir,'history.json'),JSON.stringify({
+    format:'Chatlas Conversations',version:1,provider:'Notebook',conversations:[
+      {id:'test',mode:'tree',title:'Weather record',project:{id:'p',name:'Atmosphere'},selected:'second',messages:[
+        {id:'first',parent:null,role:'assistant',text:'A forecast.',attachments:[{path:'local.txt'}]},
+        {id:'second',parent:'first',role:'assistant',text:'Rain.'},
+        {id:'lost',parent:'absent',role:'user',text:'Missing link.'}
+      ]}]
+  }))
+  const api=new Archives(store)
+  const preview=await api.preview([dir],{projectId,alias:'Trial',linkLegacy:false,restore:false,
+    content:contentTypes,organization:'folders'})
+  assert.equal(api.apply(preview.stamp,true).added,1)
+  const chat=store.list().conversations.find(c=>c.title==='Weather record')!.id
+  const receipt=await snapshot(db,root,plan)
+  const target=await localLease(t)
+  const report=await restore(target,join(plan.destination,receipt.file),receipt.digest,identity)
+  assert.equal(report.counts.import_blobs,1)
+  assert.equal(report.counts.import_archive,1)
+  activate(target,'standalone',workspace,true,{isolated:'I isolated the missing owner '+workspace})
+  const restored=target.open('standalone')
+  const {conversation,messages}=restored.read(chat)
+  assert.deepEqual(messages,store.read(chat).messages)
+  assert.equal(conversation.selectedId,messages[1]!.id)
+  assert.equal(restored.organizer().folders[restored.organizer().chats[chat]!.folder!]!.name,'Atmosphere')
+  const recovered=new Archives(restored).recovery({projectId,offset:0,chat})
+  assert.equal(recovered.items[0]!.parent,'absent')
+  const reference={conversationId:chat,messageId:messages[0]!.id,id:messages[0]!.attachments![0]!.id}
+  const access=fileAccess(restored.library.db,reference)
+  assert.deepEqual(Buffer.concat([...readChunks(restored.library.db,access)]),data)
+})
+
+test('Recovery preserves version 12 media and citations, excludes browser state and upgrades older offline backups',async t=>{
   const {db,root,workspace,attempt,id}=await sample(t)
   const {plan,identity}=await storagePlan(t)
   const answer=attempt.answerId
@@ -251,11 +291,17 @@ test('Version 12 recovery preserves generated media and citations, excludes brow
   const header=JSON.parse(clear.subarray(0,split).toString())
   const source=join(temporaryRoot(t),archiveFile)
   writeFileSync(source,clear.subarray(split+1))
-  for(const schema of [11,10]){
+  for(const schema of [12,11,10]){
     let before
     {
       using legacy=new DatabaseSync(source)
-      legacy.exec(schema===11?
+      legacy.exec(schema===12?
+        `DROP TRIGGER valid_parent; DROP TRIGGER active_answer; DROP TRIGGER remove_recovery_index;
+        DROP TABLE import_files; DROP TABLE import_chunks; DROP TABLE import_blobs;
+        DROP TABLE import_groups; DROP TABLE import_history; DROP TABLE import_mappings;
+        DROP INDEX recovery_by_chat; ALTER TABLE import_archive DROP COLUMN sourceParent;
+        ALTER TABLE import_archive DROP COLUMN batch; ALTER TABLE import_archive DROP COLUMN provider;
+        PRAGMA user_version=12`:schema===11?
         'DROP TABLE answer_files; DROP TABLE answer_results; DROP TABLE browser_profiles; DROP TABLE display_answers; '+
         'DROP TABLE run_preferences; DROP TABLE service_rules; DROP TABLE tool_revision; PRAGMA user_version=11':
         'DROP TABLE runtime_runs; PRAGMA user_version=10')
@@ -271,7 +317,7 @@ test('Version 12 recovery preserves generated media and citations, excludes brow
     const digest=await checksum(old)
     const destination=await localLease(t)
     const result=await restore(destination,old,digest,identity)
-    assert.equal(result.counts.answer_files,0)
+    assert.equal(result.counts.answer_files,schema===12?before.answer_files:0)
     assert.equal(result.counts.messages,before.messages)
     destination.inspect(copy=>verifyDatabase(copy))
     assert.equal(await checksum(old),digest)

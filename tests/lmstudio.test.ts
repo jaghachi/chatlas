@@ -41,6 +41,15 @@ async function fixture(t: TestContext) {
 
 const id = 'sample/chat@Q4:2'
 const instance = { id, config: { context_length: 65536 } }
+test('LM Studio sends consecutive imported speakers in order without local IDs',async t=>{
+  const {lm,state}=await fixture(t)
+  state.catalog={models:[loaded]}
+  const route=await lm.resolve(id)
+  const messages=[{role:'assistant' as const,content:'First'},{role:'assistant' as const,content:'More'},
+    {role:'user' as const,content:'Next'}]
+  for await(const _ of lm.stream(route,messages.map(m=>({...m,id:'local'})),new AbortController().signal)) { /* consume */ }
+  assert.deepEqual(state.requests[0]!.messages,messages)
+})
 const loaded = {
   type: 'llm', key: 'sample/chat', display_name: 'Example', max_context_length: 524288,
   capabilities: { trained_for_tool_use: false, vision: true,

@@ -1,4 +1,5 @@
 import type { StreamEvent } from '../../core/connections'
+import { textTurns } from './history'
 import type { Input,Issue,Route } from '../../core/contracts'
 import { check } from '../../core/errors'
 import { citation,webLink,type ResultPart,type WebSource } from '../../core/results'
@@ -12,8 +13,8 @@ import { addCall,lost,model,providerError,terminal,visible,type DecodeContext,ty
 export function geminiPayload(route:Route,input:readonly Input[],round?:ToolRound){
   check(/^[a-zA-Z0-9][\w.-]*$/.test(route.model),'cloudModel')
   const system=input.filter(i=>i.role==='system').map(i=>i.content).join('\n\n')
-  const contents:Row[]=input.filter(i=>i.role!=='system').map(({role,content})=>({
-    role:role==='assistant'?'model':'user',parts:[{text:content}]}))
+  const contents:Row[]=textTurns(input).map(({role,parts})=>({
+    role:role==='assistant'?'model':'user',parts:parts.map(text=>({text}))}))
   const {native=[],resources}=route.routing ?? {}
   check(!googleConflict(route.model,native,!!round),'toolUnavailable')
   const tools:Row[]=[]

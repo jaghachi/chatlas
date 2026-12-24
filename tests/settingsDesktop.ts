@@ -298,10 +298,11 @@ test('import, folder context, tags, archive and trash preserve a chat through re
     await app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
     }, file)
-    await button(page, 'Import ChatGPT').click()
+    await button(page, 'Import conversations').click()
     await button(page, 'Choose files and preview').click()
+    await button(page, 'Review import').click()
     await button(page, 'Apply import').click()
-    await page.getByText('1 new, 0 updated', { exact: false }).waitFor()
+    await page.getByText('1 chat added · 0 updated', { exact: false }).waitFor()
     await button(page, 'Close data').click()
     await button(page, 'Example').click()
     await settled(page, 2)

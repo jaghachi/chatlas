@@ -11,14 +11,15 @@ export function indexMessages(messages: readonly Message[], conversationId: stri
     check(Number.isSafeInteger(m.ordinal) && m.ordinal > previous, 'history')
     previous = m.ordinal
     check(m.role === 'user' || m.role === 'assistant', 'history')
+    if(m.imported)check(m.status==='completed','history')
     if (m.parentId === null) {
-      check(m.role === 'user', 'history')
+      check(m.role === 'user'||m.imported, 'history')
     } else {
       const parent = byId.get(m.parentId)
-      check(parent && parent.role !== m.role && parent.status === 'completed', 'history')
+      check(parent && (parent.role !== m.role||m.imported) && parent.status === 'completed', 'history')
     }
     check(m.role !== 'user' || m.status === 'completed', 'history')
-    check(m.status !== 'completed' || m.text.trim(), 'history')
+    check(m.status !== 'completed' || m.text.trim() || (m.imported&&(m.contentKind==='attachment'||m.contentKind==='omitted')), 'history')
     byId.set(m.id, m)
   }
   return byId
@@ -51,10 +52,12 @@ export function buildContext(messages: readonly Message[], request: TurnRequest,
       break
     case 'edit':
       check(target?.role === 'user', 'history')
+      check(!target.parentId || byId.get(target.parentId)?.role!=='user','importEdit')
       parentId = target.parentId
       break
     case 'answer':
       check(target?.role === 'user' && request.text === '', 'history')
+      check(target.contentKind!=='attachment'&&target.contentKind!=='omitted','attachmentPrompt')
       existingPrompt = target.id
       parentId = target.parentId
       break
@@ -78,8 +81,10 @@ export function buildContext(messages: readonly Message[], request: TurnRequest,
   check(selected.size === (request.contextIds ?? path).length && (!existingPrompt || !selected.has(existingPrompt)), 'history')
   const pinned = new Set(settings.pinned)
   for (const id of pinned) if (id !== existingPrompt) selected.add(id)
-  const history = messages.filter(m => selected.has(m.id))
-  check(history.length === selected.size, 'history')
+  const chosen = messages.filter(m => selected.has(m.id))
+  check(chosen.length === selected.size, 'history')
+  const history=chosen.filter(m=>m.contentKind!=='attachment'&&m.contentKind!=='omitted')
+  for(const m of chosen)if(m.contentKind==='attachment'||m.contentKind==='omitted')selected.delete(m.id)
   const summaries = new Set(request.summaryIds)
   check(summaries.size === (request.summaryIds?.length ?? 0), 'history')
   for (const id of summaries) check(selected.has(id) && !pinned.has(id), 'history')

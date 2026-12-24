@@ -1,4 +1,4 @@
-import { useState, type DragEvent } from 'react'
+import { useEffect,useLayoutEffect,useRef,useState, type DragEvent, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Ellipsis, FolderClosed, FolderPlus, Import, ListChecks, MessageSquare, Pin, Star } from 'lucide-react'
 import type { Conversation, Filing, Folder } from '../../../core/contracts'
 import { filing, lineage, type Organization } from '../organization'
@@ -15,6 +15,39 @@ type Props = {
   importChats: () => void
 }
 
+// Keep folder headings, the active conversation and keyboard focus mounted.
+// For large imports, reserve the height of offscreen chat rows without
+// constructing thousands of buttons and icons on every sidebar change.
+function ChatRows({items,current,render}:{items:Conversation[];current:string;render:(c:Conversation)=>ReactNode}) {
+  const ref=useRef<HTMLDivElement>(null)
+  const [visible,show]=useState(false)
+  const [focused,focus]=useState(false)
+  const enter=useRef<'first'|'last'|undefined>(undefined)
+  const mounted=visible||focused||items.some(c=>c.id===current)
+  useEffect(()=>{
+    const element=ref.current!
+    const observer=new IntersectionObserver(records=>show(!!records.at(-1)?.isIntersecting),
+      {root:element.closest('nav'),rootMargin:'540px 0px'})
+    observer.observe(element)
+    return ()=>observer.disconnect()
+  },[])
+  useLayoutEffect(()=>{
+    if(!mounted||!enter.current)return
+    const targets=ref.current!.querySelectorAll<HTMLElement>('button,input')
+    targets[enter.current==='first'?0:targets.length-1]?.focus()
+    enter.current=undefined
+  },[mounted])
+  return <div className="chat-rows" ref={ref} style={{height:items.length*36}}
+    tabIndex={mounted?undefined:0} aria-label={mounted?undefined:'Show conversations'}
+    onFocus={e=>{
+      if(!mounted)enter.current=e.relatedTarget&&(e.currentTarget.compareDocumentPosition(e.relatedTarget)&Node.DOCUMENT_POSITION_FOLLOWING)?'last':'first'
+      focus(true)
+    }}
+    onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))focus(false)}}>
+    {mounted&&items.map(render)}
+  </div>
+}
+
 export function Folders({ conversations, current, open, org, search, importChats }: Props) {
   const { data, save } = org
   const { folders, chats } = data
@@ -24,19 +57,31 @@ export function Folders({ conversations, current, open, org, search, importChats
   const [multi, setMulti] = useState(false)
   const [manage, setManage] = useState<string[]>([])
   const [view, setView] = useState('Chats')
+  useEffect(()=>{
+    const reset=()=>{setView('Chats');select([]);fold([]);setMulti(false)}
+    window.addEventListener('chatlas:organizer',reset)
+    return ()=>window.removeEventListener('chatlas:organizer',reset)
+  },[])
   const query = search.trim().toLowerCase()
-  const entries = Object.entries(folders).sort((a,b) => a[1].name.localeCompare(b[1].name))
+  const scope=conversations[0]?.projectId
+  const entries = Object.entries(folders).filter(([,f])=>!f.projectId||f.projectId===scope)
+    .sort((a,b) => a[1].name.localeCompare(b[1].name))
   const folderPath = (id: string) => lineage(data, id).map(key => folders[key]!.name).join(' / ')
   const rows = conversations.filter(c => {
     const info = filing(data, c)
     const visible = view === 'Trash' ? info.state === 'trash' : view === 'Archived' ? info.state === 'archive' :
       !info.state && (view !== 'Favorites' || info.favorite)
-    return visible && [c.title, info.tags, c.importedProject, folderPath(info.folder ?? '')].join(' ').toLowerCase().includes(query)
-  }).sort((a,b) => Number(!!chats[b.id]?.pinned) - Number(!!chats[a.id]?.pinned))
+    return visible && (!query||[c.title, info.tags, c.importedProject, folderPath(info.folder ?? '')].join(' ').toLowerCase().includes(query))
+  }).sort((a,b) => Number(!!chats[b.id]?.pinned) - Number(!!chats[a.id]?.pinned) ||
+    (chats[a.id]?.pinned && chats[b.id]?.pinned ? (chats[b.id]?.pinnedAt??0)-(chats[a.id]?.pinnedAt??0):0))
 
   async function apply(ids: string[], patch: Filing) {
     const next = { ...chats }
-    for (const id of ids) next[id] = { ...next[id], ...patch }
+    for (const id of ids) {
+      const entry=next[id] = { ...next[id], ...patch }
+      if(patch.pinned===true)entry.pinnedAt=Date.now()
+      if(patch.pinned===false)delete entry.pinnedAt
+    }
     if (await save({ folders, chats: next })) {
       setManage([])
       select([])
@@ -69,8 +114,15 @@ export function Folders({ conversations, current, open, org, search, importChats
     </div>
   }
   const grouped = new Map<string, Conversation[]>()
+  function chatList(items:Conversation[]=[]) {
+    if(rows.length<=200)return items.map(chatRow)
+    const chunks=[]
+    for(let i=0;i<items.length;i+=24)
+      chunks.push(<ChatRows key={items[i]!.id} items={items.slice(i,i+24)} current={current} render={chatRow}/>)
+    return chunks
+  }
   for (const c of rows) {
-    const key = chats[c.id]?.folder ?? ''
+    const key = filing(data,c).folder ?? ''
     if (!grouped.has(key)) grouped.set(key, [])
     grouped.get(key)!.push(c)
   }
@@ -84,7 +136,7 @@ export function Folders({ conversations, current, open, org, search, importChats
           </button>
           <button className="icon" aria-label={'Edit ' + f.name} onClick={() => setEdit({ id, folder: f })}><Ellipsis/></button>
         </div>
-        {!shut && <div className="children">{tree(id)}{grouped.get(id)?.map(chatRow)}</div>}
+        {!shut && <div className="children">{tree(id)}{chatList(grouped.get(id))}</div>}
       </div>
     })
   }
@@ -111,14 +163,14 @@ export function Folders({ conversations, current, open, org, search, importChats
       </select>
       <button className="icon" title="New folder" aria-label="New folder" onClick={() => setEdit({ id: '', folder: empty })}><FolderPlus/></button>
       <button className="icon" title="Select chats" aria-label="Select chats" aria-pressed={multi} onClick={() => { setMulti(!multi); select([]) }}><ListChecks/></button>
-      <button className="icon" title="Import ChatGPT ZIP or JSON" aria-label="Import ChatGPT" onClick={importChats}><Import/></button>
+      <button className="icon" title="Import a ZIP, extracted folder or JSON" aria-label="Import conversations" onClick={importChats}><Import/></button>
     </div>
     {multi && <button className="secondary" disabled={!selection.length} onClick={() => setManage(selection)}>Organize selected ({selection.length})</button>}
-    <nav>
-      {flat ? rows.map(chatRow) : <>
+    <nav key={view}>
+      {flat ? chatList(rows) : <>
         {entries.length > 0 && <><h2>Folders</h2>{tree('')}</>}
         <h2 {...drop('')}>Unfiled chats</h2>
-        {grouped.get('')?.map(chatRow)}
+        {chatList(grouped.get(''))}
       </>}
       {!rows.length && <p>No matches</p>}
     </nav>

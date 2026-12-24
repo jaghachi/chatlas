@@ -1,4 +1,6 @@
 import { resultResource } from '../storage/results'
+import { fileAccess,readChunks,saveImportedFile } from '../storage/importFiles'
+import { canPreviewFile } from '../../core/archives'
 import { writeFile } from 'node:fs/promises'
 import { DebateCoordinator } from '../debate'
 import { PromptFiles } from '../storage/prompts'
@@ -103,6 +105,22 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
     } finally { authorizing=false }
   })
   handle('applyImport', ({ stamp,confirmed }) => archives.apply(stamp,confirmed))
+  handle('reviseImport',({stamp,options})=>archives.revise(stamp,options))
+  handle('importActivity',stamp=>archives.activity(stamp))
+  handle('recovery',query=>archives.recovery(query))
+  handle('importResource',async action=>{
+    const db=store.library.db
+    const file=fileAccess(db,action)
+    if(action.op==='view') {
+      check(canPreviewFile(file.size,file.mime),'unavailable')
+      return 'data:'+file.mime+';base64,'+Buffer.concat([...readChunks(db,file)]).toString('base64')
+    }
+    const {canceled,filePath}=await dialog.showSaveDialog(window,{title:'Save imported attachment',defaultPath:file.name})
+    if(canceled||!filePath)return null
+    check(!window.isDestroyed()&&window.webContents.getURL()===trustedURL,'denied')
+    await saveImportedFile(db,action,filePath)
+    return 'saved'
+  })
   handle('discardArchive', () => archives.cancel())
   handle('unsupported', chat => archives.unsupported(chat))
   handle('planExport', input => archives.planExport(input))
@@ -197,8 +215,9 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   handle('organize', data => store.organize(data))
   handle('importChats', async input => {
     const { filePaths } = await dialog.showOpenDialog(window, {
-      title:'Choose ChatGPT conversations or Chatlas data',properties:['openFile','multiSelections'],
-      filters:[{ name:'Local archives', extensions:['zip','json'] }]
+      title:input.folder?'Choose an extracted export folder':'Choose conversation files or an archive',
+      properties:input.folder?['openDirectory']:['openFile','multiSelections'],
+      filters:input.folder?undefined:[{ name:'Local archives', extensions:['zip','json'] }]
     })
     return filePaths.length ? archives.preview(filePaths,input,app.getAppPath()) : null
   })

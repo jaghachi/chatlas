@@ -1,0 +1,54 @@
+.import-wizard { font-size:14px; line-height:1.5; padding:22px 26px; }
+.import-wizard :is(h2,h3,p) { margin:0; }
+.import-wizard :is(h2,h3,.import-local), .import-heading { display:flex; align-items:center; gap:9px; }
+.import-wizard h2 { font-size:20px; letter-spacing:-.035em; font-weight:600; }
+.import-wizard h3 { font-size:15px; font-weight:600; }
+.import-wizard h2 + p { margin-top:5px; }
+.import-wizard p, .import-wizard small { color:var(--secondary); font-size:13px; overflow-wrap:anywhere; }
+.import-wizard small { display:block; font-size:12px; font-weight:400; }
+.import-steps,.import-steps span { display:flex; gap:10px; align-items:center; }
+.import-steps { padding-bottom:14px; border-bottom:var(--line); }
+.import-steps svg { height:14px; width:14px; color:var(--secondary); }
+.import-steps span[aria-current=step] { font-weight:600; color:var(--accent); }
+.import-options,.import-actions,.import-grid,.mapping-grid,.import-counts { display:grid; gap:10px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.import-options { margin:3px 0; }
+.import-wizard .import-options button { background:var(--surface); border:var(--line); text-align:left; justify-content:flex-start;
+  display:flex; gap:14px; align-items:center; min-height:80px; padding:14px 16px; border-radius:12px; }
+.import-wizard .import-options svg { height:22px; width:22px; flex-shrink:0; }
+.import-options button[aria-pressed=true], .import-wizard .import-type[data-selected=true] {
+  border:1px solid color-mix(in srgb,var(--accent) 55%,transparent); background:var(--tint); }
+.import-wizard .import-options strong { display:block; color:var(--text); font-size:14px; margin-bottom:2px; }
+.import-wizard .import-options button[aria-pressed=true] strong { color:var(--accent); }
+.import-heading { justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.import-counts { grid-template-columns:repeat(4,minmax(0,1fr)); gap:0; padding:14px 0; border:var(--line); border-radius:12px; }
+.import-counts > div { padding:0 16px; }
+.import-counts > div + div { border-left:var(--line); }
+.import-counts strong { display:block; font-size:20px; letter-spacing:-.025em; font-weight:600; font-variant-numeric:tabular-nums; }
+.import-section,.import-facts,.import-status { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); }
+.import-section + .import-section,.import-details { border-top:var(--line); padding-top:14px; }
+.import-wizard .import-type { gap:10px; padding:10px 12px; border:var(--line); border-radius:10px; cursor:pointer; }
+.import-wizard .import-type span { font-size:13px; color:var(--text); }
+.import-type b { margin-left:auto; font-size:12px; font-weight:500; font-variant-numeric:tabular-nums; }
+.import-actions { background:var(--surface); border-radius:9px; padding:3px; border:var(--line); }
+.import-actions button { justify-content:center; font-size:13px; border-radius:6px; }
+.import-group { display:grid; grid-template-columns:1.25fr 1fr 1fr; gap:12px; align-items:start; padding:9px 0; border-bottom:var(--line); }
+.import-group details { font-size:12px; color:var(--secondary); }
+.import-wizard .import-group :is(input,select),.import-wizard .mapping-grid :is(input,select) { width:100%; max-width:100%; }
+.mapping-grid { grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.source-settings { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.import-wizard .mapping-grid label { flex-direction:column; align-items:stretch; font-size:13px; }
+.import-details summary { font-size:13px; font-weight:500; }
+.import-wizard .import-example { width:100%; height:200px; margin-top:10px; font:12px/1.5 ui-monospace,monospace; resize:vertical; }
+.import-details :is(p,label,article) { margin:8px 0; }
+.import-status { text-align:center; justify-items:center; padding:40px 0; }
+.import-status progress { accent-color:var(--accent); width:min(440px,90%); }
+.import-wizard .import-jump,.import-wizard .recovery-row { border:var(--line); justify-content:space-between; text-align:left; }
+.import-wizard .recovery-row { display:grid; grid-template-columns:1fr; gap:3px; width:100%; padding:11px 14px; }
+.import-wizard .time-buttons select { max-width:200px; }
+.import-footer { gap:8px; }
+@media(max-width:740px) {
+  .import-options,.mapping-grid,.import-group,.import-grid { grid-template-columns:1fr; }
+  .import-counts { grid-template-columns:1fr 1fr; row-gap:12px; }
+  .data-dialog header { flex-wrap:wrap; padding:10px; }
+  .import-steps,.import-steps span { gap:5px; }
+}

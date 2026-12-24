@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { closeSync,openSync,readFileSync,statSync,writeFileSync,writeSync } from 'node:fs'
+import { closeSync,mkdirSync,openSync,readFileSync,statSync,writeFileSync,writeSync } from 'node:fs'
+import { join } from 'node:path'
 import { crc32,deflateRawSync } from 'node:zlib'
 import { unassigned } from '../src/core/library'
 import { refOf } from '../src/core/graph'
@@ -48,6 +49,58 @@ const first = { id:'same',title:'Synthetic',mapping:{ q:msg(null,'user','Questio
 const second = { id:'same',title:'Synthetic',mapping:{ two:msg('q','assistant','Sibling'),q:msg(null,'user','Question') } }
 const more = { id:'other',mapping:{ root:msg(null,'user','Other question') } }
 
+test('inconsistent ZIP headers, encrypted members, duplicate keys and truncated UTF-8 fail before saving',async t=>{
+  const {filename,store}=temporary(t)
+  const api=new Archives(store)
+  const name='conversations.json',data=JSON.stringify([more])
+  const header=archive([{name,data}])
+  header[30]=100
+  const encrypted=archive([{name,data}])
+  encrypted.writeUInt16LE(1,6)
+  encrypted.writeUInt16LE(1,encrypted.readUInt32LE(encrypted.length-6)+8)
+  for(const [value,issue] of [
+    [header,'importFailed'],[encrypted,'importEncrypted'],
+    [archive([{name:'conversations-1.json',data},{name:'conversations_01.json',data}]),'importFailed'],
+    [archive([{name,data:'[{"id":"x","mapping":{"a":{},"\\u0061":{}}}]'}]),'importDuplicate']
+  ] as const) {
+    writeFileSync(filename+'.zip',value)
+    await assert.rejects(api.preview([filename+'.zip'],options),{issue})
+  }
+  writeFileSync(filename+'.json',Buffer.concat([Buffer.from(data),Buffer.from([0xe2,0x82])]))
+  await assert.rejects(api.preview([filename+'.json'],options),{issue:'importFailed'})
+  assert.equal(store.library.db.prepare('SELECT 1 FROM import_receipts').get(),undefined)
+  assert.equal(store.library.db.prepare('SELECT 1 FROM messages').get(),undefined)
+})
+
+test('ZIP, folder and unordered JSON parts agree on project evidence, numbering gaps and manifest mismatches',async t=>{
+  const {filename,store}=temporary(t)
+  const dir=filename+'.export'
+  const items=[
+    {name:'conversations-10.json',data:JSON.stringify([more])},
+    {name:'conversations-2.json',data:JSON.stringify([{...second,conversation_template_id:'g-p-wind'}])},
+    {name:'library_files.json',data:JSON.stringify([{gizmo_id:'g-p-wind',is_project:true}])},
+    {name:'export_manifest.json',data:JSON.stringify({logical_files:{'conversations.json':{files:['conversations.json']}},
+      export_files:[{path:'conversations-2.json',size_bytes:123456}]})}
+  ]
+  mkdirSync(dir)
+  const raw=items.map(({name,data})=>{const file=join(dir,name);writeFileSync(file,data);return file})
+  writeFileSync(filename+'.zip',archive(items))
+  const api=new Archives(store)
+  const seen=new Set<string>()
+  for(const files of [[filename+'.zip'],[dir],raw,raw.toReversed()]) {
+    const plan=await api.preview(files,{...options,organization:'folders'})
+    assert.equal(plan.parts,2)
+    assert.equal(plan.conversations,2)
+    assert.equal(plan.readable,3)
+    assert.equal(plan.groups[0]?.evidence,'confirmed')
+    assert.equal(plan.warnings.length,3)
+    assert.equal(plan.sample[0]?.title,'Synthetic')
+    seen.add(plan.batch)
+  }
+  assert.equal(seen.size,1)
+  api.cancel()
+})
+
 test('preview and apply conversations beyond the 2 GiB offset in a ZIP with over 8192 entries',async t => {
   const { filename,store } = temporary(t)
   const file = filename+'.zip'
@@ -81,7 +134,7 @@ test('P2-02 shard assembly, crash resume, changed sources, ambiguity and namespa
   const api = new Archives(store)
   const cancelled = await api.preview([file],options)
   assert.equal(cancelled.conversations,2)
-  assert.equal(cancelled.fresh,4)
+  assert.equal(cancelled.fresh,5)
   assert.ok(cancelled.uncertain>=3)
   assert.doesNotMatch(JSON.stringify(cancelled),/PRIVATE_SYSTEM/)
   api.cancel()
@@ -92,12 +145,13 @@ test('P2-02 shard assembly, crash resume, changed sources, ambiguity and namespa
   assert.equal(store.list().conversations.length,2)
   const id = store.list().conversations.find(c => c.title==='Synthetic')!.id
   const original = store.read(id).messages
-  assert.deepEqual(original.map(m => m.text),['Question','First','Sibling'])
+  assert.deepEqual(original.map(m => m.text),['Question','First','Sibling','Ambiguous'])
+  assert.equal(original[3]!.parentId,original[1]!.id)
   assert.ok(original.every(m => m.imported && m.unknownTime))
   assert.equal(original[1]!.parentId,original[2]!.parentId)
   assert.equal(store.library.db.prepare('SELECT 1 FROM attempts WHERE conversationId=?').get(id),undefined)
   assert.equal(store.library.db.prepare("SELECT 1 FROM import_archive WHERE text LIKE '%PRIVATE_SYSTEM%'").get(),undefined)
-  assert.ok(api.unsupported(id).some(r => r.text==='Ambiguous' && r.reason==='Repeated role'))
+  assert.deepEqual(api.unsupported(id).map(r=>r.text).sort(),['Cycle','Cycle','Orphan'])
   const next = reopen()
   const resumed = new Archives(next)
   const retry = await resumed.preview([file],options)

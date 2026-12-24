@@ -61,11 +61,18 @@ function rebuild(file:string,meta:Manifest,ledger?:ReturnType<typeof deletionLed
       UNION ALL SELECT 1 FROM attempts WHERE status IN ('pending','streaming')
       UNION ALL SELECT 1 FROM debate_runs WHERE state='running'
       UNION ALL SELECT 1 FROM debate_attempts WHERE status='streaming'`).get(),'storage')
-  db.exec('BEGIN IMMEDIATE')
   if(meta.schema<schemaVersion){
-    migrate(db)
-    db.exec('DELETE FROM runtime_runs')
+    db.exec('PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE')
+    try {
+      migrate(db)
+      verifyDatabase(db)
+      db.exec('DELETE FROM runtime_runs; COMMIT; PRAGMA foreign_keys=ON')
+    } catch(error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
   }
+  db.exec('BEGIN IMMEDIATE')
   check(!db.prepare(`SELECT 1 FROM display_answers UNION ALL SELECT 1 FROM browser_profiles
     UNION ALL SELECT 1 FROM runtime_runs UNION ALL SELECT 1 FROM service_rules WHERE owner='ollama-web'
     OR owner LIKE 'resources/%'`).get(),'storage')
@@ -76,7 +83,8 @@ function rebuild(file:string,meta:Manifest,ledger?:ReturnType<typeof deletionLed
   canary(db,meta,'quarantine')
   const chat=db.prepare('SELECT id,projectId FROM conversations WHERE nextOrdinal>1 ORDER BY updatedAt DESC LIMIT 1').get()
   if (chat) {
-    const messages=db.prepare('SELECT * FROM messages WHERE conversationId=? ORDER BY ordinal').all(chat.id!)
+    const messages=db.prepare(`SELECT m.*, h.messageId IS NOT NULL AS imported, h.kind AS contentKind FROM messages m
+      LEFT JOIN import_history h ON h.messageId=m.id WHERE conversationId=? ORDER BY ordinal`).all(chat.id!)
     indexMessages(messages as unknown as Message[],String(chat.id))
   }
   const sample=db.prepare(`SELECT m.conversationId,m.projectId,m.text FROM memory m JOIN conversations c ON c.id=m.conversationId

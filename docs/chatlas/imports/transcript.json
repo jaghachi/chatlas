@@ -1,0 +1,36 @@
+{
+  "format": "Chatlas Conversations",
+  "version": 1,
+  "provider": "Example notebook",
+  "conversations": [
+    {
+      "id": "planning",
+      "title": "A night at the observatory",
+      "mode": "transcript",
+      "project": {
+        "id": "astronomy",
+        "name": "Astronomy"
+      },
+      "messages": [
+        {
+          "id": "q1",
+          "role": "user",
+          "text": "What should I bring?",
+          "at": "2026-01-11T18:05:00Z"
+        },
+        {
+          "id": "answer",
+          "role": "assistant",
+          "speaker": "Guide",
+          "text": "A star chart and a red flashlight."
+        },
+        {
+          "id": "more",
+          "role": "assistant",
+          "speaker": "Guide",
+          "text": "Pack a warm layer too."
+        }
+      ]
+    }
+  ]
+}

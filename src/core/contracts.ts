@@ -49,6 +49,7 @@ export interface Tuning {
 }
 
 export interface Folder {
+  projectId?:string
   name: string
   parent: string
   color: string
@@ -61,6 +62,7 @@ export interface Filing {
   folder?: string
   favorite?: boolean
   pinned?: boolean
+  pinnedAt?: number
   state?: 'archive' | 'trash' | ''
   tags?: string
 }
@@ -136,6 +138,10 @@ export type ContextBudget = Pick<Route, 'context' | 'reserve' | 'overhead' | 'ma
 }
 
 export interface Message {
+  contentKind?:'text'|'transcripts'|'attachment'|'omitted'
+  sourceSpeaker?:string
+  sourceProvider?:string
+  attachments?:import('./archives').ImportedFile[]
   results?:import('./results').ResultMeta
   restricted?:true
   imported?: true
@@ -316,6 +322,10 @@ export type Requests = {
   recoverRefresh: { input: string; output: Graph }
   transfer: { input: TransferInput; output: { conversationId:string;source:SourceRef } }
   applyImport: { input: { stamp:string;confirmed:true }; output: ImportProgress }
+  reviseImport:{input:{stamp:string;options:ImportOptions};output:ImportPreview}
+  importActivity:{input:string|undefined;output:import('./archives').ImportActivity|null}
+  recovery:{input:import('./archives').RecoveryQuery;output:import('./archives').RecoveryPage}
+  importResource:{input:import('./archives').ImportResource;output:string|null}
   discardArchive: { input: undefined; output: void }
   unsupported: { input: string; output: Unsupported[] }
   planExport: { input: ExportOptions; output: ExportPreview }
@@ -434,13 +444,23 @@ export const issues = {
   restricted:'The source is no longer available in this project. Remove it or review access before sending.',
   project:'Choose an available project and review its sharing settings.',
   staleImport:'The archive or its destination changed. Preview the import again before applying.',
+  portableSize:'A Chatlas data archive can hold 64 MiB. Choose fewer chats or exclude files. ChatGPT ZIP imports have no size limit.',
   exportFailed:'Could not write the data archive. Check the selection and destination and try again.',
   cycle: 'That connection would create a cycle. The original links are unchanged.',
   duplicate: 'That item is already connected.',
   denied: 'This source or action is outside the current permissions. Review access and try again.',
   document: 'Choose a readable text, Markdown or text-based PDF file under 16 MiB with up to 200 pages and two million characters. Image-only and password-protected files are unavailable.',
   unavailable: 'This revision is unavailable or was removed. Choose a current source.',
-  importFailed: 'Could not read the import. Choose an intact, unencrypted ChatGPT ZIP, conversations JSON or Chatlas data archive.',
+  importFailed: 'Could not read the import. Check the folder, JSON or ZIP for incomplete, unsafe or encrypted files.',
+  importDuplicate: 'The JSON repeats a field or message ID. Check the export for duplicate keys before importing.',
+  importEncrypted: 'This ZIP is password protected. Extract it locally and choose the extracted folder.',
+  importDocument: 'One JSON object exceeds the separate 64 MiB document limit. ChatGPT conversation arrays stream without that limit.',
+  importEdit: 'This imported question follows another question. Answer it or start a branch from an earlier reply.',
+  historyOrder: 'This model rejected the order of speakers. Review the selected messages, start from a user message or choose another model.',
+  attachmentPrompt: 'This entry contains only a file. Edit it to write a new prompt or select a reply to branch from. Files are never sent automatically.',
+  importSpace: 'There is not enough free space for the selected content and temporary files. Free space or select fewer files.',
+  importMapping: 'Check the field mapping, reading order and speaker labels before importing.',
+  importFormat: 'This export version or combination of formats is unsupported. Select one format at a time.',
   tuning: 'These model settings are unavailable. Reset them or select another model.',
   runtimeSignin:'Sign in to the Codex CLI with ChatGPT, then recheck Codex.',
   runtimeUnavailable:'Codex is unavailable or the account, model or project changed. Recheck Codex and review the input.',

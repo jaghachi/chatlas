@@ -53,7 +53,7 @@ export const searchInput = z.strictObject({ projectId:uid, query:bodyText(256), 
   author:bodyText(128).optional(), model:bodyText(512).optional(), since:revisionNo.optional(), until:revisionNo.optional(),
   limit:z.int().min(1).max(100).optional(), offset:z.int().min(0).max(100000).optional() })
 export type SearchInput = z.infer<typeof searchInput>
-export interface Match { source:Citation; title:string; snippet:string; author:string; model:string; at:number }
+export interface Match { source:Citation; title:string; snippet:string; author:string; model:string; at:number; provider?:string }
 export interface SearchResult { matches:Match[]; more:boolean; engine:'fts5'|'literal' }
 export interface LibraryInfo { projects:Project[]; memories:Memory[]; engine:'fts5'|'literal'; unsupported:number; active:string }
 // An opted-in personal memory can be shown without disclosing its origin in a different project.

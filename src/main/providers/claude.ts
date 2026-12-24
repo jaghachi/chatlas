@@ -1,4 +1,5 @@
 import type { StreamEvent } from '../../core/connections'
+import { textTurns } from './history'
 import type { Input,Issue,Route } from '../../core/contracts'
 import { check,Fault } from '../../core/errors'
 import { citation,type ResultPart } from '../../core/results'
@@ -15,7 +16,9 @@ const catalog:Record<string,Family>={web_search:'search',web_fetch:'fetch',code_
   tool_search_tool_bm25:'discovery',tool_search:'discovery'}
 export function claudePayload(route:Route,input:readonly Input[],round?:ToolRound){
   const system=input.filter(i=>i.role==='system').map(i=>i.content).join('\n\n')||undefined
-  const messages:Row[]=input.filter(i=>i.role!=='system').map(({role,content})=>({role,content}))
+  const messages:Row[]=textTurns(input).map(({role,parts})=>({
+    role,content:parts.length===1?parts[0]:parts.map(text=>({type:'text',text}))
+  }))
   const {native=[],resources,required}=route.routing ?? {}
   const tools:Row[]=[]
   const headers:Record<string,string>={}

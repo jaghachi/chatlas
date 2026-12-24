@@ -17,10 +17,12 @@ import { recall,recipientKey } from './recall'
 import type { RecallQuery } from '../../core/library'
 import { prepareSearch } from './librarySchema'
 import { importBatch } from './import'
+import { importedFiles } from './importFiles'
 import { beforeMigration, verifyDatabase } from './migrations'
 import { GraphStore } from './graph'
 import type { MaterialRef } from '../../core/graph'
 import { migrate } from './schema'
+import { upgradeHistory } from './historySchema'
 
 const summary = 'id, title, selectedId, createdAt, updatedAt, importedArchive, importedProject, projectId, mainId'
 const digest = (...values: unknown[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex')
@@ -32,7 +34,8 @@ export interface Registration {
   welcomed: number
 }
 const messagesQuery = `
-  SELECT m.*, i.model AS importedModel, i.messageId AS importedId, im.unknownTime AS missingTime, im.namespace AS originType, im.providerLink IS NOT NULL AS hasLink, a.attemptId, a.reportedModel, a.failure, a.status AS attemptStatus,
+  SELECT m.*, h.kind AS historyKind,h.speaker AS historySpeaker,h.provider AS historyProvider,
+    i.model AS importedModel, i.messageId AS importedId, im.unknownTime AS missingTime, im.namespace AS originType, im.providerLink IS NOT NULL AS hasLink, a.attemptId, a.reportedModel, a.failure, a.status AS attemptStatus,
     json_extract(a.route, '$.profile.id') AS profileId,
     CASE WHEN json_type(a.route, '$.capabilities') IS NULL
       THEN json_extract(a.route, '$.model') END AS legacyModelId,
@@ -44,18 +47,22 @@ const messagesQuery = `
   FROM messages m LEFT JOIN attempts a ON m.id = a.answerId
   LEFT JOIN imported_nodes i ON i.messageId=m.id
   LEFT JOIN import_meta im ON im.messageId=m.id
+  LEFT JOIN import_history h ON h.messageId=m.id
   WHERE m.conversationId = ? ORDER BY m.ordinal`
 
 type Row = Omit<Message, 'generation'> & NonNullable<Message['generation']> & { attemptStatus: string; importedModel: string | null; importedId:string|null; missingTime:number|null; hasLink:number; originType:string|null }
-function toMessage(row: Row): Message {
-  const { attemptId, profileId, legacyModelId, reportedModel, failure, provider, label, account, usage,
+function toMessage(row: Row & {historyKind?:Message['contentKind'];historySpeaker?:string;historyProvider?:string}): Message {
+  const { historyKind,historySpeaker,historyProvider,attemptId, profileId, legacyModelId, reportedModel, failure, provider, label, account, usage,
     model, attemptStatus, importedModel, importedId, missingTime, hasLink,originType,...message } = row
   if (importedId) message.imported = true
+  if(historyKind)message.contentKind=historyKind
+  if(historySpeaker)message.sourceSpeaker=historySpeaker
+  if(historyProvider)message.sourceProvider=historyProvider
   if (missingTime) message.unknownTime = true
   if (hasLink) message.hasProviderLink = true
   if (message.role === 'assistant' && importedModel !== null && !attemptId) {
-    const portable = originType?.startsWith('chatlas-')
-    return { ...message, generation: { provider: portable ? 'archive' : 'openai', label: portable ? 'Chatlas archive':'ChatGPT',
+    const chatgpt = originType?.startsWith('chatgpt-')||originType==='legacy'
+    return { ...message, generation: { provider: chatgpt ? 'openai' : 'archive', label: historyProvider||(chatgpt?'ChatGPT':'Chatlas archive'),
       account: null, usage: 'Imported', model: importedModel, reportedModel: null, failure: null } }
   }
   check(message.role === 'user' ? !attemptId : attemptId && message.status === attemptStatus, 'history')
@@ -106,6 +113,11 @@ export class SQLiteStore implements Repository {
       // Session-only ceiling. SQLite grows the cache on demand. Keeping the
       // active index pages resident reduces churn during bulk archive writes.
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 3000; PRAGMA cache_size = -24576')
+      if(upgradeHistory(this.db)) {
+        this.db.exec('PRAGMA foreign_keys=OFF')
+        try { this.transaction(()=>{migrate(this.db);verifyDatabase(this.db)}) }
+        finally { this.db.exec('PRAGMA foreign_keys=ON') }
+      }
       this.transaction(() => {
         migrate(this.db)
         this.db.prepare('DELETE FROM display_answers WHERE expires<=?').run(Date.now())
@@ -246,11 +258,18 @@ export class SQLiteStore implements Repository {
     const rows = this.db.prepare(messagesQuery).all(id) as unknown as Row[]
     const hidden = new Set(this.db.prepare('SELECT id FROM restricted_items WHERE conversationId=?').all(id).map(r => r.id))
     const results=this.client?undefined:resultMetadata(this.db,id)
-    const messages = rows.map(row => {
+    const attachments=this.client?undefined:importedFiles(this.db,id)
+    const messages:Message[]=[]
+    const skipped=new Map<string,string|null>()
+    for(const row of rows) {
       const message = toMessage(row)
+      if(message.parentId&&skipped.has(message.parentId))message.parentId=skipped.get(message.parentId)??null
+      if(message.contentKind==='omitted'){skipped.set(message.id,message.parentId);continue}
       if(results?.has(message.id) && !hidden.has(message.id))message.results=results.get(message.id)
-      return hidden.has(message.id) ? { ...message,restricted:true as const,text:'Source unavailable' } : message
-    })
+      if(attachments?.has(message.id)&&!hidden.has(message.id))message.attachments=attachments.get(message.id)
+      messages.push(hidden.has(message.id) ? { ...message,restricted:true as const,text:'Source unavailable' } : message)
+    }
+    if(conversation.selectedId&&skipped.has(conversation.selectedId))conversation.selectedId=skipped.get(conversation.selectedId)??null
     const indexed = indexMessages(messages, id)
     check(conversation.selectedId === null || indexed.has(conversation.selectedId), 'history')
     return { conversation, messages, view:decodeView(saved?.data) }

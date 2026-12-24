@@ -9,11 +9,12 @@ import type { Transaction } from './library'
 // derived index was already missing a row. Graph changes replace an entire set.
 const watches = [
   ['new_message','INSERT','messages','NEW.id'],
-  ['finish','UPDATE OF status','messages','NEW.id'],
+  ['finish','UPDATE OF status,text','messages','NEW.id'],
   ['model','INSERT','imported_nodes','NEW.messageId'],
   ['new_memory','INSERT','memory','NEW.id'],
   ['forget','UPDATE','memory','NEW.id'],
   ['archive','INSERT','import_archive','NEW.id'],
+  ['resolved','DELETE','import_archive','OLD.id'],
   ['restrict','INSERT','restricted_items','NEW.id'],
   ['cards','INSERT','graph_states','NEW.conversationId','cards'],
   ['remove','DELETE','conversations','OLD.id','removed']

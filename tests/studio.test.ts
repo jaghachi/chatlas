@@ -22,6 +22,16 @@ async function fixture(t: TestContext) {
   return { store, id, studio, service, connections, turns, config: { port: service.port, key: fixtureKey } }
 }
 
+test('Studio preserves consecutive imported speakers and strips local IDs',async t=>{
+  const {studio,config,service,connections}=await fixture(t)
+  const model=(await studio.connect(config)).studio!.active!
+  const route=await connections.resolve('unsloth',model,{})
+  const messages=[{role:'assistant' as const,content:'First'},{role:'assistant' as const,content:'More'},
+    {role:'user' as const,content:'Next'}]
+  for await(const _ of studio.stream(route,messages.map(m=>({...m,id:'local'})),new AbortController().signal)) { /* consume */ }
+  assert.deepEqual(service.requests[0]!.messages,messages)
+})
+
 test('P1-02 Studio preserves ordered siblings, pinned duplicates and independent edits on the wire', async t => {
   const { studio, config, service, turns, id, store } = await fixture(t)
   const model = (await studio.connect(config)).studio!.active!

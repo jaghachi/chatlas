@@ -68,7 +68,7 @@ function App() {
   const action = answering ? 'answer' : editing ? 'edit' : 'continue'
   const scope = key + '/' + action
   const promptId=action==='answer'?targetId:null
-  const inherited=useMemo(()=>path.filter(m=>m.status==='completed' && (action==='continue' || m.id!==targetId))
+  const inherited=useMemo(()=>path.filter(m=>m.status==='completed' && m.contentKind!=='attachment' && (action==='continue' || m.id!==targetId))
     .map(m=>m.id),[path,action,targetId])
   const canvas=useCanvas(workspace,scope,inherited,promptId,{profileId,model,tuning:org.promptTuning(profileId,model),
     binding:workspace.catalog?.scope},()=>setTree(true))

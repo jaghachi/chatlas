@@ -15,7 +15,9 @@ export function replyPath(messages:Message[],r:TurnRequest,byId=new Map(messages
 }
 
 export function filing(data: Organizer, chat: Conversation): Filing {
-  return { state: chat.importedArchive ? 'archive' : '', ...data.chats[chat.id] }
+  const entry=data.chats[chat.id]
+  const scope=entry?.folder&&data.folders[entry.folder]?.projectId
+  return { state: chat.importedArchive ? 'archive' : '', ...entry,...(scope&&scope!==chat.projectId?{folder:''}:{}) }
 }
 
 export function lineage(data: Organizer, id = '') {
@@ -60,10 +62,13 @@ export function useOrganization(workspace: Workspace, path: string[]) {
     catch { setIssue('storage') }
   }, [catalogs, prefs, setIssue,workspace.host])
   useEffect(() => {
-    window.chatlas.organizer(undefined).then(unwrap).then(value => {
+    const refresh=()=>void window.chatlas.organizer(undefined).then(unwrap).then(value => {
       setData(value)
       setLoaded(true)
     }).catch(error => setIssue(publicIssue(error)))
+    refresh()
+    window.addEventListener('chatlas:organizer',refresh)
+    return ()=>window.removeEventListener('chatlas:organizer',refresh)
   }, [setIssue])
 
   async function save(next: Organizer) {

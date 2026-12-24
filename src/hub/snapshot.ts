@@ -19,13 +19,14 @@ const tables=['conversations','messages','attempts','effective_inputs','definiti
   'card_revisions','graph_states','debate_runs','debate_members','debate_attempts','peer_deliveries','invocations','deletion_log']
 export const counts=(db:DatabaseSync,version=schemaVersion)=>{
   const current=version>=12?[...tables,'answer_results','answer_files']:tables
+  if(version>=13)current.push('import_history','import_archive','import_groups','import_files','import_blobs','import_chunks','import_mappings')
   return Object.fromEntries(current.map(table=>[table,Number(db.prepare('SELECT count(*) AS n FROM '+table).get()!.n)]))
 }
 
 const sum=z.hash('sha256')
 const file=z.strictObject({ name:z.literal(archiveFile),bytes:z.int().positive().max(maxSize),sha256:sum })
 export const manifest=z.strictObject({
-  format:z.literal('chatlas.recovery.1'),version:z.string().min(1).max(60),schema:z.union([z.literal(10),z.literal(11),z.literal(schemaVersion)]),
+  format:z.literal('chatlas.recovery.1'),version:z.string().min(1).max(60),schema:z.union([z.literal(10),z.literal(11),z.literal(12),z.literal(schemaVersion)]),
   workspace:z.uuid(),generation:z.int().nonnegative(),at:z.int().positive(),
   assets:z.tuple([file]),counts:z.record(z.string(),z.int().nonnegative()),
   transfer:z.strictObject({ destination:z.uuid(),proof:sum }).optional()

@@ -115,7 +115,10 @@ export class GraphStore {
   }
 
   private archived(chat:string,id:string) {
-    const row = this.db.prepare('SELECT text FROM import_archive WHERE conversationId=? AND id=?').get(chat,id)
+    const row = this.db.prepare(`SELECT text FROM import_archive WHERE conversationId=? AND id=?
+      AND id NOT IN (SELECT id FROM restricted_items)
+      UNION ALL SELECT m.text FROM import_history h JOIN messages m ON h.messageId=m.id
+      WHERE m.conversationId=? AND h.resolvedFrom=? AND m.id NOT IN (SELECT id FROM restricted_items)`).get(chat,id,chat,id)
     check(row && row.text,'unavailable')
     return { text:String(row.text),label:'Reviewed import excerpt' }
   }

@@ -1,5 +1,6 @@
 import type { Call,ToolRound } from '../../core/toolLoop'
 import { localCalls,ollamaFunctions } from './functionCalls'
+import { textMessages } from './history'
 import { LOCAL, type Provider, type StreamEvent } from '../../core/connections'
 import type { Capabilities, Catalog, Input, Issue, Route } from '../../core/contracts'
 import { freshReasoning, modelBudget, positive } from '../../core/capabilities'
@@ -254,7 +255,7 @@ export class Ollama implements Provider {
     }
     const extra=round && ollamaFunctions(round)
     const body = {
-      model: localRef(route.model), messages:extra ? [...messages,...extra.history] : messages, stream: true,
+      model: localRef(route.model), messages:[...textMessages(messages),...extra?.history??[]], stream: true,
       ...(extra && { tools:extra.tools }),
       ...(sendLevel && { think: caps.booleanEfforts?.includes(level) ? level === 'true' : level }),
       truncate: false, shift: false, options: { num_ctx: route.context,

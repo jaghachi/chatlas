@@ -1,0 +1,40 @@
+{
+  "format": "Chatlas Conversations",
+  "version": 1,
+  "provider": "Example notebook",
+  "conversations": [
+    {
+      "id": "routes",
+      "title": "Two ways up the hill",
+      "mode": "tree",
+      "selected": "scenic",
+      "messages": [
+        {
+          "id": "opening",
+          "parent": null,
+          "role": "assistant",
+          "text": "The hill has two routes."
+        },
+        {
+          "id": "request",
+          "parent": "opening",
+          "role": "user",
+          "kind": "transcript",
+          "text": "Which path should I take?"
+        },
+        {
+          "id": "short",
+          "parent": "request",
+          "role": "assistant",
+          "text": "The east path is shorter."
+        },
+        {
+          "id": "scenic",
+          "parent": "request",
+          "role": "assistant",
+          "text": "The west path overlooks the lake."
+        }
+      ]
+    }
+  ]
+}

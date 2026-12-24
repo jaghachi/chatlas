@@ -53,6 +53,7 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
   const connectionName = profile ? labelFor(profile) : plan ? 'ChatGPT OAuth' : 'Unavailable connection'
   const modelName = catalog?.names?.[model] ?? (studio && model ? 'Unavailable model' : model)
   const answering = request.action === 'answer'
+  const fileOnly=answering&&workspace.snapshot?.messages.some(m=>m.id===request.targetId&&m.contentKind==='attachment')
   const editing = request.action === 'edit'
   const reasoning=reasoningState(catalog?.capabilities?.[model] ?? {})
   const missing = native ? !run.ready : (request.agent ? !profile?.available || !catalog?.profile.available || refreshing || !catalog.models.includes(model)
@@ -60,7 +61,7 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
   const hub=workspace.host?.mode==='hub'
   // A revoked saved revision can still be checked against the owner to
   // explain its status. Never send unresolved input or serialize a blank quote.
-  const previewBlocked = !workspace.connected || missing || working || !!live || (!answering && !request.text.trim()) ||
+  const previewBlocked = fileOnly || !workspace.connected || missing || working || !!live || (!answering && !request.text.trim()) ||
     request.draftSources?.some(source=>!source.text.trim())
   const blocked = unresolved || previewBlocked
   const limited = profile?.planState === 'limited'
@@ -105,7 +106,7 @@ export default function Composer({ unresolved, recallActive, org, workspace, inp
         <button onClick={cancelEdit}>Cancel edit</button>
       </div>}
       {answering ? <div className="reply-hint">
-        {retry ? 'Retry the original prompt without using the partial reply.' : 'Send this prompt again with the selected context.'}
+        {fileOnly ? issues.attachmentPrompt : retry ? 'Retry the original prompt without using the partial reply.' : 'Send this prompt again with the selected context.'}
       </div> : <textarea
         ref={input} rows={1} value={request.text} aria-label={editing ? 'Edit prompt' : 'Message'}
         placeholder={editing ? 'Edit your prompt…' : 'Type a message…'} readOnly={working}

@@ -1,3 +1,4 @@
+import { textMessages } from './history'
 import { chatFunctions } from './functionCalls'
 import { createHash } from 'node:crypto'
 import { modelBudget, positive } from '../../core/capabilities'
@@ -151,7 +152,7 @@ export class LMStudio implements StudioConnection {
     const options = route.tuning
     try {
       yield* studioChat(this.port, undefined, route.model, {
-        model:route.model,messages:extra?[...messages,...extra.history]:messages,tools:extra?.tools,stream:true, stream_options: { include_usage: true },
+        model:route.model,messages:[...textMessages(messages),...extra?.history??[]],tools:extra?.tools,stream:true, stream_options: { include_usage: true },
         max_tokens: options?.limit, temperature: options?.temperature, top_p: options?.topP, top_k: options?.topK
       },signal,tools)
     } catch (error) { throw new Fault(lmIssue(error)) }

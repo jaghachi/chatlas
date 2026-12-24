@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Search, X } from 'lucide-react'
 import { issues } from '../../../core/contracts'
 import { unassigned, memoryKinds, type SearchResult, type Memory, type ProjectEdit, type Removal } from '../../../core/library'
-import type { Unsupported } from '../../../core/archives'
+import type { Unsupported,RecoveryPage } from '../../../core/archives'
 import { unwrap } from '../workspace'
 import { type DataTab, type LibraryPanel } from './useLibrary'
 import { Modal } from './Controls'
@@ -94,7 +94,8 @@ function Find({ library:l }:Props) {
     <div className="work-body">
       {results && <p>{results.matches.length} matches · {results.engine}</p>}
       {results?.matches.map(m => <div key={m.source.id} className="match">
-        <strong>{m.title}</strong> · {m.author} · {m.model} · {new Date(m.at).toLocaleDateString()}
+        <strong>{m.title}</strong> · {[m.author,m.provider,m.model!==m.provider&&m.model,
+          new Date(m.at).toLocaleDateString()].filter(Boolean).join(' · ')}
         <pre>{m.snippet}</pre>
         <button onClick={() => l.locate(m.source)}>Open source</button>
       </div>)}
@@ -153,36 +154,83 @@ function Memories({ library:l }:Props) {
   </div>
 }
 
-function Archive({ library:l }:Props) {
-  const [rows,setRows] = useState<Unsupported[]>([])
-  const [entry,show] = useState<Unsupported>()
-  const [selection,setRange] = useState<{ start:number;end:number }>()
-  const chat = l.canvas.chat
-  useEffect(() => {
-    void window.chatlas.unsupported(chat).then(unwrap).then(data => {
-      setRows(data)
-      show(data.find(row => row.id===l.source?.id))
-    }).catch(l.workspace.report)
-  },[chat,l.source?.id])
+function Archive({library:l}:Props) {
+  const [page,showPage]=useState<RecoveryPage>()
+  const [entry,show]=useState<Unsupported>()
+  const [chat,scope]=useState(l.source?.conversationId??'')
+  const [batch,filter]=useState('')
+  const [reason,because]=useState('')
+  const [parent,follow]=useState('')
+  const [offset,jump]=useState(0)
+  const [search,find]=useState('')
+  const [focus,inspect]=useState(l.source?.id)
+  const [selection,setRange]=useState<{start:number;end:number}>()
+  const projectId=l.active
+  useEffect(()=>{
+    let active=true
+    const wait=setTimeout(()=>void window.chatlas.recovery({projectId,chat:chat||undefined,offset,search,batch,reason,parent})
+      .then(unwrap).then(result=>{if(active)showPage(result)}).catch(l.workspace.report),search?180:0)
+    return ()=>{active=false;clearTimeout(wait)}
+  },[projectId,chat,batch,reason,parent,offset,search])
+  useEffect(()=>{
+    let active=true
+    setRange(undefined);show(undefined)
+    if(focus)void window.chatlas.recovery({projectId,id:focus,offset:0}).then(unwrap)
+      .then(result=>{if(active)show(result.items[0])}).catch(l.workspace.report)
+    return ()=>{active=false}
+  },[focus,projectId])
   async function transfer() {
-    if (!entry || !selection) return
+    if(!entry?.chat||!selection)return
     try {
-      const next = unwrap(await window.chatlas.transfer({ conversationId:chat,archive:true,confirmed:true,...selection,
-        source:{ id:entry.id,revision:0 } }))
-      l.canvas.change([next.source],next.conversationId + '/continue')
+      const next=unwrap(await window.chatlas.transfer({conversationId:entry.chat,archive:true,confirmed:true,...selection,
+        source:{id:entry.id,revision:0}}))
+      l.canvas.change([next.source],next.conversationId+'/continue')
       l.close()
       await l.workspace.open(next.conversationId)
-    } catch (e) { l.workspace.report(e) }
+    } catch(e) {l.workspace.report(e)}
   }
-  return <div className="work-body">
-    <p>{rows.length} read-only records in this import. Hidden content has no transcript text.</p>
-    {entry && <><strong>{entry.reason} · {entry.role}</strong>
-      <textarea readOnly rows={6} aria-label="Archived source" value={entry.text} onSelect={e =>
-        setRange({ start:e.currentTarget.selectionStart,end:e.currentTarget.selectionEnd })}/>
-      {selection && <pre>{entry.text.slice(selection.start,selection.end)}</pre>}
-      <button disabled={!selection || selection.start===selection.end} onClick={() => void transfer()}>Transfer reviewed selection to new chat</button></>}
-    {rows.map(row => <button key={row.id} onClick={() => { show(row); setRange(undefined) }}>
-      {row.reason} · {row.role} · {row.text.slice(0,80)}</button>)}
+  const reset=()=>{jump(0);inspect(undefined);follow('')}
+  return <div className="work-body import-wizard">
+    <div><h2>Recovery</h2><p>These replies have missing or disputed links. They stay out of automatic model context.
+      Find whole archived chats with the sidebar’s Archived filter.</p></div>
+    <div className="time-buttons">
+      <input type="search" aria-label="Search Recovery" value={search} maxLength={256} placeholder="Search messages or titles"
+        onChange={e=>{reset();find(e.target.value)}}/>
+      <select aria-label="Recovery conversation" value={chat} onChange={e=>{reset();scope(e.target.value);because('')}}>
+        <option value="">All chats in project</option>
+        {l.workspace.conversations.filter(c=>c.projectId===projectId).map(c=><option key={c.id} value={c.id}>{c.title}</option>)}
+      </select>
+      <select aria-label="Import receipt" value={batch} onChange={e=>{reset();filter(e.target.value);because('')}}>
+        <option value="">All imports</option>
+        {page?.batches.filter(Boolean).map(v=><option key={v} value={v}>{v.slice(0,12)}</option>)}
+      </select>
+      <select aria-label="Recovery reason" value={reason} onChange={e=>{reset();because(e.target.value)}}>
+        <option value="">All reasons</option>
+        {page?.reasons.map(r=><option key={r.reason} value={r.reason}>{r.reason} ({r.count})</option>)}
+      </select>
+    </div>
+    {parent&&<button className="import-jump" onClick={reset}>Showing known follow-ups · Clear filter</button>}
+    {entry&&<section className="import-section">
+      <div className="import-heading"><h3>{entry.title}</h3><button onClick={()=>inspect(undefined)}>Close message</button></div>
+      <p>{entry.provider||'Legacy import'} · {entry.role} · {entry.reason} · {new Date(entry.at).toLocaleString()}</p>
+      <p>{entry.batch?'Receipt '+entry.batch.slice(0,12):'This older import did not keep its original parent links.'}
+        {entry.parent&&' · Original parent '+entry.parent}</p>
+      {entry.text?<><textarea readOnly rows={6} aria-label="Recovery message" value={entry.text} onSelect={e=>
+        setRange({start:e.currentTarget.selectionStart,end:e.currentTarget.selectionEnd})}/>
+        <button disabled={!selection||selection.start===selection.end||selection.end-selection.start>200000}
+          onClick={()=>void transfer()}>Copy reviewed selection to a new chat</button>
+        {selection&&selection.end-selection.start>200000&&<p>Choose an excerpt up to 200,000 characters.</p>}</>:
+        <p>No readable text was retained for this entry.</p>}
+      {!!entry.children&&<button onClick={()=>{jump(0);find('');because('');filter('');scope(entry.chat!);follow(entry.source!);inspect(undefined)}}>
+        Show {entry.children} known follow-ups</button>}
+    </section>}
+    {page&&<div className="time-buttons"><strong>{page.total.toLocaleString()} messages</strong>
+      {page.total>50&&<><button disabled={!offset} onClick={()=>jump(offset-50)}>Previous</button>
+        <span>{offset+1}–{offset+page.items.length}</span><button disabled={offset+50>=page.total} onClick={()=>jump(offset+50)}>Next</button></>}
+    </div>}
+    {page?.items.map(row=><button className="recovery-row" key={row.id} aria-pressed={row.id===focus}
+      onClick={()=>{inspect(row.id);document.querySelector('.data-dialog .work-body')?.scrollTo({top:0})}}>
+      <strong>{row.title} · {row.role}</strong><span>{row.provider||'Legacy import'} · {row.reason} · {row.text.slice(0,100)}</span></button>)}
   </div>
 }
 
@@ -216,12 +264,12 @@ export function LibraryDialog({ library:l }:Props) {
   const { info,tab,workspace:w } = l
   return <Modal className="work-dialog materials data-dialog" label="Projects and data" close={l.close}>
     <header><h2>Data</h2>
-      {tabs.map(t => <button key={t} aria-pressed={tab===t} onClick={() => l.open(t)}>{t}</button>)}
+      {tabs.map(t => <button key={t} aria-pressed={tab===t} onClick={() => l.open(t)}>{t==='Archive'?'Recovery':t}</button>)}
       <button className="icon" aria-label="Close data" onClick={l.close}><X/></button></header>
     {w.issue && <button role="alert" onClick={() => w.setIssue(null)}>{issues[w.issue]}<X/></button>}
     {info && info.active===l.active && (tab==='Projects' ? <Projects library={l}/> : tab==='Search' ? <Find library={l}/> :
       tab==='Memory' ? <Memories library={l}/> : tab==='Delete' ? <Delete library={l}/> : tab==='Archive' ? <Archive library={l}/> :
-      tab==='Import' ? <ImportArchive project={l.active} projects={info.projects} refresh={l.reload}/> :
+      tab==='Import' ? <ImportArchive library={l}/> :
         <ExportArchive project={l.active} workspace={w}/>)}
   </Modal>
 }

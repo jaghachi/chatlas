@@ -37,13 +37,15 @@ For a return on the same device stop the hub. Repeat prepare with `--to standalo
 - Use `approvals PROJECT_ID` only on a private foreground console. It shows the pending destinations, operation IDs, exact untrusted arguments and expiry for that project. Avoid terminal logging. Verify the intended change independently before entering `tool {"op":"approve","id":"INVOCATION_ID","stamp":"APPROVAL_STAMP","allow":true}`. Use false to decline. The one-use stamp expires with the request. The health command reports only pending counts, subscribers and event buffer usage.
 - Open the discussion to review interrupted slots. Accepted contributions remain intact. Reconcile any unknown external effect with the destination before using its audit controls. Never infer success from an absent response. Local tool approvals expire if the operator is absent.
 
-## Desktop boundaries and schema 12
+## Desktop boundaries and schema 13
 
 The standalone owner controls Codex, external service choices, permission prompts, generated file access and browser sessions. Hub clients cannot set node overrides, answer desktop reviews, launch a browser or use the desktop to open a file or link. Pairing a client never grants these controls. Existing project grants and role checks still govern the hub.
 
 Schema 12 stores generated files and ordinary source metadata with their answers. Protect recovery images accordingly. Backups exclude browser profiles and site data, runtime resume records, session permissions, Ollama web credentials, hosted resource settings and Google display history. Short-lived signed citations lose their usable targets. A restored tool preference grants no authority. Check credentials, reselect any unavailable service and grant project access separately. Open history before sending a new prompt to check what survived. Reopening an answer never runs it again.
 
-Recovery verifies the original manifest and ciphertext before migrating a detached older database. Tests cover pre-upgrade schema 10 and 11 snapshots and schema 12 media. Keep the old recovery material until you verify the new workspace.
+Schema 13 adds imported history, group destinations, saved JSON mappings, Recovery records and chunked attachment data. The snapshot includes imported file bytes. Keep enough free space for the larger database. The 8 GiB encrypted snapshot limit is independent of ZIP intake and the 64 MiB native Chatlas JSON exchange format.
+
+Recovery verifies the original manifest and ciphertext before migrating a detached older database. Tests cover pre-upgrade schema 10, 11 and 12 snapshots and a schema 13 restore with an imported attachment. Keep the old recovery material until you verify the new workspace.
 
 ## Encrypted backups
 

@@ -13,7 +13,7 @@ export const currentItems = `
 export const completedMessages = `SELECT m.id,m.conversationId,'message' AS kind,0 AS revision,m.text AS body,
     m.createdAt AS at,m.role AS author,coalesce(a.reportedModel,json_extract(a.route,'$.model'),n.model,'') AS model
     FROM messages m LEFT JOIN attempts a ON a.answerId=m.id LEFT JOIN imported_nodes n ON n.messageId=m.id
-    WHERE m.status='completed'`
+    WHERE m.status='completed' AND length(m.text)>0`
 
 type IndexName = 'search_items'|'replacement_items'
 export function indexTable(name:IndexName) {
@@ -39,7 +39,7 @@ export const indexChanges = `
   CREATE TRIGGER index_imported_model AFTER INSERT ON imported_nodes WHEN NEW.model IS NOT NULL BEGIN
     UPDATE search_items SET model=NEW.model WHERE id=NEW.messageId;
   END;
-  CREATE TRIGGER index_completed_msg AFTER UPDATE OF status ON messages WHEN NEW.status='completed' BEGIN
+  CREATE TRIGGER index_completed_msg AFTER UPDATE OF status,text ON messages WHEN NEW.status='completed' AND length(NEW.text)>0 BEGIN
     INSERT INTO search_items(id,conversationId,kind,revision,body,at,author,model) SELECT * FROM completed_messages WHERE id=NEW.id;
   END;
   CREATE TRIGGER index_card AFTER INSERT ON graph_states BEGIN
@@ -59,6 +59,9 @@ export const indexChanges = `
   CREATE TRIGGER index_archive AFTER INSERT ON import_archive WHEN length(NEW.text)>0 BEGIN
     INSERT INTO search_items(id,conversationId,kind,revision,body,at,author,model)
       VALUES (NEW.id,NEW.conversationId,'archive',0,NEW.text,NEW.at,NEW.role,'');
+  END;
+  CREATE TRIGGER remove_recovery_index AFTER DELETE ON import_archive BEGIN
+    DELETE FROM search_items WHERE id=OLD.id AND kind='archive';
   END;
   CREATE TRIGGER unindex_restricted AFTER INSERT ON restricted_items BEGIN
     DELETE FROM search_items WHERE id=NEW.id;

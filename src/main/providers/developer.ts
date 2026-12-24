@@ -33,6 +33,9 @@ async function accept(response:Response,quotas:Quotas,group:string,discovery=fal
     const body=await response.json().catch(()=>null) as unknown
     const error=object(body) && object(body.error) ? body.error : undefined
     code=error?.code ?? error?.type ?? error?.status
+    if(!discovery&&status===400&&typeof error?.message==='string'&&
+      /(first message|start with.*user|roles?.*alternat|consecutive (user|assistant) messages)/i.test(error.message))
+      throw new Fault('historyOrder')
     if (Array.isArray(error?.details) && error.details.some(d=>object(d) && d.reason==='API_KEY_INVALID')) code='invalid_api_key'
   } else await discardBody(response)
   if (code==='invalid_api_key' || status===401) throw new Fault('keyInvalid')

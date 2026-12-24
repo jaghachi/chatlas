@@ -1,5 +1,5 @@
 import { Database, ScanSearch, Palette, Plus, Search, ShieldCheck, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect,useState } from 'react'
 import type { Conversation } from '../../../core/contracts'
 import { type Theme, themes } from '../themes'
 import { Mark } from './Brand'
@@ -19,6 +19,11 @@ interface SidebarProps {
 
 export default function Sidebar({ org, library, conversations, current, open, theme, setTheme }: SidebarProps) {
   const [search, setSearch] = useState('')
+  useEffect(()=>{
+    const reset=()=>setSearch('')
+    window.addEventListener('chatlas:organizer',reset)
+    return ()=>window.removeEventListener('chatlas:organizer',reset)
+  },[])
   return <aside className="sidebar" aria-label="Conversations">
     <div className="brand"><Mark/>Chatlas</div>
     <button className="new-chat primary" onClick={() => { setSearch(''); open() }}>

@@ -1,4 +1,5 @@
 import { initializeOwner } from './hubSchema'
+import { migrateHistory } from './historySchema'
 import { debateSchema } from './debateSchema'
 import { initializeAgents } from './agents'
 import { toolSchema } from './toolSchema'
@@ -182,4 +183,5 @@ export function migrate(db: DatabaseSync, target = schemaVersion) {
     CREATE TABLE browser_profiles (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL) STRICT;
     PRAGMA user_version=12;
   `)
+  if(target>=13 && version<13)migrateHistory(db)
 }

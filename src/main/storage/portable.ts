@@ -16,6 +16,9 @@ import { fingerprint, memoryRow } from './library'
 import { recordSources, requireAccess } from './policy'
 import type { SQLiteStore } from './index'
 import type { Plan } from './import'
+import { fileAccess,readChunks } from './importFiles'
+import { displayFilename } from './sourceMedia'
+import { portableBudget,portableFile,restoreFiles,validateFile } from './portableFiles'
 
 const payload = z.string().max(2_000_000).refine(s => s.isWellFormed() && !s.includes('\0'))
 const card = z.strictObject({
@@ -26,7 +29,12 @@ const card = z.strictObject({
 })
 const record = z.strictObject({
   key:uid,title:bodyText(256),createdAt:revisionNo,updatedAt:revisionNo,selected:uid.nullable(),
-  messages:z.array(z.strictObject({ id:uid,parent:uid.nullable(),role:z.enum(['user','assistant']),text:bodyText(),
+  folder:z.strictObject({id:uid,name:bodyText(100)}).optional(),
+  archived:z.boolean().optional(),starred:z.boolean().optional(),pinned:revisionNo.optional(),
+  messages:z.array(z.strictObject({ id:uid,parent:uid.nullable(),role:z.enum(['user','assistant']),
+    text:z.string().refine(s=>s.isWellFormed()&&!s.includes('\0')),
+    history:z.strictObject({provider:bodyText(120),speaker:bodyText(120),kind:z.enum(['text','transcripts','attachment']),
+      files:z.array(portableFile)}).optional(),
     results:portableResult.optional(),at:revisionNo,edited:revisionNo,model:z.string().max(512),origin:z.enum(['import','local']) })).max(50000),
   view:z.custom<View>(v => typeof v === 'object' && !!v),
   materials:z.array(card).max(20000),
@@ -37,7 +45,7 @@ const record = z.strictObject({
   memory:z.array(z.strictObject({ id:uid,revision:z.int().positive(),text:bodyText(8000),kind:memoryKind,
     sources:z.array(citation).max(64),effectiveAt:revisionNo })).max(10000)
 })
-const schema = z.strictObject({ format:z.literal('Chatlas'),version:z.literal(1),namespace:uid,
+const schema = z.strictObject({ format:z.literal('Chatlas'),version:z.union([z.literal(1),z.literal(2)]),namespace:uid,
   manifest:z.strictObject({ project:titleText, excluded:revisionNo,plaintext:z.literal(true) }),chats:z.array(record).min(1).max(10000) })
 export type PortableChat = z.infer<typeof record>
 export type Portable = z.infer<typeof schema>
@@ -67,6 +75,12 @@ export function projectExport(store:SQLiteStore,options:ExportOptions) {
   const db = store.library.db
   const manifest = { project:visible(project.name),excluded:0,plaintext:true as const }
   const records:PortableChat[] = []
+  const org=store.organizer()
+  let budget=portableBudget
+  function reserve(n:number) {
+    budget-=n
+    check(budget>=0,'portableSize')
+  }
   for (const chat of chats) {
     requireAccess(db,{ projectId },chat)
     const { conversation,view,messages } = store.read(chat)
@@ -75,6 +89,24 @@ export function projectExport(store:SQLiteStore,options:ExportOptions) {
     for (const m of messages) {
       if (m.restricted || m.status !== 'completed' || (m.parentId && !allowed.has(m.parentId))) { manifest.excluded++; continue }
       allowed.add(m.id)
+      reserve(Buffer.byteLength(m.text))
+      if(options.materials)for(const f of m.results?.files??[])reserve(Math.ceil(f.size/3)*4)
+      const history=m.imported?{
+        provider:visible(m.sourceProvider||'Chatlas archive'),speaker:visible(m.sourceSpeaker||m.role),
+        kind:m.contentKind==='text'||m.contentKind==='transcripts'||m.contentKind==='attachment'?m.contentKind:'text' as const,
+        files:(m.attachments??[]).map(f=>{
+          const include=options.materials&&f.state==='available'
+          if(!options.materials&&f.state==='available')manifest.excluded++
+          let data:string|undefined
+          if(include) {
+            reserve(Math.ceil(f.size/3)*4)
+            const access=fileAccess(db,{id:f.id,messageId:m.id,conversationId:chat})
+            data=Buffer.concat([...readChunks(db,access)]).toString('base64')
+          }
+          return {id:key(f.id),name:displayFilename(visible(f.name)),kind:f.kind,size:f.size,
+            state:f.state==='available'&&!include?'skipped' as const:f.state,data}
+        })
+      }:undefined
       const results=m.results && {
         ...m.results,activity:m.results.activity.map(visible),attribution:m.results.attribution?.map(visible),
         sources:m.results.sources.filter(s=>!s.temporary && !s.expires && visible(s.url)===s.url)
@@ -83,7 +115,7 @@ export function projectExport(store:SQLiteStore,options:ExportOptions) {
           data:fileData(db,m.id,f).toString('base64'),size:f.size})):[]
       }
       if(m.results && !options.materials)manifest.excluded+=m.results.files.length
-      selected.push({ ...(results && {results}),id:key(m.id),parent:m.parentId ? key(m.parentId) : null,role:m.role,text:visible(m.text),
+      selected.push({ ...(results && {results}),history,id:key(m.id),parent:m.parentId ? key(m.parentId) : null,role:m.role,text:visible(m.text),
         at:m.unknownTime ? 0 : m.createdAt,edited:m.updatedAt,model:visible(m.generation?.model ?? ''),origin:m.imported ? 'import':'local' })
     }
     const cleanView:View = { ...view,collapsed:view.collapsed.filter(id => allowed.has(id)),
@@ -95,6 +127,13 @@ export function projectExport(store:SQLiteStore,options:ExportOptions) {
       updatedAt:conversation.updatedAt,selected:conversation.selectedId && allowed.has(conversation.selectedId) ?
         key(conversation.selectedId):null,messages:selected,view:mapView(cleanView,key),
       materials:[],cards:{},links:[],labels:{},memory:[] }
+    const filing=org.chats[chat]
+    const folder=filing?.folder?org.folders[filing.folder]:undefined
+    if(filing?.folder&&folder&&(!folder.projectId||folder.projectId===projectId))
+      row.folder={id:key(filing.folder),name:visible(folder.name.trim().slice(0,100).toWellFormed()||'Imported folder')}
+    if(filing?.favorite)row.starred=true
+    if(filing?.pinned)row.pinned=filing.pinnedAt||conversation.updatedAt
+    if(filing?.state==='archive'||(filing?.state===undefined&&conversation.importedArchive))row.archived=true
     const graph = store.graphState(chat)
     const hidden = graph.hiddenMessages?.filter(id => allowed.has(id)).map(key)
     if (hidden?.length) row.hiddenMessages = hidden
@@ -107,6 +146,7 @@ export function projectExport(store:SQLiteStore,options:ExportOptions) {
       for (const value of versions) {
         const c:CardRevision = JSON.parse(String(value.data))
         if (!allowed.has(c.id) || c.unavailable || c.origin) continue
+        reserve(Buffer.byteLength(c.body))
         const refs = c.sources.filter(ref => allowed.has(ref.id)).map(ref => ({ ...ref,id:key(ref.id) }))
         const anchor = c.anchor && allowed.has(c.anchor.source.id) ?
           { ...c.anchor,source:{ ...c.anchor.source,id:key(c.anchor.source.id) } } : undefined
@@ -131,9 +171,10 @@ export function projectExport(store:SQLiteStore,options:ExportOptions) {
     }
     records.push(row)
   }
-  const result = schema.parse({ format:'Chatlas',version:1,namespace:key(projectId),manifest,chats:records })
+  const version=records.some(r=>r.folder||r.archived||r.starred||r.pinned||r.messages.some(m=>m.history))?2:1
+  const result = validatePortable({format:'Chatlas',version,namespace:key(projectId),manifest,chats:records})
   const json = JSON.stringify(result)
-  check(Buffer.byteLength(json) <= 64*1024**2,'exportFailed')
+  check(Buffer.byteLength(json) <= portableBudget,'portableSize')
   return { json,result,digest:fingerprint(json) }
 }
 
@@ -144,15 +185,21 @@ export function validatePortable(value:unknown):Portable {
   function unique(id:string) { check(!ids.has(id),'importFailed'); ids.add(id) }
   for (const row of parsed.data.chats) {
     unique(row.key)
+    if(parsed.data.version===1)check([row.folder,row.starred,row.pinned,row.archived].every(v=>v===undefined),'importFailed')
     const messages = new Map<string,string>()
     for (const m of row.messages) {
       unique(m.id)
+      if(m.history) {
+        check(parsed.data.version===2&&m.origin==='import','importFailed')
+        check(m.history.kind==='attachment'?m.text===''&&m.history.files.length>0:!!m.text.trim(),'importFailed')
+        for(const file of m.history.files){unique(file.id);validateFile(file)}
+      } else check(bodyText().safeParse(m.text).success,'importFailed')
       if(m.results){
         check(m.role==='assistant' && m.results.files.reduce((n,f)=>n+f.size,0)<=24*1024*1024,'importFailed')
         for(const file of m.results.files)check(file.size===decode(file.data,file.mime).length &&
           filename(file.name,file.mime)===file.name,'importFailed')
       }
-      check(m.parent ? messages.has(m.parent) && messages.get(m.parent)!==m.role : m.role==='user','importFailed')
+      check(m.parent ? messages.has(m.parent) && (m.history || messages.get(m.parent)!==m.role) : m.history || m.role==='user','importFailed')
       messages.set(m.id,m.role)
     }
     check(!row.selected || messages.has(row.selected),'importFailed')
@@ -218,8 +265,11 @@ export function validatePortable(value:unknown):Portable {
 
 export function asExternal(row:PortableChat) {
   return { conversation_id:row.key,title:row.title,create_time:row.createdAt/1000,update_time:row.updatedAt/1000,current_node:row.selected,
+    project_id:row.folder?.id,project_name:row.folder?.name,is_archived:row.archived,is_starred:row.starred,pinned_time:(row.pinned??0)/1000,
     mapping:Object.fromEntries(row.messages.map(m => [m.id,{ parent:m.parent,message:{ author:{ role:m.role },
-      create_time:m.at/1000,update_time:m.edited/1000,content:{ parts:[m.text] },metadata:{ model_slug:m.model || 'Imported' } } }])) }
+      create_time:m.at/1000,update_time:m.edited/1000,
+      content:{parts:m.history?.kind==='transcripts'?[{content_type:'audio_transcription',text:m.text}]:[m.text]},
+      metadata:{model_slug:m.model||'Imported',sourceSpeaker:m.history?.speaker} } }])) }
 }
 
 export function restorePortable(store:SQLiteStore,db:DatabaseSync,plan:Plan,row:PortableChat) {
@@ -229,6 +279,11 @@ export function restorePortable(store:SQLiteStore,db:DatabaseSync,plan:Plan,row:
   for (const id of Object.keys(row.cards)) ids.set(id,randomUUID())
   const map = (value:string) => { const id = ids.get(value); check(id,'importFailed'); return id }
   for(const m of row.messages){
+    if(m.history&&ids.has(m.id)) {
+      db.prepare('UPDATE import_history SET provider=?,speaker=?,kind=? WHERE messageId=?')
+        .run(m.history.provider,m.history.speaker,m.history.kind,map(m.id))
+      restoreFiles(db,map(m.id),m.history.files)
+    }
     if(!m.results || !ids.has(m.id))continue
     const files:ResultMeta['files']=[]
     const bytes=m.results.files.map(({data,...meta})=>{

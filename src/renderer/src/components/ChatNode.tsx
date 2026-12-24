@@ -9,6 +9,7 @@ import { PinButton, selectable, setChecked, type Selection } from './ContextPick
 import { Handles, MoveGrip, type CardControls } from './CardControls'
 import { MaterialContent } from './MaterialNode'
 import { NodeTrash } from './NodeTrash'
+import type { MessageGroup } from './importGroups'
 import './ChatNode.css'
 
 export type NodeActions = {
@@ -28,6 +29,8 @@ export const MessageContent = createContext<(NodeActions & {
 }) | null>(null)
 
 export type CardNode = Node<CardControls & {
+  group?:MessageGroup
+  toggleGroup:(id:string)=>void
   inspect: (id:string) => void
   landmark?:string
   stale: boolean
@@ -49,6 +52,9 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
   const included = prompt || selection.ids.has(id)
   const g = m.generation
   const open = isOpen(m.status)
+  const group=data.group
+  const parent=m.parentId?messages.get(m.parentId):undefined
+  const author=m.sourceSpeaker&&m.sourceSpeaker!==m.role?m.sourceSpeaker:user?'You':'Assistant'
   return <article className={`tree-card message nopan ${m.role} ${active ? 'ancestor' : ''} ${current ? 'current' : ''}`}
     data-status={m.status} data-message-id={id}>
     <Handle type="target" position={Position.Top}/>
@@ -60,11 +66,12 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); choose(id) }
         }}>
         <span className="avatar">{user ? <UserRound size={15}/> : <Sparkle size={15} fill="currentColor"/>}</span>
-        <strong>{user ? 'You' : 'Assistant'}</strong>
+        <strong>{author}</strong>
         <span className="node-number">#{m.ordinal}</span>
         {g && <span className="message-model" title={g.reportedModel && g.reportedModel !== g.model ?
           'Reported model · ' + g.reportedModel : g.label + ' · ' + g.model}>
-          {g.usage} · {g.provider !== 'ollama' && (g.account ?? g.label) + ' · '}{g.model}
+          {[g.usage,g.provider !== 'ollama' && (g.account ?? g.label),
+            (!m.imported || g.model!==g.label && g.model!=='Imported') && g.model].filter(Boolean).join(' · ')}
         </span>}
         {m.status !== 'completed' && <span className={open ? 'status writing' : 'status'}>{statusLabels[m.status]}</span>}
       </div>
@@ -81,16 +88,23 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
         description="This message stays in the conversation history. Replies and context selections stay intact. You can restore the node from Cards."
         disabled={open || canvas.workspace.working} onDelete={() => canvas.deleteNode(id)}/>
     </div>
+    {group&&<button className="message-group nodrag nopan" aria-expanded={group.expanded}
+      aria-label={(group.expanded?'Collapse ':'Expand ')+group.members.length+' messages by '+author}
+      onClick={()=>data.toggleGroup(id)}>
+      {group.expanded?<ChevronDown/>:<ChevronRight/>}
+      <span>{group.members.length} messages by {author}</span>
+      {!group.expanded&&<small>{messages.get(group.members[0]!)?.text.slice(0,72)||'Attachment'}</small>}
+    </button>}
     <MessageText message={m}/>
     {g?.attemptId && <ToolActivity attempt={g.attemptId}/>}
     <div className="topic-preview" aria-hidden="true">{data.landmark && <strong>{data.landmark} · </strong>}{m.text.slice(0,180)}</div>
     <div className="message-actions nodrag nopan">
       {user ? <>
-        <button onClick={() => edit(m)}><Pencil/>Edit</button>
-        <button disabled={busy} onClick={() => answer(id)}><RefreshCw/>Answer again</button>
+        {parent?.role!=='user'&&<button onClick={() => edit(m)}><Pencil/>Edit</button>}
+        {m.contentKind!=='attachment'&&<button disabled={busy} onClick={() => answer(id)}><RefreshCw/>Answer again</button>}
       </> : m.status === 'completed' ? <>
         <button className="branch-here" onClick={() => { choose(id); focusInput() }}><GitBranchPlus/>Branch here</button>
-        <button disabled={busy} onClick={() => answer(m.parentId!)}><RefreshCw/>Regenerate</button>
+        {parent?.role==='user'&&parent.contentKind!=='attachment'&&<button disabled={busy} onClick={() => answer(parent.id)}><RefreshCw/>Regenerate</button>}
       </> : !open && <button disabled={busy} onClick={() => answer(m.parentId!)}><RotateCcw/>Retry</button>}
       <button aria-label={'Inspect message ' + m.ordinal} title="Inspect inputs and links" onClick={() => data.inspect(id)}>
         {data.stale ? 'Out of date' : 'Inspect'}</button>

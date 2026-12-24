@@ -1,3 +1,4 @@
+import { textMessages } from './history'
 import { chatFunctions } from './functionCalls'
 import { protectCredential } from './framing'
 import { createHash, randomUUID } from 'node:crypto'
@@ -234,7 +235,7 @@ export class Studio implements StudioConnection {
       // mutually exclusive. A scoped server job can expose only one tool.
       const extra=round && chatFunctions(round)
       yield* protectCredential(studioChat(session.port, session.key, identifier, {
-        model:identifier,messages:extra?[...messages,...extra.history]:messages,tools:extra?.tools,stream:true, stream_options: { include_usage: true }, max_tokens: options?.limit,
+        model:identifier,messages:[...textMessages(messages),...extra?.history??[]],tools:extra?.tools,stream:true, stream_options: { include_usage: true }, max_tokens: options?.limit,
         temperature: options?.temperature, top_p: options?.topP, top_k: options?.topK,
         ...reasoning,
         enable_tools:!!server,enabled_tools:server?[server]:[],max_tool_calls_per_message:server?1:0,

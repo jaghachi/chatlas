@@ -6,6 +6,7 @@ import type { CardSize, Message, Point, View } from '../../../core/contracts'
 import { ancestry } from '../../../core/conversations'
 import type { CanvasDefaults } from '../preferences'
 import ChatNode, { MessageContent, type CardNode, type NodeActions } from './ChatNode'
+import { compactHistory } from './importGroups'
 import type { Selection } from './ContextPicker'
 import { arrangeBranch, draftId, placeMaterial, positionCards, topology, visibleIds, type Size } from './layout'
 import { draftFor, Handles, MoveGrip, useCardGestures, type CardControls } from './CardControls'
@@ -177,7 +178,17 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
 
   // Parentage and roles are immutable. Streaming changes text without
   // changing topology, and hiding the tree keeps the draft in world coordinates.
-  const tree = useMemo(() => topology(messages, parentId, defaults.width), [count, parentId, defaults.width])
+  const [expandedGroups,expandGroups]=useState<Set<string>>(()=>new Set())
+  const compact=useMemo(()=>{
+    const keep=new Set([...view.collapsed,...hidden.keys(),...graph?.hiddenMessages??[],
+      ...Object.keys(graph?.labels??{}),...Object.keys(view.positions),...work.picked])
+    for(const link of graph?.links??[]){keep.add(link.source);keep.add(link.target)}
+    for(const link of work.wires){keep.add(link.source);keep.add(link.target)}
+    const reveal=new Set([selectedId,parentId,peek?.id,work.jump?.id].filter((id):id is string=>!!id))
+    return compactHistory(messages,expandedGroups,keep,reveal)
+  },[count,conversationId,expandedGroups,hidden,graph?.hiddenMessages,graph?.links,graph?.labels,view.positions,
+    view.collapsed,work.picked,work.wires,work.jump,selectedId,parentId,peek?.id])
+  const tree = useMemo(() => topology(compact.cards, parentId, defaults.width), [compact.cards,parentId,defaults.width])
   const revealId = view.collapsed.length ? peek?.id : undefined
   const visible = useMemo(() => {
     if (!showing) return new Set([draftId,...(showTree?prompts.map(p=>p.id):[])])
@@ -198,6 +209,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     return result
   },[visible,hidden,graph?.hiddenMessages,peek?.id,peek?.removed,closed])
   function visibleId(id: string | null) {
+    if(id)id=compact.hidden.get(id)??id
     while (id && !visible.has(id)) id = byId.get(id)?.parentId ?? null
     return id
   }
@@ -356,6 +368,26 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
   useLayoutEffect(() => { workRef.current = work },[work])
   const inspect = useCallback((id:string) => workRef.current.open(id),[])
   const picked = useMemo(() => new Set(work.picked),[work.picked])
+  const groupAnchor=useRef<{id:string;point:Point}|null>(null)
+  const toggleGroup=useCallback((id:string)=>{
+    const point=positions.get(id)
+    if(point)groupAnchor.current={id,point}
+    expandGroups(old=>{
+      const next=new Set(old)
+      if(next.has(id))next.delete(id)
+      else next.add(id)
+      return next
+    })
+  },[positions])
+  useLayoutEffect(()=>{
+    const before=groupAnchor.current
+    if(!before||!flow)return
+    groupAnchor.current=null
+    const after=positions.get(before.id)
+    if(!after)return
+    const {x,y,zoom}=flow.getViewport()
+    void flow.setViewport({x:x+(before.point.x-after.x)*zoom,y:y+(before.point.y-after.y)*zoom,zoom})
+  },[expandedGroups,flow,positions])
   const messageNodes = useMemo(() => tree.cards.filter(n => displayed.has(n.id)).map(({ id }): CanvasNode => {
     const isDraft = id === draftId
     const manual = isDraft ? (live?.draft ?? draft).size : (live?.sizes ?? view.sizes)?.[id]
@@ -367,12 +399,12 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       ...common, type: 'message', className:picked.has(id) ? 'picked' : '',
       handles: virtual && !measurements.has(id) ? initialHandles(sizes.get(id)!) : undefined,
       data: {
-        inspect, landmark:graph?.labels[id], stale:!!graph?.stale[id],
+        inspect, landmark:graph?.labels[id], stale:!!graph?.stale[id],group:compact.groups.get(id),toggleGroup,
         ...controls, count: tree.counts.get(id) ?? 0, collapsed: view.collapsed.includes(id), toggle, choose
       }
     }
   }), [tree, displayed, live, draft, view.sizes, view.collapsed, positions, sizes, defaults, reset, virtual, measurements,
-    toggle, choose, picked, inspect, graph?.stale,graph?.labels])
+    toggle, choose, picked, inspect, graph?.stale,graph?.labels,compact,toggleGroup])
   const nodes = useMemo(() => {
     const all=messageNodes.slice()
     if (showTree) for(const p of prompts) {
@@ -482,6 +514,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     void flow?.setViewport(peek.viewport)
   }
   function center(id: string) {
+    if(compact.hidden.has(id)) {locate(id);return}
     if (hidden.has(id)) { locate(id); return }
     if (!visible.has(id)) {
       const ancestors = new Set(ancestry(byId, id).slice(0, -1).map(n => n.id))
