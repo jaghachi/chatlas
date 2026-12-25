@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { captureSummary, revokeProjections } from './memorySync'
 import type { DatabaseSync } from 'node:sqlite'
 import { ownership,recordSources,restricted,visibleDebate } from './policy'
 import { check } from '../../core/errors'
@@ -310,6 +311,10 @@ export class GraphStore {
       this.db.prepare('INSERT INTO graph_history VALUES (?,?,?)').run(chat, ++state.cursor, json)
     }
     this.db.prepare('INSERT OR REPLACE INTO graph_states VALUES (?,?,?,?)').run(chat,revision + 1,state.cursor,json)
+    if(action==='Create summary'||action==='Revise summary'||action==='revise')
+      for(const id of affected)captureSummary(this.db,chat,id)
+    if(this.db.prepare("SELECT 1 FROM memory_projections WHERE chat=? AND kind IN ('summary','manual','memory') AND state='active'").get(chat))
+      revokeProjections(this.db,chat,'stale')
     this.activity(chat, action, affected)
     return this.load(chat)
   }

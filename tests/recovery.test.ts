@@ -16,6 +16,10 @@ import { checksum,counts,history,snapshot } from '../src/hub/snapshot'
 import { deletionLedger,reserve,restore } from '../src/hub/restore'
 import { localLease,localOwner,sample,storagePlan,temporaryRoot } from './hubFixture'
 import { pending } from './helpers'
+import { MemoryService } from '../src/main/memory/service'
+import { Vault } from '../src/main/credentials/vault'
+import { inherited } from '../src/core/memory'
+import { simulatedMemory } from './memoryFixture'
 
 test('P6-01 canonical lifetime lock, migration rollback and refusal to initialize missing archives',async t=>{
   const { root,lease,workspace }=await sample(t)
@@ -218,6 +222,53 @@ test('P7 backup validates a detached large copy while the owner serves reads and
   } finally {clearInterval(timer)}
 })
 
+test('Restored memory grants stay locked, captures stay disabled and a later withdrawal prevents re-ingestion',async t=>{
+  const {store,db,root,workspace,projectId,id}=await sample(t)
+  const {plan,identity}=await storagePlan(t)
+  const remote=await simulatedMemory(t)
+  const service=new MemoryService(store,Vault.sessionOnly(''),false)
+  t.after(()=>service.close())
+  const key=await remote.connect(service,projectId)
+  await service.admin({op:'bind',project:projectId,confirmed:true,
+    binding:{...inherited,connection:key,provider:'gbrain',capture:true,captureSummaries:true,hubEditors:true}})
+  const scope={project:projectId,chats:[id],paths:{},unambiguous:false,messages:true,
+    assistants:false,summaries:false,memories:false}
+  const run=await service.history.analyze(scope)
+  const permit={op:'run',action:'start',id:run.id,confirmed:true} as const
+  await service.admin(permit)
+  const ref=String(db.prepare('SELECT credentialRef FROM memory_connections').get()!.credentialRef)
+  const receipt=await snapshot(db,root,plan)
+  await service.sync.tick()
+  const record=service.history.records({project:projectId,offset:0}).records[0]!
+  await service.admin({op:'withdraw',connection:key,id:record.id,confirmed:true})
+  await service.sync.tick()
+  assert.equal(remote.pages.size,0)
+  const before=remote.state.requests
+  const target=await localLease(t)
+  await restore(target,join(plan.destination,receipt.file),receipt.digest,identity,deletionLedger(db))
+  assert.equal(readFileSync(target.file).includes(remote.secret),false)
+  assert.equal(readFileSync(target.file).includes(ref),false)
+  activate(target,'standalone',workspace,true,{isolated:'I isolated the missing owner '+workspace})
+  const restored=target.open('standalone')
+  const next=new MemoryService(restored,Vault.sessionOnly(''),false)
+  t.after(()=>next.close())
+  const settings=await next.admin({op:'status'})
+  assert.equal(settings.connections[0]?.state,'locked')
+  assert.equal(settings.runs[0]?.state,'paused')
+  assert.equal(settings.bindings[projectId]?.capture,false)
+  assert.equal(settings.bindings[projectId]?.captureSummaries,false)
+  assert.equal(settings.bindings[projectId]?.hubEditors,false)
+  await next.sync.tick()
+  assert.equal(remote.state.requests,before)
+  await next.admin({op:'unlock',id:key,secret:remote.secret,confirmed:true})
+  const unlocked=remote.state.requests
+  await next.admin({...permit,action:'resume'})
+  await next.sync.tick()
+  assert.equal((await next.history.analyze(scope)).summary.eligible,0)
+  assert.equal(remote.state.requests,unlocked)
+  assert.deepEqual(restored.read(id),store.read(id))
+})
+
 test('Snapshots restore imported history, folders, Recovery links, attachment bytes and owner summaries',async t=>{
   const {store,db,root,workspace,projectId}=await sample(t)
   const {plan,identity}=await storagePlan(t)
@@ -301,11 +352,14 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
   const header=JSON.parse(clear.subarray(0,split).toString())
   const source=join(temporaryRoot(t),archiveFile)
   writeFileSync(source,clear.subarray(split+1))
-  for(const schema of [13,12,11,10]){
+  for(const schema of [14,13,12,11,10]){
     let before
     {
       using legacy=new DatabaseSync(source)
-      legacy.exec(schema===13?
+      legacy.exec(schema===14?
+        `DROP TABLE memory_sync_jobs; DROP TABLE memory_sync_runs; DROP TABLE memory_projections;
+        DROP TABLE memory_bindings; DROP TABLE memory_connections; DROP TABLE memory_withdrawals;
+        PRAGMA user_version=14`:schema===13?
         `DROP TRIGGER restrict_summary; DROP TRIGGER forget_summary; DROP TRIGGER revoke_summaries;
         DROP TABLE context_summaries; PRAGMA user_version=13`:schema===12?
         `DROP TRIGGER valid_parent; DROP TRIGGER active_answer; DROP TRIGGER remove_recovery_index;
@@ -318,6 +372,7 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
         'DROP TABLE run_preferences; DROP TABLE service_rules; DROP TABLE tool_revision; PRAGMA user_version=11':
         'DROP TABLE runtime_runs; PRAGMA user_version=10')
       verifyDatabase(legacy,schema)
+      assert.deepEqual(deletionLedger(legacy).withdrawals,[])
       before=counts(legacy,schema)
     }
     const raw=readFileSync(source)
@@ -330,7 +385,8 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
     const destination=await localLease(t)
     const result=await restore(destination,old,digest,identity)
     assert.equal(result.counts.answer_files,schema>=12?before.answer_files:0)
-    assert.equal(result.counts.context_summaries,0)
+    assert.equal(result.counts.context_summaries,schema>=14?before.context_summaries:0)
+    assert.equal(result.counts.memory_connections,0)
     assert.equal(result.counts.messages,before.messages)
     destination.inspect(copy=>verifyDatabase(copy))
     assert.equal(await checksum(old),digest)

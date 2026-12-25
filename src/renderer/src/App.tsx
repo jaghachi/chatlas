@@ -12,7 +12,7 @@ import { ArrowLeft, ArrowRight, GitFork, History, Layers, PanelLeft, Plus, Workf
 import { isOpen, type Message, type Preview, type TurnRequest, issues } from '../../core/contracts'
 import { ancestry } from '../../core/conversations'
 import { useWorkspace } from './workspace'
-import type { RecallOptions } from '../../core/library'
+import type { ExternalPin, RecallOptions } from '../../core/library'
 import { refOf, type CardRevision } from '../../core/graph'
 import { useLibrary } from './components/useLibrary'
 import { LibraryDialog } from './components/LibraryDialog'
@@ -26,6 +26,7 @@ import Sidebar from './components/Sidebar'
 import Composer from './components/Composer'
 import { useBudget } from './components/ContextMeter'
 import { DecisionDialog } from './components/DecisionDialog'
+import { Modal } from './components/Controls'
 import { PreviewDialog } from './components/PreviewDialog'
 import Tree, { DraftContent } from './components/Tree'
 import { FloatingEnvironment } from './components/FloatingPrompt'
@@ -36,6 +37,14 @@ import { FirstConnection, Settings } from './components/Settings'
 function App() {
   const workspace = useWorkspace()
   const { snapshot, issue, submit, preview, closePreview, working, profileId, open, select, saveView } = workspace
+  const failure=workspace.memoryFailure
+  function dismissFailure(){workspace.setIssue(null);workspace.setMemoryFailure(undefined)}
+  function retryMemory(without:boolean) {
+    if(!failure)return
+    const {reuse:_stamp,...options}=failure.request.recall??{}
+    dismissFailure()
+    void send({...failure.request,recall:without?{...options,external:[],skipExternal:true}:options},'preview')
+  }
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem('chatvas.theme')
     return saved && Object.hasOwn(themes, saved) ? saved as Theme : 'light'
@@ -44,7 +53,7 @@ function App() {
   const [timeline, setTimeline] = useState(false)
   const [overlay, setOverlay] = useState(false)
   const [tree, setTree] = useState(true)
-  const [showSettings, setShowSettings] = useState(false)
+  const [showSettings, setShowSettings] = useState<boolean|'memory'>(false)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [runsInFlight,track]=useState<Record<string,{scope:string;key:string;answer:string;text:string;target:string|null}>>({})
   const [history, setHistory] = useState<{ id: string; back: string[]; next: string[] }>({ id: '', back: [], next: [] })
@@ -78,7 +87,15 @@ function App() {
   const discussion=useDiscussion(library)
   const [recalls,setRecalls] = useState<Record<string,RecallOptions>>({})
   const project = library.info?.projects.find(p => p.id===library.active)
+  const memory=library.info?.activeMemory
+  const automatic=memory?.automatic??project?.recall
   const recall = recalls[scope]
+  const pins=recall?.external??[]
+  function pin(ref:ExternalPin){
+    const filtered=pins.filter(p=>p.id!==ref.id)
+    const remove=pins.some(p=>p.id===ref.id && p.revision===ref.revision)
+    setRecall({...recall,disabled:false,external:remove?filtered:[...filtered,ref],exclude:recall?.exclude?.filter(id=>id!==ref.id)})
+  }
   function setRecall(options?:RecallOptions) {
     setRecalls(previous => {
       const next = { ...previous }
@@ -237,7 +254,7 @@ function App() {
         <button className="tree-switch" title="Timeline (Ctrl+Shift+T)" aria-label="Timeline" aria-pressed={timeline}
           onClick={() => { setTree(true); setTimeline(!timeline) }}><History/><span className="optional-label">Timeline</span></button>
         <button className="tree-switch memory-launch" aria-label="Memory map" title="Memory map"
-          onClick={() => library.showMap({ tab:'Project' })}><BrainCircuit/><span className="optional-label">Memory map</span></button>
+          onClick={() => library.showMap({ tab:memory?.provider==='gbrain'?'Knowledge':'Project' })}><BrainCircuit/><span className="optional-label">Memory map</span></button>
         <button className="icon" title="Show context connections" aria-label="Context connections" aria-pressed={overlay}
           onClick={() => setOverlay(!overlay)}><Workflow/></button>
         {!!snapshot.messages.length && <button className="tree-switch" onClick={() => { if (tree) setTimeline(false); setTree(!tree) }}
@@ -252,7 +269,7 @@ function App() {
           onClick={() => setShowSettings(true)}><SettingsIcon/></button>
       </header>
       <FloatingEnvironment value={{org,send,openSettings:()=>setShowSettings(true)}}>
-      <DraftContent value={<Composer unresolved={canvas.main.unresolved} recallActive={project?.recall ? project.revision : undefined} org={org} input={input} workspace={workspace} request={request} retry={!!retry}
+      <DraftContent value={<Composer unresolved={canvas.main.unresolved} recallActive={automatic ? project?.revision : undefined} org={org} input={input} workspace={workspace} request={request} retry={!!retry}
         budget={inspection?.ok ? inspection.value : undefined} budgetIssue={budgetIssue}
         openSettings={() => setShowSettings(true)}
         setText={text => editing ? setDrafts(previous => ({ ...previous, [key]: text })) : canvas.drafts.changeEntry(draftId,{text})}
@@ -261,9 +278,13 @@ function App() {
           action={action} instructions={!!tuning.instructions}/>
         <Attachments canvas={canvas} draft={canvas.main}/>
         <AgentBadge/>
-        {!!project?.recall && <div className="recall-toggle"><label title={project.name}>
-          <input type="checkbox" checked={!recall?.disabled} disabled={working} onChange={() => setRecall(recall?.disabled ? {} : { disabled:true })}/>
-          Recall · {project.name}</label><button onClick={() => library.showMap({tab:'Draft'})}>Map draft</button>
+        {project && (automatic||memory?.provider==='gbrain'||!!pins.length) && <div className="recall-toggle">
+          {(automatic||memory?.capture) && <label title={memory?.capture?'Allow this prompt to be captured after a completed main-path reply':project.name}>
+          <input type="checkbox" checked={!recall?.disabled} disabled={working} onChange={() => setRecall({...recall,disabled:!recall?.disabled})}/>
+          {memory?.capture?automatic?'Recall and capture':'Capture':'Recall'} · {project.name}</label>}
+          {memory?.provider==='gbrain' && <button title={memory.destinations.join(', ')} onClick={()=>setShowSettings('memory')}>GBrain · {memory.online}</button>}
+          {!!pins.length && <button onClick={()=>setRecall({...recall,external:[]})}>Clear {pins.length} memory pins</button>}
+          <button onClick={() => library.showMap({tab:'Draft'})}>Map draft</button>
           <button onClick={() => library.open('Memory')}>Memory</button></div>}
       </Composer>}>
         <Tree key={id} work={canvas} timeline={timeline} graph={snapshot.graph} hideTimeline={() => setTimeline(false)}
@@ -276,27 +297,39 @@ function App() {
       </DraftContent></FloatingEnvironment>
     </main>
     {browser.open && <BrowserPanel chat={id} messages={snapshot.messages} selected={selectedId} run={mainRun} close={browser.close}/>}
-    {library.tab && <LibraryDialog library={library}/>}
+    {library.tab && <LibraryDialog library={library} pins={pins} pin={pin}/>}
     <CanvasDialog library={library} canvas={canvas} workspace={workspace} org={org} request={request} root={root}/>
     {!workspace.prefs.provider && <FirstConnection workspace={workspace}/>}
     {discussion.view && <DebateDialog actions={discussion.actions} view={discussion.view} library={library} agents={agents} org={org}/>}
     {agents.show && <AgentsDialog agents={agents} library={library} used={answerId=>used(request,answerId)}/>}
     {workspace.host?.mode==='standalone' && <DecisionDialog/>}
     {tools.view && <ToolsDialog library={library} view={tools.view} version={tools.version} open={tools.open}/>}
-    {showSettings && <Settings workspace={workspace} tools={()=>tools.open({ tab:'Access' })} org={org} data={() => library.open('Import')} close={() => setShowSettings(false)}/>}
+    {showSettings && <Settings workspace={workspace} library={library} memory={showSettings==='memory'}
+      tools={()=>tools.open({ tab:'Access' })} org={org} data={() => library.open('Import')} close={() => setShowSettings(false)}/>}
+    {failure && failure.request.conversationId===id && <Modal className="first-provider" label="Check memory connection" close={dismissFailure}>
+      <h2>Check memory connection</h2><p role="alert">{issues[failure.issue]}</p>
+      <p>Your draft is intact. Continue without external results, pins or automatic capture for this turn, or change the provider in Memory settings.</p>
+      <div className="settings-actions">
+        <button className="primary" onClick={()=>retryMemory(false)}>Retry</button>
+        <button onClick={()=>retryMemory(true)}>Continue without external memory</button>
+        <button onClick={()=>{dismissFailure();setShowSettings('memory')}}>Memory settings</button>
+        <button onClick={dismissFailure}>Back to draft</button>
+      </div>
+    </Modal>}
     {preview && <PreviewDialog key={preview.data.stamp} preview={preview.data} messages={snapshot.messages}
       map={() => library.showMap({tab:'Preview'})}
       options={preview.request.recall} locate={source => { closePreview(); library.locate(source) }}
       correct={source => { closePreview(); library.open('Memory',source) }}
       revise={options => {
-        closePreview()
-        setRecall(options)
+        if(!options.reuse)closePreview()
+        const {reuse:_stamp,...selection}=options
+        setRecall(selection)
         void send({ ...preview.request,recall:options },'preview')
       }}
       close={closePreview} update={workspace.updatePreview}
       disabled={!!snapshot.live || working} send={() => void send(preview.request, 'send', preview.data)}/>}
     {library.map && <MemoryMap key={id + '/' + library.active + '/' + (project?.revision ?? '')}
-      library={library} view={library.map} snapshot={snapshot} preview={preview?.data}
+      library={library} view={library.map} snapshot={snapshot} preview={preview?.data} pins={pins} pin={pin}
       request={mainRun.request ?? agents.estimate} projectOnly={!mainRun.enabled && agents.active?.identity.memory==='project'}
       budget={mainRun.enabled ? (mainRun.ready ? mainRun.budget : undefined) : inspection?.ok ? inspection.value : undefined}/>}
   </div></ActivityContext></AgentContext></DiscussionContext></RunContext>

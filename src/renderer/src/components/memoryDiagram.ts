@@ -52,6 +52,12 @@ export function recallRows(plan:RecallPlan|undefined,info:MemoryMapInfo):MapRow[
   const memories=new Map(info.memories.map(m=>[m.id,m]))
   return (plan?.included ?? []).map(e=>{
     const s=e.source
+    if(s.kind==='external') {
+      const origin=s.origin && titles.has(s.origin.conversationId) ? s.origin : undefined
+      return {id:s.id,origin:origin?.conversationId ?? s.connection,from:origin ? titles.get(origin.conversationId)! : s.provider+' · '+s.sourceId,
+        label:e.label,kind:'memory',text:e.text,note:s.object+' · ~'+e.estimate.toLocaleString()+' tokens',
+        reason:[e.reason,s.provenance,s.trust,s.validity].filter(Boolean).join(' · '),links:origin?[origin]:[]}
+    }
     const saved=memories.get(s.id)
     const personal=s.kind==='memory' && e.label.startsWith('Personal ')
     const label=s.kind==='memory'?e.label:s.kind==='message'?'Chat excerpt':'Attached source'

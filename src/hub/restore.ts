@@ -7,7 +7,7 @@ import { check } from '../core/errors'
 import { indexMessages } from '../core/conversations'
 import type { Message } from '../core/contracts'
 import { migrate } from '../main/storage/schema'
-import { schemaVersion,verifyDatabase } from '../main/storage/migrations'
+import { schemaVersion,verifyDatabase,versionOf } from '../main/storage/migrations'
 import { Lease, archiveFile, canary, ownerRow, probeWorkspace, reservationFile } from '../main/workspace'
 import { Library } from '../main/storage/library'
 import { prepareSearch } from '../main/storage/librarySchema'
@@ -25,7 +25,8 @@ export function reserve(lease:Lease) {
 
 export function deletionLedger(db:DatabaseSync) {
   return { workspace:ownerRow(db).workspace,rows:db.prepare('SELECT kind,id,at FROM deletion_log').all(),
-    erased:db.prepare('SELECT * FROM erased_sources').all(),forgotten:db.prepare('SELECT id FROM forgotten').all() }
+    erased:db.prepare('SELECT * FROM erased_sources').all(),forgotten:db.prepare('SELECT id FROM forgotten').all(),
+    withdrawals:versionOf(db)>=15?db.prepare('SELECT * FROM memory_withdrawals').all():[] }
 }
 
 function reconcile(db:DatabaseSync,library:Library,ledger:ReturnType<typeof deletionLedger>) {
@@ -42,6 +43,12 @@ function reconcile(db:DatabaseSync,library:Library,ledger:ReturnType<typeof dele
   }
   for (const r of ledger.erased) db.prepare('INSERT OR IGNORE INTO erased_sources VALUES (?,?)').run(String(r.fingerprint),Number(r.at))
   for (const r of ledger.forgotten) db.prepare('INSERT OR IGNORE INTO forgotten VALUES (?)').run(String(r.id))
+  for (const r of ledger.withdrawals) {
+    db.prepare('INSERT OR IGNORE INTO memory_withdrawals VALUES (?,?,?,?,?)')
+      .run(r.connection!,r.object!,r.remoteId!,r.localId!,r.at!)
+    if(r.object!=='evidence')db.prepare("UPDATE memory_projections SET state='withdrawn' WHERE connection=? AND localId=? AND remoteId=?")
+      .run(r.connection!,r.localId!,r.remoteId!)
+  }
 }
 
 function rebuild(file:string,meta:Manifest,ledger?:ReturnType<typeof deletionLedger>) {
@@ -73,11 +80,18 @@ function rebuild(file:string,meta:Manifest,ledger?:ReturnType<typeof deletionLed
     }
   }
   db.exec('BEGIN IMMEDIATE')
+  check(!db.prepare("SELECT 1 FROM memory_connections WHERE credentialRef IS NOT NULL").get(),'storage')
+  const library=new Library(db,run=>run())
+  if (ledger) reconcile(db,library,ledger)
+  // A backup has no current authority to replay an external write. Historical
+  // runs require resume. Ambiguous deliveries and pending withdrawals wait for
+  // the owner to retry them, even after a credential is supplied.
+  db.exec(`UPDATE memory_sync_jobs SET state='cancelled' WHERE state='pending' AND run IS NULL AND kind!='withdraw';
+    UPDATE memory_sync_jobs SET state='failed',issue='memoryLocked',metadata=json_set(metadata,'$.uncertain',1),nextAt=0
+      WHERE state IN ('verify','writing') OR (state='pending' AND kind='withdraw');`)
   check(!db.prepare(`SELECT 1 FROM display_answers UNION ALL SELECT 1 FROM browser_profiles
     UNION ALL SELECT 1 FROM runtime_runs UNION ALL SELECT 1 FROM service_rules WHERE owner='ollama-web'
     OR owner LIKE 'resources/%'`).get(),'storage')
-  const library=new Library(db,run=>run())
-  if (ledger) reconcile(db,library,ledger)
   const fts=prepareSearch(db,true)
   db.exec('COMMIT')
   canary(db,meta,'quarantine')
@@ -115,8 +129,10 @@ export async function restore(lease:Lease,file:string,expected:string,identity:s
   // resides on an untrusted or changing backup destination.
   const hash=createHash('sha256')
   const stream=createReadStream(file)
-  stream.on('data',part=>hash.update(part))
-  const data=await age.decrypt(asWeb(stream)).catch(error=>{ stream.destroy();throw error })
+  async function* ciphertext() {
+    for await (const part of stream){hash.update(part);yield part}
+  }
+  const data=await age.decrypt(asWeb(ciphertext())).catch(error=>{ stream.destroy();throw error })
   const stage=privateStage(root)
   const path=join(stage,archiveFile)
   let header:Manifest|undefined

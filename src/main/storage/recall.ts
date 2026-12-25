@@ -1,13 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { inputCost } from '../../core/conversations'
+import { packEvidence, type Candidate as Ranked } from '../../core/memoryEvidence'
 import { check } from '../../core/errors'
-import { cite, quoteEvidence, unassigned, words, type Citation, type Evidence, type RecallPlan,
+import { cite, unassigned, words, type Citation, type Evidence, type RecallPlan,
   type RecallQuery, type ReadScope } from '../../core/library'
 import { fingerprint, memoryRow } from './library'
 import { ownership,privateExcerpt, requireAccess } from './policy'
 import { ftsEnabled, quote, resolveSource } from './search'
 
-interface Candidate { source:Citation; label:string; text:string; reason:string; priority:number; score:number; at:number; covered:string[] }
+type Candidate = Ranked<Citation>
 
 function rank(body:string,terms:string[]) {
   const content = body.normalize('NFKC').toLowerCase()
@@ -25,28 +25,39 @@ export const recipientKey = (recipient:string,e:Evidence) => fingerprint([recipi
 // The same lookup is used by the desktop owner and scope-limited callers.
 // Evidence is resolved at its current revision before a snippet or score can
 // be exposed. No model is involved in retrieval.
-export function recall(db:DatabaseSync,q:RecallQuery,policy:string,recipient?:string,access?:ReadScope):RecallPlan {
+export function recall(db:DatabaseSync,q:RecallQuery,policy:string,recipient?:string,access?:ReadScope,automatic=true):RecallPlan<Citation> {
+  const {candidates,seen,exclude}=nativeCandidates(db,q,access,automatic)
+  const result:RecallPlan<Citation> = { policy,included:[],omitted:[] }
+  return packEvidence(result,candidates,seen,exclude,q.room,reviewNeeded(db,q.conversationId,recipient))
+}
+
+export function reviewNeeded(db:DatabaseSync,chat:string,recipient?:string) {
+  const state=ownership(db,chat)
+  return (e:Evidence)=>!!recipient && !db.prepare('SELECT 1 FROM disclosures WHERE projectId=? AND destination=? AND revision=?')
+    .get(state.projectId,recipientKey(recipient,e),state.revision)
+}
+
+export function nativeCandidates(db:DatabaseSync,q:RecallQuery,access?:ReadScope,automatic=true) {
   const { conversationId:chat,options } = q
   const state = ownership(db,chat)
   const { projectId } = state
   const scope:ReadScope = access ?? { projectId,personal:state.personal && !q.projectOnly }
   if (access) requireAccess(db,scope,chat)
-  const result:RecallPlan = { policy,included:[],omitted:[] }
   const explicit = options?.include ?? []
-  if (options?.disabled || (!explicit.length && (!state.recall || projectId===unassigned))) return result
-  check(projectId!==unassigned && state.state!=='trash','restricted')
   const exclude = new Set(options?.exclude)
   const seen = new Set(q.represented)
+  const candidates:Candidate[] = []
+  const selection={ candidates,seen,exclude }
+  if (options?.disabled || automatic && !explicit.length && (!state.recall || projectId===unassigned)) return selection
+  if (!automatic && !explicit.length) {
+    if(q.represented.length)expandRepresented(db,seen)
+    return selection
+  }
+  check(projectId!==unassigned && state.state!=='trash','restricted')
   const forgotten = new Set(db.prepare('SELECT id FROM forgotten').all().map(r => String(r.id)))
   const scopeIds = scope.chats ? JSON.stringify(scope.chats) : null
-  const candidates:Candidate[] = []
   const terms = words(q.query)
-  if (q.represented.length) {
-    const represented = db.prepare(`WITH RECURSIVE covered(id) AS (
-      SELECT value FROM json_each(?) UNION SELECT d.sourceId FROM dependent_sources d JOIN covered c ON d.id=c.id
-    ) SELECT id FROM covered`).all(JSON.stringify(q.represented))
-    for (const r of represented) seen.add(String(r.id))
-  }
+  if (q.represented.length) expandRepresented(db,seen)
   const memories = db.prepare(`SELECT m.* FROM memory m CROSS JOIN workspace w
     WHERE m.status='accepted' AND m.id NOT IN (SELECT id FROM restricted_items)
     AND ((m.projectId=? AND m.scope='project') OR (m.scope='personal' AND ?=1))
@@ -69,7 +80,7 @@ export function recall(db:DatabaseSync,q:RecallQuery,policy:string,recipient?:st
       label:(personal ? 'Personal ' : 'Project ') + m.kind,text:m.text,reason:'Verified ' + m.kind,
       priority:m.kind==='decision' ? 1 : m.kind==='preference' ? 2:3,score,at:m.effectiveAt }
     allowedMemory.set(m.id,candidate)
-    if (state.recall && (score || m.kind==='preference')) candidates.push(candidate)
+    if (automatic && state.recall && (score || m.kind==='preference')) candidates.push(candidate)
   }
   const ids = new Set<string>()
   for (const source of explicit) {
@@ -86,7 +97,7 @@ export function recall(db:DatabaseSync,q:RecallQuery,policy:string,recipient?:st
       candidates.push({ ...row,source,reason:'Explicit reference',priority:0,score:0,at:0,covered:[] })
     }
   }
-  if (state.recall && terms.length) {
+  if (automatic && state.recall && terms.length) {
     const long = terms.filter(t => Array.from(t).length>=3)
     const indexed = long.length===terms.length && ftsEnabled(db)
     const match = indexed ? 's.seq IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?)' :
@@ -113,28 +124,12 @@ export function recall(db:DatabaseSync,q:RecallQuery,policy:string,recipient?:st
         text:text.slice(start,end).toWellFormed(),score,covered:[] })
     }
   }
-  const required = candidates.filter(c => !c.priority)
-  const optional = candidates.filter(c => c.priority).sort((a,b) => a.priority-b.priority || b.score-a.score ||
-    b.at-a.at || a.source.id.localeCompare(b.source.id))
-  let remaining = q.room
-  for (const row of [...required,...optional]) {
-    const { source,label,text,reason,priority,covered } = row
-    const id = source.id
-    let omission = seen.has(id) || covered.some(key => seen.has(key)) ? 'Already represented' :
-      priority && exclude.has(id) ? 'Excluded' : priority && result.included.length>=8 ? 'Recall limit' : ''
-    const e:Evidence = { source,label,text,reason,estimate:0,required:!priority }
-    e.estimate = inputCost(quoteEvidence(e))
-    if (!omission && e.estimate>remaining) {
-      check(priority,'budget')
-      omission = 'Input budget'
-    }
-    if (omission) { result.omitted.push({ id,reason:omission }); continue }
-    remaining -= e.estimate
-    result.included.push(e)
-    seen.add(id)
-    for (const origin of covered) seen.add(origin)
-    if (recipient && !db.prepare('SELECT 1 FROM disclosures WHERE projectId=? AND destination=? AND revision=?')
-      .get(projectId,recipientKey(recipient,e),state.revision)) result.review = true
-  }
-  return result
+  return selection
+}
+
+function expandRepresented(db:DatabaseSync,seen:Set<string>) {
+  const represented = db.prepare(`WITH RECURSIVE covered(id) AS (
+    SELECT value FROM json_each(?) UNION SELECT d.sourceId FROM dependent_sources d JOIN covered c ON d.id=c.id
+  ) SELECT id FROM covered`).all(JSON.stringify([...seen]))
+  for (const r of represented) seen.add(String(r.id))
 }

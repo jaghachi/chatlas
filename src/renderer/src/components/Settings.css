@@ -14,9 +14,9 @@
 .provider-choices input { accent-color: var(--accent); width: 16px; height: 16px; }
 .provider-choices svg { width: 21px; }
 .first-provider .primary { min-height: 40px; }
-.preferences { max-height: min(90vh, 788px); width: min(92vw, 632px); }
+.preferences { max-height: min(90vh, 788px); width: min(92vw, 702px); }
 .preferences > nav {
-  display: flex; gap: 5px; background: var(--sidebar); padding: 10px 20px; border-bottom: var(--line);
+  display: flex; flex-wrap:wrap; gap: 5px; background: var(--sidebar); padding: 10px 20px; border-bottom: var(--line);
 }
 .preferences > nav button { flex: 1 0 auto; padding: 0 8px; min-height: 34px; border: 1px solid transparent; }
 .preferences > nav button[aria-pressed=true] { background: var(--raised); border: var(--line); color: var(--accent); box-shadow: var(--shadow); }

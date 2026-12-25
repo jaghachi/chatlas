@@ -1,0 +1,298 @@
+import { randomUUID } from 'node:crypto'
+import { check, Fault, publicIssue } from '../../core/errors'
+import type { Issue } from '../../core/contracts'
+import type { MemoryResult } from '../../core/memory'
+import type { SQLiteStore } from '../storage'
+import { fingerprint } from '../storage/library'
+import { activeChat, hiddenEvidence, loadPayload, projection, queueWithdrawal, replacingSummary, suppress, validSources, wasWithdrawn, withdrawProjection,
+  type Job, type Meta, type Projection, type SourceKind } from '../storage/memorySync'
+import type { Mutation, Receipt } from './provider'
+import type { MemorySettingsStore } from './settings'
+import { bindings,liveBinding } from '../storage/memoryScope'
+import type { GBrainMemory } from './gbrain'
+
+interface Manual {
+  connection:string;chat:string;project:string;localId:string
+  mutation:Mutation;meta:Meta
+  incoming?:{kind:string;text:string;source:string}
+}
+const keyOf=(job:Pick<Job,'connection'|'localId'>)=>job.connection+'/'+job.localId
+const sourceKey=(j:Job)=>({chat:j.chat,project:j.project,localId:j.localId,kind:j.kind as SourceKind})
+const statusOf=(r:Receipt)=>r.state==='duplicate'?'duplicate':r.state==='review'?'review':
+  r.state==='skipped'?'skipped':r.state==='withdrawn'?'withdrawn':r.index==='embedded'?'indexed':'committed'
+
+// One worker per workspace lease. A lease change can leave an ambiguous HTTP
+// outcome. Reconcile the original request ID before considering another write.
+export class MemorySync {
+  private readonly running=new Set<string>()
+  private timer?:NodeJS.Timeout
+  private closed=false
+  private get db(){return this.store.library.db}
+  constructor(private store:SQLiteStore,private settings:MemorySettingsStore,private automatic=true){
+    this.db.exec(`UPDATE memory_sync_jobs SET state='verify' WHERE state='writing';
+      DELETE FROM memory_sync_runs WHERE state='building';`)
+    this.schedule()
+  }
+  close(){this.closed=true;clearTimeout(this.timer)}
+  private schedule(delay=1500){
+    if(this.closed||!this.automatic)return
+    clearTimeout(this.timer)
+    this.timer=setTimeout(()=>{void this.tick().catch(()=>this.schedule())},delay).unref()
+  }
+  private job(id:string){return this.db.prepare('SELECT * FROM memory_sync_jobs WHERE id=?').get(id) as unknown as Job|undefined}
+  private permitted(job:Job){
+    if(this.closed || !liveBinding(this.db,job.project,job.connection)||!this.settings.ready(job.connection))return false
+    const meta:Meta=JSON.parse(job.metadata)
+    if(meta.automatic && job.state!=='verify'){
+      const {rule}=bindings(this.db,job.project)
+      if(!(job.kind==='summary'?rule.captureSummaries:rule.capture))return false
+    }
+    if(job.run && job.state!=='verify'){
+      const run=this.db.prepare('SELECT state FROM memory_sync_runs WHERE id=?').get(job.run)
+      if(run?.state!=='running')return false
+    }
+    return true
+  }
+  async tick(){
+    if(this.closed)return
+    const jobs:Promise<unknown>[]=[]
+    if(!this.db.prepare("SELECT 1 FROM memory_sync_jobs WHERE state IN ('pending','verify') AND nextAt<=? LIMIT 1").get(Date.now())){
+      this.finishRuns()
+      this.schedule()
+      return
+    }
+    const destinations=this.settings.info().connections.filter(c=>c.state!=='locked').map(c=>c.id)
+    const eligible=this.db.prepare("SELECT scope FROM memory_bindings WHERE scope!='workspace'").all().flatMap(row=>{
+      const project=String(row.scope)
+      const config=bindings(this.db,project)
+      if(config.provider!=='gbrain')return []
+      return [config.rule.connection,config.rule.personal].flatMap(connection=>connection && destinations.includes(connection) &&
+        liveBinding(this.db,project,connection)?[{project,connection,capture:config.rule.capture,
+          summaries:!!config.rule.captureSummaries}]:[])
+    })
+    if(!eligible.length){this.schedule();return}
+    const pending=this.db.prepare(`SELECT j.* FROM json_each(?) e JOIN memory_sync_jobs j
+      ON j.connection=json_extract(e.value,'$.connection') AND j.project=json_extract(e.value,'$.project')
+      LEFT JOIN memory_sync_runs r ON r.id=j.run
+      WHERE j.state IN ('pending','verify') AND j.nextAt<=? AND (j.run IS NULL OR r.state='running' OR j.state='verify')
+      AND (j.state='verify' OR NOT coalesce(json_extract(j.metadata,'$.automatic'),0) OR
+        CASE WHEN j.kind='summary' THEN json_extract(e.value,'$.summaries') ELSE json_extract(e.value,'$.capture') END)
+      AND NOT EXISTS (SELECT 1 FROM memory_sync_jobs earlier WHERE earlier.localId=j.localId
+        AND earlier.connection=j.connection AND earlier.state IN ('verify','writing') AND earlier.rowid<j.rowid)
+      ORDER BY j.kind='withdraw' DESC,j.state='verify' DESC,j.createdAt,j.rowid LIMIT 16`)
+    for(const row of pending.all(JSON.stringify(eligible),Date.now())){
+      if(this.running.size>=2)break
+      const job=row as unknown as Job
+      if(!this.running.has(keyOf(job)) && this.permitted(job))jobs.push(this.execute(job))
+    }
+    await Promise.allSettled(jobs)
+    if(this.closed)return
+    this.finishRuns()
+    this.schedule(jobs.length?30:1500)
+  }
+  private finishRuns(){
+    if(!this.db.prepare("SELECT 1 FROM memory_sync_runs WHERE state='running' LIMIT 1").get())return
+    this.db.exec(`UPDATE memory_sync_runs SET state='complete' WHERE state='running' AND NOT EXISTS
+      (SELECT 1 FROM memory_sync_jobs j WHERE j.run=memory_sync_runs.id AND j.state IN ('pending','writing','verify'))`)
+  }
+  retry(id:string){
+    const job=this.job(id)
+    check(job&&['failed','verify','conflict'].includes(job.state),'changed')
+    check(this.permitted({...job,state:'verify'}),'memoryLocked')
+    if(job.run){
+      const state=this.db.prepare('SELECT state FROM memory_sync_runs WHERE id=?').get(job.run)?.state
+      check(state==='running'||state==='complete','changed')
+      if(state==='complete')this.db.prepare("UPDATE memory_sync_runs SET state='running' WHERE id=?").run(job.run)
+    }
+    const verify=job.kind==='manual'||job.state==='verify'||job.state==='conflict'||JSON.parse(job.metadata).uncertain
+    this.db.prepare('UPDATE memory_sync_jobs SET state=?,attempts=0,issue=NULL,nextAt=0 WHERE id=?')
+      .run(verify?'verify':'pending',id)
+  }
+  private set(id:string,state:string,issue?:Issue,delay=0){
+    if(this.closed)return
+    this.db.prepare('UPDATE memory_sync_jobs SET state=?,issue=?,nextAt=? WHERE id=?').run(state,issue??null,Date.now()+delay,id)
+  }
+  async manual(input:Manual,brain:GBrainMemory,signal:AbortSignal):Promise<MemoryResult>{
+    const {connection,chat,project,localId,mutation}=input
+    const hash=fingerprint(mutation)
+    const intent=fingerprint([mutation.op==='remember'?{...mutation,provenance:undefined}:mutation,input.meta.citations])
+    const metadata:Meta={...input.meta,operation:mutation.op,outboundHash:hash,intent}
+    const key=keyOf(input)
+    check(!this.running.has(key),'busy')
+    const id=this.store.atomic(db=>{
+      // Do not turn a lost response into a second independently editable fact.
+      check(!db.prepare(`SELECT 1 FROM memory_sync_jobs WHERE connection=? AND chat=? AND kind='manual'
+        AND json_extract(metadata,'$.intent')=? AND (state IN ('writing','verify') OR
+          (state IN ('failed','conflict') AND issue!='memoryReceiptMissing'))`).get(connection,chat,intent),'memoryPending')
+      const target=metadata.replaces??metadata.remoteId
+      if(target){
+        check(!db.prepare("SELECT 1 FROM memory_withdrawals WHERE connection=? AND object='fact' AND remoteId=?")
+          .get(connection,target),'memoryConflict')
+        suppress(db,connection,'fact',target,localId)
+        db.prepare(`UPDATE memory_projections SET state='withdrawing' WHERE connection=? AND remoteId=?
+          AND kind IN ('manual','memory') AND state='active'`).run(connection,target)
+      }
+      if(mutation.op==='forget'){
+        if(input.incoming){
+          // Keep a staged, unindexed Native row through an uncertain outcome.
+          // Only the remote withdrawal receipt can make this memory editable.
+          const {kind,text,source}=input.incoming
+          db.prepare("INSERT INTO memory VALUES (?,1,?,?,?,?,?,?,'[]',?,'incoming',NULL)").run(localId,project,chat,
+            'GBrain · '+source+' · '+mutation.id,metadata.personal?'personal':'project',kind,text,Date.now())
+        }
+        return queueWithdrawal(db,{connection,project,chat,localId,hash},metadata)
+      }
+      const id=randomUUID()
+      db.prepare(`INSERT INTO memory_sync_jobs(id,connection,chat,project,localId,kind,hash,metadata,state,createdAt)
+        VALUES (?,?,?,?,?,'manual',?,?,'writing',?)`).run(id,connection,chat,project,localId,hash,JSON.stringify(metadata),Date.now())
+      return id
+    })
+    const j=this.job(id)!
+    this.running.add(key)
+    try{
+      this.set(id,'writing')
+      const result=await brain.mutate({...mutation,requestId:id},signal)
+      return this.finish(j,result)
+    }catch(error){
+      this.fail(j,error,true)
+      throw error
+    }finally{this.running.delete(key)}
+  }
+  private command(j:Job,meta:Meta):Mutation|undefined {
+    if(j.kind==='withdraw'){
+      check(meta.remoteId,'storage')
+      if(meta.incoming && (!activeChat(this.db,j.chat,j.project) ||
+        !this.db.prepare("SELECT 1 FROM memory WHERE id=? AND status='incoming'").get(j.localId)))return
+      return meta.object==='fact'?{op:'forget',id:meta.remoteId}:
+        {op:'delete',slug:meta.remoteId,revision:meta.revision!}
+    }
+    if(j.kind==='manual'||wasWithdrawn(this.db,j.connection,j.localId)||
+      j.kind==='summary' && hiddenEvidence(this.db,j.connection,j.localId,meta.dependencies))return
+    const payload=loadPayload(this.db,sourceKey(j),meta)
+    if(!payload || payload.hash!==j.hash || meta.cancelled)return
+    const prev=projection(this.db,j.connection,j.localId)
+    if(prev && (prev.hash===j.hash||!prev.owned||prev.transferred||prev.state!=='active'))return
+    const mutation=payload.mutation
+    if(prev && mutation.op==='page')mutation.expected=prev.revision
+    if(prev && mutation.op==='remember')mutation.replaces=prev.remoteId
+    return mutation
+  }
+  async execute(j:Job):Promise<MemoryResult>{
+    const key=keyOf(j)
+    check(!this.running.has(key) && this.permitted(j),'busy')
+    this.running.add(key)
+    let sent=j.state==='verify'
+    const guard=()=>{
+      check(!this.closed && this.permitted(j),'memoryLocked')
+      const row=this.job(j.id)
+      check(row && row.state!=='skipped' && row.state!=='cancelled','changed')
+      if(!sent && j.kind!=='withdraw')check(activeChat(this.db,j.chat,j.project),'changed')
+    }
+    try{
+      const meta:Meta=JSON.parse(j.metadata)
+      let mutation:Mutation|undefined=sent?{op:'receipt'}:this.command(j,meta)
+      if(!mutation){this.set(j.id,'skipped');return {state:'skipped'}}
+      const hash=fingerprint(mutation)
+      if(!sent && meta.outboundHash)check(meta.outboundHash===hash,'memoryConflict')
+      this.db.prepare("UPDATE memory_sync_jobs SET state='writing',attempts=attempts+1 WHERE id=?").run(j.id)
+      const result=await this.settings.use(j.connection,guard,async(brain,signal)=>{
+        if(!sent){
+          const current=this.command(j,meta)
+          check(current && fingerprint(current)===hash,'changed')
+          const caps=brain.capabilities()
+          if(current.op==='page'||current.op==='delete')check(caps.synchronization==='enabled','memoryCapability')
+          if(current.op==='remember')check(caps.writes==='enabled' && (!current.replaces||caps.corrections==='enabled'),'memoryCapability')
+          if(current.op==='forget')check(caps.withdrawals==='enabled','memoryCapability')
+          const next={...meta,outboundHash:hash,operation:current.op,
+            ...(current.op==='remember'&&current.replaces && {replaces:current.replaces})}
+          this.db.prepare('UPDATE memory_sync_jobs SET metadata=? WHERE id=?').run(JSON.stringify(next),j.id)
+          sent=true
+        }
+        return brain.mutate({...mutation,requestId:j.id},signal)
+      })
+      return this.finish(j,result)
+    }catch(error){
+      this.fail(j,error,sent)
+      return {state:'pending'}
+    }finally{this.running.delete(key)}
+  }
+  private fail(j:Job,error:unknown,sent:boolean){
+    if(this.closed)return
+    const state=this.job(j.id)?.state
+    if(state==='cancelled'||state==='skipped')return
+    const issue=publicIssue(error,'memoryUnavailable')
+    if(sent)this.db.prepare("UPDATE memory_sync_jobs SET metadata=json_set(metadata,'$.uncertain',1) WHERE id=?").run(j.id)
+    if(issue==='memoryReceiptMissing'){
+      // Retry reproducible writes only, with the same payload and request ID.
+      // A manual fact's text is deliberately absent from the job log.
+      if(j.run && this.db.prepare("SELECT 1 FROM memory_sync_runs WHERE id=? AND state='cancelled'").get(j.run))
+        this.set(j.id,'cancelled')
+      else if(j.kind==='manual'||j.attempts>=5)this.set(j.id,'failed',issue)
+      else this.set(j.id,'pending',issue,2000)
+    }else if(issue==='memoryConflict'){
+      this.set(j.id,'conflict',issue)
+    }else if(!sent && issue==='changed'){
+      this.set(j.id,'skipped')
+    }else if(j.attempts>=5 || ['memoryCapability','memoryScope','restricted'].includes(issue)){
+      this.set(j.id,'failed',issue)
+    }else this.set(j.id,sent?'verify':'pending',issue,Math.min(120000,2000*2**j.attempts))
+  }
+  private finish(original:Job,result:Receipt):MemoryResult{
+    if(this.closed)throw new Fault('memoryPending')
+    const j=this.job(original.id)!
+    if(result.state==='pending'){
+      this.set(j.id,'verify','memoryPending',Math.max(1000,Math.min(120000,result.retryMs??3000)))
+      return {state:'pending'}
+    }
+    return this.store.atomic(db=>{
+      const meta:Meta=JSON.parse(j.metadata)
+      const id=result.id
+      if(result.state==='saved'||result.state==='duplicate'){
+        if(meta.operation!=='extract'){
+          check(id && j.kind!=='withdraw','memoryConflict')
+          if(meta.operation==='page'){
+            check(result.revision && id===['chatlas',String(db.prepare('SELECT workspaceId FROM owner_state').get()!.workspaceId),
+              'conversations',j.chat,j.kind+'s',j.localId].join('/'),'memoryConflict')
+          }
+          if(meta.replaces){
+            check(result.superseded===meta.replaces,'memoryConflict')
+            suppress(db,j.connection,'fact',meta.replaces,j.localId)
+            db.prepare("UPDATE memory_projections SET state='withdrawn' WHERE connection=? AND kind IN ('manual','memory') AND remoteId=?")
+              .run(j.connection,meta.replaces)
+          }
+          const owned=+(result.state!=='duplicate')
+          const record:Projection={connection:j.connection,localId:j.localId,chat:j.chat,project:j.project,kind:j.kind,
+            remoteId:id,revision:result.revision??'',hash:j.hash,remoteHash:meta.outboundHash??j.hash,owned,
+            transferred:+!!meta.transfer,state:'active',metadata:JSON.stringify({...meta,index:result.index})}
+          db.prepare(`INSERT OR REPLACE INTO memory_projections(connection,localId,chat,project,kind,remoteId,revision,hash,
+            remoteHash,owned,transferred,state,metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(record.connection,record.localId,
+            record.chat,record.project,record.kind,record.remoteId,record.revision,record.hash,record.remoteHash,record.owned,
+            record.transferred,record.state,record.metadata)
+          const payload=j.kind!=='manual'?loadPayload(db,sourceKey(j),meta):undefined
+          const stale=meta.cancelled || !activeChat(db,j.chat,j.project) ||
+            meta.citations && !validSources(db,meta.citations,j.project) ||
+            j.kind!=='manual' && (wasWithdrawn(db,j.connection,j.localId) ||
+              payload?.hash!==j.hash && !replacingSummary(db,record,payload))
+          if(stale)withdrawProjection(db,record)
+          else if(meta.transfer && j.kind==='memory'){
+            db.prepare("UPDATE memory SET status='transferred' WHERE id=? AND status='accepted'").run(j.localId)
+            db.prepare('UPDATE projects SET revision=revision+1 WHERE id=? OR ?').run(j.project,+!!meta.personal)
+          }
+        }
+      }else if(result.state==='withdrawn'){
+        check(id && id===meta.remoteId,'memoryConflict')
+        suppress(db,j.connection,meta.object??'fact',id,j.localId)
+        db.prepare("UPDATE memory_projections SET state='withdrawn' WHERE connection=? AND remoteId=?").run(j.connection,id)
+        if(meta.incoming){
+          db.prepare(`INSERT OR REPLACE INTO memory SELECT id,revision,projectId,conversationId,owner,scope,kind,text,sources,
+            effectiveAt,?,previous FROM memory WHERE id=? AND status='incoming'`)
+            .run(activeChat(db,j.chat,j.project)?'accepted':'review',j.localId)
+          if(original.state!=='pending')
+            db.prepare('UPDATE projects SET revision=revision+1 WHERE id=? OR ?').run(j.project,+!!meta.personal)
+        }
+      }
+      this.set(j.id,statusOf(result))
+      return {state:result.state,...(id&&{id})}
+    })
+  }
+}

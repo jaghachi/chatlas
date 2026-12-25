@@ -32,7 +32,8 @@ export class Debates {
       .run(id,chat,setup.projectId,card,origin,predecessor ?? null,setup.group,JSON.stringify(setup),seal,'running',now,now)
     const member=this.db.prepare('INSERT INTO debate_members VALUES(?,?,?,?)')
     setup.members.forEach((p,i)=>member.run(id,p.participantId,i,p.slotId))
-    recordSources(this.db,chat,card,setup.context.flatMap(q=>'revision' in q.source?[q.memory ?? q.source]:[]))
+    recordSources(this.db,chat,card,setup.context.flatMap<{id:string;conversationId?:string}>(q=>q.external?
+      [{id:q.external.id},...(q.external.origin?[q.external.origin]:[])]: 'revision' in q.source?[q.memory ?? q.source]:[]))
     this.open(id,1,setup,now)
     this.event(id,predecessor?'Fork authorized':'Run authorized')
   }

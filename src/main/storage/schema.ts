@@ -1,4 +1,5 @@
 import { initializeOwner } from './hubSchema'
+import { memorySchema } from './memorySchema'
 import { migrateHistory } from './historySchema'
 import { debateSchema } from './debateSchema'
 import { initializeAgents } from './agents'
@@ -204,4 +205,5 @@ export function migrate(db: DatabaseSync, target = schemaVersion) {
     END;
     PRAGMA user_version=14;
   `)
+  if (target >= 15 && version < 15) db.exec(memorySchema)
 }

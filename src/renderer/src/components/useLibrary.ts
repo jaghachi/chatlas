@@ -5,7 +5,7 @@ import { unwrap, type Workspace } from '../workspace'
 import type { Canvas } from './useCanvas'
 
 export type DataTab = 'Projects'|'Search'|'Memory'|'Import'|'Export'|'Archive'|'Trash'|'Delete'
-export type MapView = { tab:'Project'|'Draft'|'Reply'|'Preview'; answer?:string }
+export type MapView = { tab:'Project'|'Draft'|'Reply'|'Preview'|'Knowledge'; answer?:string }
 type Location = Citation | (Pick<Citation,'id'|'conversationId'> & {kind?:never})
 export function useLibrary(w:Workspace,c:Canvas) {
   const [info,setInfo] = useState<LibraryInfo>()

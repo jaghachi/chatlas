@@ -1,4 +1,5 @@
 import { browserAction } from '../../core/browser'
+import { memoryAction,memoryAdmin,memoryBrowse,memoryRecords,pathInput } from '../../core/memory'
 import { resultAction } from '../../core/results'
 import { settingsAction,nodeSettings } from '../../core/routing'
 import { reviewAction } from '../../core/reviews'
@@ -93,6 +94,11 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'library': return check(uid.safeParse(value).success)
     case 'project': return check(projectEdit.safeParse(value).success)
     case 'memory': return check(memoryEdit.safeParse(value).success)
+    case 'memoryAdmin': return check(memoryAdmin.safeParse(value).success)
+    case 'memoryBrowse': return check(memoryBrowse.safeParse(value).success)
+    case 'memoryAction': return check(memoryAction.safeParse(value).success)
+    case 'memoryPaths': return check(pathInput.safeParse(value).success)
+    case 'memoryRecords': return check(memoryRecords.safeParse(value).success)
     case 'search': return check(searchInput.safeParse(value).success)
     case 'rebuild': return check(value === undefined)
     case 'previewTrash':

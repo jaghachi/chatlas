@@ -39,7 +39,8 @@ export class Operations {
     check(handler,'restricted')
     validate(method,input)
     const value=await handler(input)
-    if (['project','memory','removeChat','emptyTrash','graph','organize','saveCard','readDocument'].includes(method)) {
+    if (['project','memory','memoryAction','removeChat','emptyTrash','graph','organize','saveCard','readDocument'].includes(method) ||
+      method==='memoryAdmin' && ['defaults','bind','withdraw','lock','unlock'].includes((input as Requests['memoryAdmin']['input']).op)) {
       this.gateway.revalidate()
       this.turns.revalidateSources()
     }
@@ -61,7 +62,7 @@ export function editorOperations(store:SQLiteStore,connections:Connections,turns
   handle('cancelRefresh', id => replay.cancel(id))
   handle('recoverRefresh', id => replay.recover(id))
   handle('transfer', input => store.graph.transfer(input,id=>store.activate(id)))
-  handle('library', id => store.library.info(id))
+  handle('library', id => ({...store.library.info(id),activeMemory:store.activeMemory(id)}))
   handle('memoryMap', id => store.library.memoryMap(id))
   handle('search', input => store.library.search(input))
   handle('projectChat', id => store.create(id))
@@ -79,11 +80,23 @@ export function editorOperations(store:SQLiteStore,connections:Connections,turns
     const request=participants.resolve({ ...input,text:'',action:'continue',targetId:null },input.agent)
     return store.identity(request)!
   })
-  handle('reviewDebate', input=>debates.preview(input))
+  handle('reviewDebate', input=>{
+    // Explicit external selections are resolved only by the desktop owner.
+    check(!authorize || !input.external?.length,'hubLocal')
+    return debates.preview(input)
+  })
   handle('launchDebate', input=>debates.launch(input,authorize))
   handle('declineDebate', stamp=>debates.decline(stamp))
   handle('debates', chat=>debates.db.list(chat))
-  handle('debate', ref=>debates.view(ref))
+  handle('debate', ref=>{
+    const result=debates.view(ref)
+    delete result.setup.memoryGrants
+    for(const item of result.setup.context)if(item.external){
+      item.text='External evidence was verified at dispatch.'
+      delete item.external
+    }
+    return result
+  })
   handle('controlDebate', input=>debates.control(input))
   handle('debateExcerpt', input=>debates.excerpt(input))
   handle('saveDebateExcerpt', input=>debates.saveExcerpt(input))
@@ -94,7 +107,7 @@ export function editorOperations(store:SQLiteStore,connections:Connections,turns
   handle('cardProgress', stamp => synthesis.progress(stamp))
   handle('graph', input => store.editGraph(input))
   handle('revision', ({ conversationId, source }) => store.graph.revision(conversationId, source))
-  handle('sent', ({ conversationId, answerId }) => store.graph.sent(conversationId, answerId))
+  handle('sent', ({ conversationId, answerId,verifyMemory }) => store.sent(conversationId, answerId,verifyMemory))
   handle('organizer', () => store.organizer())
   handle('list', () => store.list())
   handle('create', () => {

@@ -8,6 +8,7 @@ import { prepareSearch } from './librarySchema'
 import { rebuildOnline } from './rebuild'
 import { ftsEnabled, resolveSource, search } from './search'
 import { ownership, recordSources, requireAccess, restricted, revokeLinks, revokeMemory } from './policy'
+import { revokeProjections,revokeSources } from './memorySync'
 
 export type Transaction = <T>(run:()=>T) => T
 type RemovalScope = 'chat'|'trash'
@@ -35,8 +36,10 @@ export class Library {
   info(chat:string):LibraryInfo {
     const { projectId:active } = ownership(this.db,chat)
     const memories = this.db.prepare(`SELECT * FROM memory WHERE (projectId=? OR scope='personal')
-      AND status IN ('accepted','proposal','review') AND id NOT IN (SELECT id FROM restricted_items)
-      ORDER BY effectiveAt DESC,id LIMIT 500`).all(active).map(memoryRow)
+      AND status IN ('accepted','proposal','review','transferred') AND id NOT IN (SELECT id FROM restricted_items)
+      AND (status!='transferred' OR id NOT IN (SELECT localId FROM memory_withdrawals))
+      ORDER BY effectiveAt DESC,id LIMIT 500`).all(active).map(row=>memoryRow(
+        row.status==='transferred'?{...row,text:'',sources:'[]'}:row))
     const unsupported = Number(this.db.prepare('SELECT count(*) AS n FROM import_archive WHERE conversationId=?').get(chat)!.n)
     return { projects:this.projects(),active,memories,engine:ftsEnabled(this.db) ? 'fts5':'literal',unsupported }
   }
@@ -91,6 +94,7 @@ export class Library {
         const { projectId } = ownership(db,chat)
         if (tip) check(!restricted(db,tip) && db.prepare("SELECT 1 FROM messages WHERE id=? AND conversationId=? AND status='completed' AND role='assistant'").get(tip,chat),'history')
         db.prepare('UPDATE conversations SET classified=?,mainId=? WHERE id=?').run(Number(!!tip),tip,chat)
+        revokeProjections(db,chat,'path')
         this.bump(projectId)
         return projectId
       }
@@ -102,10 +106,11 @@ export class Library {
       } else {
         const chats = [...new Set(edit.chats)].filter(id => ownership(db,id).projectId !== projectId)
         if (!chats.length) return projectId
-        revokeLinks(db,chats,'moved')
+        revokeSources(db,revokeLinks(db,chats,'moved').map(row=>row.id))
         for (const chat of chats) {
           check(!db.prepare("SELECT 1 FROM attempts WHERE conversationId=? AND status IN ('pending','streaming')").get(chat),'busy')
           this.bump(ownership(db,chat).projectId)
+          revokeProjections(db,chat)
           db.prepare('UPDATE conversations SET projectId=?,epoch=epoch+1 WHERE id=?').run(projectId,chat)
           db.prepare("UPDATE memory SET status='review',projectId=? WHERE conversationId=? AND status IN ('accepted','proposal','review')")
             .run(projectId,chat)
@@ -143,6 +148,7 @@ export class Library {
         const sources:Citation[] = JSON.parse(String(old.sources))
         const suppressed = [id,...sources.map(ref => ref.id)]
         revokeMemory(db,suppressed)
+        revokeSources(db,suppressed)
         if (edit.op === 'forget') {
           for (const key of suppressed) db.prepare('INSERT OR IGNORE INTO forgotten VALUES (?)').run(key)
           db.prepare("UPDATE memory SET status='forgotten',text='',sources='[]' WHERE id=?").run(id)
@@ -226,7 +232,9 @@ export class Library {
       const mark = db.prepare('INSERT OR REPLACE INTO erased_sources VALUES (?,?)')
       for (const { source } of rows) if (source) mark.run(fingerprint(source),Date.now())
       const removed = new Set(ids)
+      for(const chat of ids)revokeProjections(db,chat)
       const affected = revokeLinks(db,ids,'deleted')
+      revokeSources(db,affected.map(row=>row.id))
       for (const row of affected) {
         if (removed.has(row.chat)) continue
         db.prepare('DELETE FROM debate_runs WHERE cardId=?').run(row.id)

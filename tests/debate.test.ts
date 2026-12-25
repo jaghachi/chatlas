@@ -13,6 +13,9 @@ import { ToolGateway } from '../src/main/tools/gateway'
 import type { SQLiteStore } from '../src/main/storage'
 import { pending,route,temporary } from './helpers'
 import { peerReply,task } from './debateFixture'
+import { simulatedMemory } from './memoryFixture'
+import { MemoryService } from '../src/main/memory/service'
+import { Vault } from '../src/main/credentials/vault'
 
 const box={ x:140,y:90,width:340,height:220 }
 const defaultTarget={ model:'test:1',profileId:'ollama' }
@@ -440,4 +443,29 @@ test('Private peer rounds keep their five-round limit without picking up desktop
   assert.equal(calls.length,10)
   assert.doesNotMatch(JSON.stringify(calls),/Shared browser|chatlas_browser/)
   assert.equal(store.library.db.prepare('SELECT count(*) n FROM invocations').get()!.n,0)
+})
+
+test('Debates accept only reviewed external evidence, recheck it before dispatch and stop when withdrawn',async t=>{
+  const {store,id,projectId,coordinator,input,launch,calls,config}=fixture(t,2)
+  const service=new MemoryService(store,Vault.sessionOnly(''),false)
+  t.after(()=>service.close())
+  const server=await simulatedMemory(t)
+  await server.enable(service,projectId)
+  server.facts.set('one',{fact:'The approved crate is cherry wood.'})
+  const item=(await service.browse({conversationId:id,op:'list'})).items[0]!
+  const external=[{id:item.source.id,revision:item.source.revision}]
+  const proof=await coordinator.preview({...input,external})
+  assert.equal(proof.memoryGrants,undefined)
+  assert.ok(proof.context.some(i=>i.external && i.text.includes('cherry wood')))
+  server.who.grant_revision++
+  await assert.rejects(coordinator.launch({stamp:proof.stamp,expected:0,confirmed:true,box}),{issue:'memoryScope'})
+  assert.equal(calls.length,0)
+  await service.browse({conversationId:id,op:'list'})
+  config.onCall=()=>server.facts.delete('one')
+  const run=await launch({...input,external})
+  await coordinator.settled(run.id)
+  assert.equal(calls.length,1)
+  assert.match(JSON.stringify(calls[0]!.input),/cherry wood/)
+  assert.equal(coordinator.db.state(run.id),'blocked')
+  assert.equal(server.calls.filter(c=>c.name==='recall' && c.args.question).length,0)
 })

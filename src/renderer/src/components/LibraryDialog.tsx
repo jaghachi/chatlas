@@ -9,6 +9,7 @@ import { type DataTab, type LibraryPanel } from './useLibrary'
 import { Modal } from './Controls'
 import { ExportArchive, ImportArchive } from './Archives'
 import { nameOf } from './useCanvas'
+import { KnowledgePanel, type PinControl } from './KnowledgePanel'
 
 type Props = { library:LibraryPanel }
 
@@ -149,8 +150,9 @@ function Memories({ library:l }:Props) {
       <strong>{m.kind} · v{m.revision}</strong> · {m.status} · {m.scope} · {new Date(m.effectiveAt).toLocaleDateString()}
       <pre>{m.text}</pre>
       <div className="time-buttons">{m.sources.map(s => <button key={s.id} onClick={() => l.locate(s)}>Open source</button>)}
-        <button onClick={() => { edit(m); write(m.text); select(m.kind); setPersonal(m.scope==='personal'); confirm(false) }}>Correct</button>
-        <button disabled={busy} onClick={() => void save(m)}>Forget</button></div>
+        {m.status==='transferred'?<small>Transferred to GBrain · read-only history</small>:<>
+          <button onClick={() => { edit(m); write(m.text); select(m.kind); setPersonal(m.scope==='personal'); confirm(false) }}>Correct</button>
+          <button disabled={busy} onClick={() => void save(m)}>Forget</button></>}</div>
     </div>)}
   </div>
 }
@@ -236,7 +238,7 @@ function Archive({library:l}:Props) {
 }
 
 const tabs:DataTab[] = ['Projects','Search','Memory','Import','Export','Archive','Trash','Delete']
-export function LibraryDialog({ library:l }:Props) {
+export function LibraryDialog({ library:l, ...control }:Props & PinControl) {
   const { info,tab,workspace:w } = l
   return <Modal className="work-dialog materials data-dialog" label="Projects and data" close={l.close}>
     <header><h2>Data</h2>
@@ -244,7 +246,9 @@ export function LibraryDialog({ library:l }:Props) {
       <button className="icon" aria-label="Close data" onClick={l.close}><X/></button></header>
     {w.issue && <button role="alert" onClick={() => w.setIssue(null)}>{issues[w.issue]}<X/></button>}
     {info && info.active===l.active && (tab==='Projects' ? <Projects library={l}/> : tab==='Search' ? <Find library={l}/> :
-      tab==='Memory' ? <Memories library={l}/> : tab==='Archive' ? <Archive library={l}/> :
+      tab==='Memory' ? info.activeMemory?.provider==='disabled'?<div className="work-body">Memory is disabled. Change it in Settings → Memory.</div>:
+        info.activeMemory?.provider==='gbrain'?<KnowledgePanel library={l} {...control} key={l.canvas.chat}/>:<Memories library={l}/> :
+      tab==='Archive' ? <Archive library={l}/> :
       tab==='Trash' ? <ConversationTrash key={l.active} library={l}/> :
       tab==='Delete' ? <RemovalReview key={l.canvas.chat} library={l} target={l.canvas.chat} back={l.close}/> :
       tab==='Import' ? <ImportArchive library={l}/> :

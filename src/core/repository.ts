@@ -49,6 +49,7 @@ export interface Repository {
   bindRuntime?(run:import('./runtime').RuntimeBinding):void
   identity?(request:import('./contracts').TurnRequest):import('./agents').Identity|undefined
   policy(chat:string):string
+  prepareMemory?(input:import('./memory').MemoryPreparation):Promise<import('./memory').PreparedMemory>
   recall(query:import('./library').RecallQuery, route:Route):import('./library').RecallPlan
   canRetry(chat:string,answerId:string):boolean
   graphState(id: string): Graph

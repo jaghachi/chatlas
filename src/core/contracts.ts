@@ -340,6 +340,11 @@ export type Requests = {
   memoryMap: { input: string; output: MemoryMapInfo }
   project: { input: ProjectEdit; output: string }
   memory: { input: MemoryEdit; output: Memory|null }
+  memoryAdmin:{input:import('./memory').MemoryAdmin;output:import('./memory').MemorySettings}
+  memoryBrowse:{input:import('./memory').MemoryBrowse;output:import('./memory').Knowledge}
+  memoryAction:{input:import('./memory').MemoryAction;output:import('./memory').MemoryResult}
+  memoryPaths:{input:{project:string;chat:string};output:import('./memory').PathTip[]}
+  memoryRecords:{input:import('./memory').RecordQuery;output:import('./memory').TransferPage}
   search: { input: SearchInput; output: SearchResult }
   rebuild: { input: undefined; output: boolean }
   previewRemoval: { input: string; output: Removal }
@@ -390,7 +395,7 @@ export type Requests = {
   readDocument: { input: { conversationId: string; expected: number; box: Geometry; replace?: SourceRef }; output: Graph | null }
   graph: { input: GraphRequest; output: Graph }
   revision: { input: { conversationId: string; source: SourceRef }; output: CardRevision }
-  sent: { input: { conversationId: string; answerId: string }; output: SentInput | null }
+  sent: { input: { conversationId: string; answerId: string;verifyMemory?:true }; output: SentInput | null }
   organizer: { input: undefined; output: Organizer }
   organize: { input: Organizer; output: void }
   importChats: { input: ImportOptions; output: ImportPreview | null }
@@ -441,6 +446,15 @@ export const issues = {
   debateValidation:'This contribution does not meet the round requirements. Inspect the response before retrying.',
   promptFile:'Choose valid UTF-8 prompts.chat CSV or Chatlas personality JSON up to 16 MiB with data fields only.',
   promptRights:'Choose a reviewed, shareable personality. Remove credentials or verify its source rights first.',
+  memoryUnavailable:'External memory is unavailable. Retry, continue without memory, or choose Native in Settings.',
+  memoryLocked:'Unlock memory in Settings or ask the workspace owner to authorize the connection.',
+  memoryScope:'The memory service could not verify an isolated source and the required permissions.',
+  memoryCapability:'This connection does not expose the required memory operation or parameters.',
+  memoryConflict:'This item changed or could not be verified. Review the current source before trying again.',
+  memoryPending:'The memory write is pending confirmation. Check synchronization activity.',
+  memoryReceiptMissing:'GBrain has no accessible receipt for this request. Check the saved record before submitting another change.',
+  memoryCancelled:'Local memory analysis stopped. No history was sent.',
+  memoryEndpoint:'Use a trusted HTTPS MCP endpoint or a loopback HTTP address, without credentials or query parameters.',
   comparison:'Both agents need identical authorized evidence. Align their memory scope or reduce the selected context.',
   identity:'A saved identity, revision or model is unresolved. Review the selection and choose a replacement.',
   toolDenied:'Tool permission was declined. No further requests were sent.',

@@ -37,7 +37,7 @@ For a return on the same device stop the hub. Repeat prepare with `--to standalo
 - Use `approvals PROJECT_ID` only on a private foreground console. It shows the pending destinations, operation IDs, exact untrusted arguments and expiry for that project. Avoid terminal logging. Verify the intended change independently before entering `tool {"op":"approve","id":"INVOCATION_ID","stamp":"APPROVAL_STAMP","allow":true}`. Use false to decline. The one-use stamp expires with the request. The health command reports only pending counts, subscribers and event buffer usage.
 - Open the discussion to review interrupted slots. Accepted contributions remain intact. Reconcile any unknown external effect with the destination before using its audit controls. Never infer success from an absent response. Local tool approvals expire if the operator is absent.
 
-## Desktop boundaries and schema 14
+## Desktop boundaries and schema 15
 
 The standalone owner controls Codex, external service choices, permission prompts, generated file access and browser sessions. Hub clients cannot set node overrides, answer desktop reviews, launch a browser or use the desktop to open a file or link. Pairing a client never grants these controls. Existing project grants and role checks still govern the hub.
 
@@ -47,7 +47,11 @@ Schema 13 adds imported history, group destinations, saved JSON mappings, Recove
 
 Schema 14 saves each message’s AI summary and edits separately for the standalone owner and each hub editor. The same editor can reuse them after a restart. Revoking an editor removes that editor’s saved summaries. Encrypted snapshots include standalone summaries and exclude editor-specific summaries along with the client identities. Portable conversation exports omit the saved summaries. Send approvals remain temporary.
 
-Recovery verifies the original manifest and ciphertext before migrating a detached older database. Tests cover schema 10 through 13 snapshots and a schema 14 restore with an imported attachment and saved summary. Keep the old recovery material until you verify the new workspace.
+Schema 15 adds [memory providers](MEMORY.md), project bindings, transfer manifests, write receipts and withdrawal records. Encrypted snapshots retain conversation inputs, including evidence that went to a model. They clear credential references, disable automatic capture and hub-editor access, discard unstarted previews and pause transfers. Restore cancels unstarted standalone uploads. Review ambiguous writes and withdrawals before retrying. Supply the latest deletion ledger to block withdrawn objects. Back up GBrain separately.
+
+Configure memory as the standalone owner before handoff. The hub has its own session-only vault. Its owner command `memory` lists connection IDs and state. A supervisor can send `memory-unlock {"id":"CONNECTION_UUID","secret":"GRANT_SECRET"}` on a private, unlogged stdin pipe. Interactive terminals are rejected. The hub checks the same source and principal and discards the secret on shutdown. Never pass credentials as command arguments. Authorizing external recall and capture for editors is a separate project setting. Remote editors cannot administer connections, initiate transfers or grant themselves provider access.
+
+Recovery verifies the original manifest and ciphertext before migrating a detached older database. Tests cover schema 10 through 14 snapshots and current restores with imported attachments, summaries and memory grants. Keep the old recovery material until you verify the new workspace.
 
 ## Encrypted backups
 

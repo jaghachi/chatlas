@@ -49,7 +49,7 @@ export function useRecallEstimate({ snapshot, request, budget, recallActive, pro
   materials = snapshot.graph?.materials }: RecallInputs): RecallEstimate {
   const { messages, view, live } = snapshot
   const off = (request.recall?.disabled || (!request.recall && request.placement)) ||
-    (!recallActive && !request.recall?.include?.length)
+    (!recallActive && !request.recall?.include?.length && !request.recall?.external?.length)
   const key = !off && !live && budget && inputBudget(budget) > 0 && request.conversationId === snapshot.conversation.id ?
     JSON.stringify([request, view.pinned, view.autoSummary, view.summaryMode, snapshot.graph?.revision,
       snapshot.sequence, snapshot.conversation.projectId, budget, recallActive, projectOnly]) : ''
@@ -164,6 +164,8 @@ export function ContextMeter({ snapshot, request, budget, draft, review, disable
       {!!summarized && <span className="context-stat" title="Messages represented by local excerpts. Preview to read them.">
         <ListCollapse/>{summarized} summarized</span>}
     </>}
+    {recalled?.pending && <button className="context-stat" onClick={review} disabled={disabled}
+      title="No drafts are sent while typing. Retrieve memory on preview or send.">Memory pending</button>}
     {!!recalled?.included.length && <button className="context-stat" onClick={review} disabled={disabled}
       aria-label="Review project evidence">{recalled.included.length} recalled</button>}
     {!!pins && <span className="context-stat" title="Pinned messages always sent in full"><Pin/>{pins} pinned</span>}

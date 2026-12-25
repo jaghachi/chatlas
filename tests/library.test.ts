@@ -277,6 +277,7 @@ test('P2-04 and P2-06 project recall isolates forks, snapshots the destination a
   lib.memory({ op:'forget',id:personal.id,revision:1,conversationId:id })
   assert.doesNotMatch(JSON.stringify((await turns.preview(req)).messages),/PERSONAL/)
   const fixed = preview.recall!.included.find(e => e.source.id===decision.id)!.source
+  assert.equal(fixed.kind,'memory')
   const required = { ...req,recall:{ include:[fixed] } }
   const ready = await turns.preview(required)
   move(id,b)

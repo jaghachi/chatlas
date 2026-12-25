@@ -27,6 +27,7 @@
     "test": "tsx --test tests/*.test.ts",
     "test:dev": "tsx tests/development.ts",
     "test:desktop": "tsx tests/desktop.ts",
+    "test:gbrain": "tsx tests/gbrainLive.ts",
     "test:ollama": "tsx tests/live.ts",
     "pack:dir": "npm run build && electron-builder --dir --publish never",
     "test:journey": "tsx tests/journey/run.ts",

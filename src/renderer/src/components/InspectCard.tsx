@@ -1,10 +1,11 @@
 import { Discuss,OpenDiscussion } from './Discussion'
 import { AssignCard } from './AgentUse'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { Message, TurnRequest } from '../../../core/contracts'
 import { ancestry, inputCost } from '../../../core/conversations'
 import { cite } from '../../../core/library'
-import { refOf, type CardRevision, type SentInput, type SourceRef } from '../../../core/graph'
+import { refOf, type CardRevision, type SourceRef } from '../../../core/graph'
+import { useRecorded } from './RecordedMemory'
 import { unwrap, type Workspace } from '../workspace'
 import { nameOf, usable, type Canvas, type Item } from './useCanvas'
 import { frameAround } from '../../../core/frames'
@@ -12,19 +13,12 @@ import { frameAround } from '../../../core/frames'
 type Props = { library:import('./useLibrary').LibraryPanel; canvas: Canvas; workspace:Workspace; request:TurnRequest; root: (card:CardRevision) => void }
 
 function Frozen({ canvas:c, message:m, current }: { canvas:Canvas; message:Message; current:TurnRequest }) {
-  const [sent,setSent] = useState<SentInput | null>()
-  useEffect(() => {
-    if (m.role !== 'assistant') return
-    let active = true
-    window.chatlas.sent({ conversationId:c.chat, answerId:m.id }).then(r => {
-      if (active) setSent(r.ok ? r.value : null)
-    })
-    return () => { active = false }
-  },[c.chat,m.id,m.role])
+  const {sent,reveal}=useRecorded(c.chat,m.role==='assistant'?m.id:undefined)
   if (m.role !== 'assistant') return null
   return <><strong>Frozen generation inputs</strong>
     {!sent ? <p>{sent === null ? 'Historical input unavailable. This answer has no recoverable input record.' : 'Reading inputs…'}</p> :
       <div className="frozen-input">
+        {reveal}
         <p>{sent.route.profile.label} · {sent.route.model} · {sent.route.profile.destination} · {sent.route.profile.usage}</p>
         {sent.agent && <details><summary>{sent.agent.alias} · agent v{sent.agent.agent?.revision} · {sent.agent.role} · {sent.agent.style ?? 'Model default'}</summary>
           <p>Personality revision {sent.agent.personality?.revision ?? 'none'} · {sent.agent.memory} memory · Tools granted at send {sent.agent.authorized.join(', ') || 'none'}</p>
@@ -211,7 +205,7 @@ export function InspectCard({ canvas:c, workspace:w, request, root,library }: Pr
       {item.hasProviderLink && <button onClick={() => void window.chatlas.openSource({ conversationId:c.chat,id:item.id })
         .then(unwrap).catch(c.report)}>Open original on chatgpt.com ↗</button>}
       {item.status === 'completed' && <button onClick={() => c.synthesize(
-        ancestry(new Map(w.snapshot?.messages.map(m => [m.id,m])),item.id).map(m => m.id),'Compress branch')}>Compress branch</button>}<Frozen canvas={c} message={item} current={request}/></>}
+        ancestry(new Map(w.snapshot?.messages.map(m => [m.id,m])),item.id).map(m => m.id),'Compress branch')}>Compress branch</button>}<Frozen key={item.id} canvas={c} message={item} current={request}/></>}
     {card?.origin && !card.unavailable && <button onClick={() => void w.open(card.origin!.conversationId)}>Open original conversation</button>}
     {usable(item) && !card?.origin && <button onClick={() => library.open('Memory',
       cite(c.chat,item.id,card ? 'material':'message','body' in item ? item.body:item.text,card?.revision))}>Remember</button>}

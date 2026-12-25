@@ -1,6 +1,8 @@
 import { GlobalServices } from './ServiceDialog'
 import { useState } from 'react'
-import { Box, Cable, Cpu, Frame, KeyRound, RefreshCw, Server, UserRound, X } from 'lucide-react'
+import { Box, BrainCircuit, Cable, Cpu, Frame, KeyRound, RefreshCw, Server, UserRound, X } from 'lucide-react'
+import { MemorySettings } from './MemorySettings'
+import type { LibraryPanel } from './useLibrary'
 import { issues, type Profile } from '../../../core/contracts'
 import type { Organization } from '../organization'
 import { canvasDefaults, canvasRanges, connectionName, type CanvasDefaults } from '../preferences'
@@ -182,9 +184,12 @@ function Hosting({ workspace:w,org }:{ workspace:Workspace;org:Organization }) {
     </section>
   </>
 }
-const tabs = { Connections: Cable, Models: Cpu, Canvas: Frame, Hub:Server }
-export function Settings({ workspace, org, close, data, tools }: { workspace: Workspace; org: Organization; close: () => void; data: () => void; tools: () => void }) {
-  const [tab, setTab] = useState<keyof typeof tabs>('Connections')
+const tabs = { Connections: Cable, Models: Cpu, Memory:BrainCircuit, Canvas: Frame, Hub:Server }
+export function Settings({ workspace, org, close, data, tools, library, memory }: {
+  workspace: Workspace; org: Organization; close: () => void; data: () => void; tools: () => void
+  library:LibraryPanel;memory?:boolean
+}) {
+  const [tab, setTab] = useState<keyof typeof tabs>(memory?'Memory':'Connections')
   return <Modal className="preferences" label="Settings" close={close}>
     <header><h2>Settings</h2><button className="icon" aria-label="Close settings" onClick={close}><X/></button></header>
     <nav aria-label="Settings sections">
@@ -197,9 +202,10 @@ export function Settings({ workspace, org, close, data, tools }: { workspace: Wo
     </nav>
     <div className="settings-content" key={tab}>
       {tab === 'Connections' ? <Connections workspace={workspace}/> :
+        tab === 'Memory' ? <MemorySettings library={library}/> :
         tab === 'Models' ? <Models workspace={workspace} org={org}/> : tab==='Hub' ? <Hosting workspace={workspace} org={org}/> : <Canvas workspace={workspace}/>}
     </div>
-    <footer><span>{workspace.issue === 'storage' ? issues.storage : 'Changes save automatically on this device.'}</span>
+    <footer><span>{workspace.issue === 'storage' ? issues.storage : tab==='Memory'?'Apply changes to save them for this workspace.':'Changes save automatically on this device.'}</span>
       <button className="primary" onClick={close}>Done</button></footer>
   </Modal>
 }

@@ -96,6 +96,7 @@ export function useWorkspace() {
   const [issue, setIssue] = useState<Issue | null>(null)
   const [working, setWorking] = useState(false)
   const [preview, setPreview] = useState<{ request: TurnRequest; data: Preview } | null>(null)
+  const [memoryFailure, setMemoryFailure] = useState<{request:TurnRequest;issue:Issue}>()
   const lock = useRef(false)
   const current = useRef<{ id: string; projectId?: string; navigation: number } | null>(null)
   const nav = useRef(0)
@@ -353,6 +354,7 @@ export function useWorkspace() {
     const revision = selectionRevision.current
     lock.current = true
     setWorking(true)
+    setMemoryFailure(undefined)
     setIssue(null)
     setPreview(null)
     try {
@@ -393,7 +395,9 @@ export function useWorkspace() {
       }
       return attempt
     } catch (error) {
-      if (current.current?.id === request.conversationId && current.current.navigation === nav.current) {
+      if (current.current?.id === request.conversationId && current.current.navigation === nav.current && token===nav.current && revision===selectionRevision.current) {
+        const issue=publicIssue(error)
+        if(issue.startsWith('memory'))setMemoryFailure({request,issue})
         report(error)
         if (request.profileId === 'unsloth') void fetchModels('unsloth')
       }
@@ -444,7 +448,7 @@ export function useWorkspace() {
     profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, acceptCatalog,
     fetchModels, refreshingIds, refreshing: refreshingIds.has(profileId), switching, switchStudio, loadProgress,
     refresh: () => { setIssue(null); void fetchModels(profileId) },
-    open, select, saveView, preview, closePreview, updatePreview, working, submit, control }
+    open, select, saveView, preview, closePreview, updatePreview, working, submit, control,memoryFailure,setMemoryFailure }
 }
 
 export type Workspace = ReturnType<typeof useWorkspace>

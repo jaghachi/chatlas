@@ -1,0 +1,123 @@
+// A scripted MCP peer for deterministic failure tests. It has no search or
+// embedding engine. Real GBrain checks live in gbrainLive.ts.
+import type { TestContext } from 'node:test'
+import { createServer } from 'node:http'
+import { randomUUID } from 'node:crypto'
+import type { ConnectionInput } from '../src/core/memory'
+import { inherited } from '../src/core/memory'
+import type { MemoryService } from '../src/main/memory/service'
+
+const definitions:Record<string,string[]>={
+  whoami:[],sources_list:[],recall:['question','grep','entity','source_id','limit','budget_tokens','include_meta'],
+  remember:['fact','replaces','kind','provenance','valid_from','entity','content_origin','request_id'],
+  forget:['fact_id','reason','request_id'],search:['query','match','limit','source_id','include_meta'],
+  query:['query','source_id','include_meta','limit','expand'],get_page:['slug','include_content','source_id'],
+  put_page:['slug','content','content_origin','source_id','expected_revision','request_id'],
+  delete_page:['slug','source_id','expected_revision','request_id'],get_write_request:['request_id'],
+  traverse_graph:['slug','source_id','depth','direction'],get_backlinks:['slug','source_id','limit'],
+  entity:['name','source_id'],find_conflicts:['slug','source_id'],entity_timeline:['slug','source_id'],
+  delta:['cursor','since','source_id'],context_pack:['entities','budget_tokens','source_id'],
+  synthesize:['question'],extract_facts:['source_slug','turn_text','request_id']
+}
+
+export async function simulatedMemory(t:TestContext,sourceId='orchard'){
+  const secret='synthetic-'+randomUUID()
+  const tools=Object.entries(definitions).map(([name,keys])=>({name,inputSchema:{type:'object',
+    properties:Object.fromEntries(keys.map(k=>[k,{type:'string'}]))}}))
+  const who={transport:'legacy',token_name:'fixture',source_id:sourceId,scopes:['read','write'],
+    read_sources:[sourceId],read_shared:false,write_source:sourceId,grant_revision:1,
+    readiness:[{capability:'embeddings',state:'disabled_by_choice'}]}
+  const facts=new Map<string,{fact:string;provenance?:string;kind?:string;visibility?:string;valid_from?:string;valid_until?:string;superseded_by?:string;
+    source_id?:string;unconfirmed?:boolean;contested?:boolean;expired_at?:string}>()
+  const pages=new Map<string,{content:string;revision:string}>()
+  const receipts=new Map<string,Record<string,unknown>>()
+  const calls:{name:string;args:Record<string,string>}[]=[]
+  const state={offline:false,federated:false,omit:'',malformed:'',delay:undefined as undefined|Promise<void>,
+    drop:'',beforeWrite:false,requests:0,wrongAuth:0,hidden:false,foreignEdge:false,redirect:false,delayOp:'recall'}
+  const server=createServer(async(req,res)=>{
+    state.requests++
+    if(state.offline){res.writeHead(503).end();return}
+    if(state.redirect){res.writeHead(307,{location:'/other'}).end();return}
+    if(req.method!=='POST'){res.writeHead(405).end();return}
+    if(req.headers.authorization!=='Bearer '+secret){state.wrongAuth++;res.writeHead(401).end();return}
+    let body=''
+    for await(const chunk of req)body+=chunk
+    const {id,method,params}=JSON.parse(body)
+    function send(result:unknown){
+      if(res.destroyed)return
+      res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({id,jsonrpc:'2.0',result}))
+    }
+    if(method==='initialize')return send({protocolVersion:params.protocolVersion,capabilities:{tools:{}},
+      serverInfo:{name:'gbrain',version:'fixture'}})
+    if(!id&&id!==0){res.writeHead(202).end();return}
+    if(method==='tools/list')return send({tools:state.hidden?[{name:'request_tools',inputSchema:{type:'object',properties:{tools:{}}}}]:
+      tools.filter(t=>t.name!==state.omit)})
+    const name=String(params.name),a=params.arguments
+    calls.push({name,args:a})
+    if(state.delay && name===state.delayOp)await state.delay
+    function result(data:unknown,isError=false){
+      send({content:[{type:'text',text:JSON.stringify(data)}],isError})
+    }
+    if(state.malformed===name)return result({unexpected:true})
+    if(name==='request_tools')return result({tools:tools.filter(t=>a.tools.includes(t.name))})
+    if(name==='whoami')return result(who)
+    if(name==='sources_list')return result({sources:[{id:sourceId,federated:state.federated}]})
+    if(name==='recall')return result({protocol_version:1,facts_order:'relevance',
+      facts:[...facts].map(([fact_id,values])=>({fact_id,source_id:sourceId,visibility:'world',...values})),
+      results:a.question?[...pages.keys()].map(slug=>({source_id:sourceId,slug})):[]})
+    if(name==='get_page')return pages.has(a.slug)?result({slug:a.slug,source_id:sourceId,...pages.get(a.slug)}):
+      result({code:'not_found'},true)
+    if(name==='search'||name==='query')return result([...pages.keys()].map(slug=>({source_id:sourceId,slug})))
+    if(name==='get_backlinks'||name==='traverse_graph')return result([...pages.keys()].filter(s=>s!==a.slug)
+      .map(slug=>({from_source_id:sourceId,to_source_id:state.foreignEdge?'other':sourceId,from_slug:a.slug,to_slug:slug,link_type:'mentions'})))
+    if(name==='entity')return result({found:true})
+    if(name==='find_conflicts')return result({conflicts:[{}]})
+    if(name==='entity_timeline')return result({events:[{type:'superseded'}]})
+    if(name==='synthesize')return result({answer:'Simulated answer',protocol_version:1,synthesis_status:'ok',
+      citations:[...pages.keys()].map(slug=>({slug,source_id:state.foreignEdge?'outside':sourceId}))})
+    if(name==='extract_facts')return result({inserted:0,skipped:'extraction_disabled'})
+    if(name==='get_write_request'){
+      const outcome=receipts.get(a.request_id)
+      if(!outcome)return result({code:'not_found'},true)
+      return result({state:'committed',request_id:a.request_id,outcome})
+    }
+    if(state.beforeWrite){state.beforeWrite=false;res.destroy();return}
+    if(receipts.has(a.request_id))return result(receipts.get(a.request_id))
+    let outcome:Record<string,unknown>
+    if(name==='remember'){
+      const key=randomUUID()
+      if(a.replaces)facts.delete(a.replaces)
+      facts.set(key,{fact:a.fact,kind:a.kind,provenance:a.provenance})
+      outcome={id:key,status:a.replaces?'superseded':'inserted',superseded_fact_id:a.replaces}
+    }else if(name==='forget')outcome={id:a.fact_id,expired:facts.delete(a.fact_id)}
+    else if(name==='put_page'){
+      if(pages.get(a.slug)?.revision!==a.expected_revision)return result({code:'revision_conflict'},true)
+      const revision=randomUUID()
+      pages.set(a.slug,{content:a.content,revision})
+      outcome={slug:a.slug,revision,status:'created_or_updated',embedding_state:'queued'}
+    }else if(name==='delete_page'){
+      if(pages.get(a.slug)?.revision!==a.expected_revision)return result({code:'revision_conflict'},true)
+      pages.delete(a.slug)
+      outcome={slug:a.slug,status:'soft_deleted'}
+    }else return result({code:'tool_not_found'},true)
+    receipts.set(a.request_id,outcome)
+    if(state.drop===name){state.drop='';res.destroy();return}
+    result(outcome)
+  })
+  await new Promise<void>((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+  t.after(()=>{server.close();server.closeAllConnections()})
+  const address=server.address()
+  if(!address||typeof address==='string')throw Error('Expected a loopback port')
+  const endpoint='http://127.0.0.1:'+address.port+'/mcp'
+  const connection=(owner:string):ConnectionInput=>({name:'Test '+sourceId,endpoint,sourceId,owner,auth:'bearer',clientId:''})
+  async function connect(service:MemoryService,owner:string){
+    const saved=await service.admin({op:'connect',connection:connection(owner),secret,confirmed:true})
+    return saved.connections.find(c=>c.endpoint===endpoint)!.id
+  }
+  async function enable(service:MemoryService,project:string,capture=false){
+    const id=await connect(service,project)
+    await service.admin({op:'bind',project,binding:{...inherited,connection:id,provider:'gbrain',capture},confirmed:true})
+    return id
+  }
+  return {secret,endpoint,who,facts,pages,receipts,calls,state,connection,connect,enable}
+}

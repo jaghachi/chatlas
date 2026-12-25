@@ -11,6 +11,7 @@ import { Studio } from './providers/studio'
 import type { SQLiteStore } from './storage'
 import { PairedBridge } from './tools/bridge'
 import { ToolGateway } from './tools/gateway'
+import { MemoryService } from './memory/service'
 
 export function services(root:string,store:SQLiteStore,provider:Provider,vault:Vault,open:(url:string)=>Promise<void>,notify:()=>void,ask?:import('../core/reviews').Ask) {
   const accounts=new Accounts(store,vault,new OAuth(open))
@@ -18,8 +19,10 @@ export function services(root:string,store:SQLiteStore,provider:Provider,vault:V
   const studio=new Studio(store,vault)
   const connections=new Connections(store,provider,cloud,studio,new LMStudio())
   const gateway=new ToolGateway(store,notify)
+  const memory=new MemoryService(store,vault)
   const bridge=new PairedBridge(gateway,root)
-  return { store,connections,cloud,studio,gateway,bridge,close(){
+  return { store,connections,cloud,studio,gateway,bridge,memory,close(){
+    memory.close()
     bridge.close()
     gateway.close()
     cloud.close()

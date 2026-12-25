@@ -40,7 +40,7 @@ export class HubClient {
 // issue. Native configuration and file operations never cross the wire.
 const hostOnly:Method[]=['browser','toolSettings','resultResource','review','exportSelection','runtime','authorizeDesktop','applyImport','discardArchive','unsupported','planExport','writeExport','project',
   'reviseImport','importTitles','importActivity','recovery','importResource',
-  'memory','rebuild','previewRemoval','removeChat','previewTrash','emptyTrash','openSource','toolAdmin','toolCall','toolCard','promptFile',
+  'memory','memoryAdmin','memoryPaths','memoryRecords','memoryBrowse','memoryAction','rebuild','previewRemoval','removeChat','previewTrash','emptyTrash','openSource','toolAdmin','toolCall','toolCard','promptFile',
   'importStyles','exportStyles','saveDeveloper','proposeDebateAction','readDocument','organize','importChats',
   'protection','startStudio','connectStudio','forgetStudio','switchStudio','studioProgress','saveKey','removeKey',
   'signIn','cancelSignIn','signOut','manageUsage']

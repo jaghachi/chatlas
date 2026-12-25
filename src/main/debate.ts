@@ -185,6 +185,7 @@ private async dispatch(run:Debate,seal:string,request:Request) {
       release=await this.queue.acquire(key(member.route),controller.signal)
       if (!this.running(id)) return
       const route=await this.verifyRoute(member,run.setup)
+      if(run.setup.memoryGrants)await this.verifyMemory(run.setup,seal,controller.signal)
       if (!this.running(id)) return
       this.guard(run.setup,seal)
       check(estimate===measureContext(input,route) && estimate<=inputBudget(route),'debateBudget')

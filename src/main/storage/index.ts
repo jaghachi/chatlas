@@ -23,6 +23,7 @@ import { GraphStore } from './graph'
 import type { MaterialRef } from '../../core/graph'
 import { migrate } from './schema'
 import { upgradeHistory } from './historySchema'
+import { captureCompleted,revokeProjections } from './memorySync'
 
 const summary = 'id, title, selectedId, createdAt, updatedAt, importedArchive, importedProject, projectId, mainId'
 const summarySource = `m.status='completed' AND length(m.text)>0
@@ -79,6 +80,7 @@ function decodeView(data:unknown):View {
 }
 
 export class SQLiteStore implements Repository {
+  memory?:import('../memory/service').MemoryService
   private readonly db: DatabaseSync
   private client?:string
   private readonly liveLinks=new Map<string,{sources:import('../../core/results').WebSource[];grounded:boolean}>()
@@ -158,8 +160,28 @@ export class SQLiteStore implements Repository {
   private recipient(profile:Profile) {
     return isLocal(profile) ? undefined : this.catalogScope(profile) ?? digest(profile.id,profile.account,profile.destination,profile.provider)
   }
-  estimateRecall(query:RecallQuery) {
+  activeMemory(id:string) { return this.memory?.settings.activeInfo(id,!!this.client) }
+  async sent(chat:string,answerId:string,verify=false){
+    const record=this.graph.sent(chat,answerId)
+    if(!record||!this.memory)return record
+    const policy=this.policy(chat)
+    const guard=()=>{
+      if(this.client)this.requireEditor(this.client)
+      check(policy===this.policy(chat) && !restricted(this.db,answerId),'restricted')
+    }
+    return this.memory.recorded(chat,record,verify,guard,!!this.client)
+  }
+  estimateRecall(query:RecallQuery):import('../../core/library').RecallPlan {
+    if(this.memory)return this.memory.estimate(query,!!this.client)
     return recall(this.db,query,this.policy(query.conversationId))
+  }
+  async prepareMemory(input:import('../../core/memory').MemoryPreparation):Promise<import('../../core/memory').PreparedMemory>{
+    if(!this.memory)return {plan:this.recall(input.query,input.route)}
+    const guard=()=>{
+      if(this.client)this.requireEditor(this.client)
+      input.guard()
+    }
+    return this.memory.prepare({...input,guard},this.recipient(input.route.profile),!!this.client)
   }
   recall(query:RecallQuery,route:Route) {
     return recall(this.db,query,this.policy(query.conversationId),this.recipient(route.profile))
@@ -194,7 +216,13 @@ export class SQLiteStore implements Repository {
   }
 
   organize(value: Organizer) {
-    this.db.prepare('UPDATE workspace SET organizer=?').run(JSON.stringify(value))
+    this.transaction(()=>{
+      const previous=this.organizer()
+      this.db.prepare('UPDATE workspace SET organizer=?').run(JSON.stringify(value))
+      for(const [id,filing] of Object.entries(value.chats)){
+        if(filing.state && filing.state!==previous.chats[id]?.state)revokeProjections(this.db,id)
+      }
+    })
   }
 
   atomic<T>(run:(db:DatabaseSync) => T) { return this.transaction(() => run(this.db)) }
@@ -576,7 +604,8 @@ export class SQLiteStore implements Repository {
           const { projectId,revision } = ownership(this.db,a.conversationId)
           check(sent.recall.policy === this.policy(a.conversationId),'changed')
           const recipient = this.recipient(a.route.profile)
-          recordSources(this.db,a.conversationId,a.answerId,sent.recall.included.map(row => row.source))
+          recordSources(this.db,a.conversationId,a.answerId,sent.recall.included.flatMap<{id:string;conversationId?:string}>(({source})=>
+            source.kind==='external'?[{id:source.id},...(source.origin?[source.origin]:[])]:[source]))
           if (recipient) for (const entry of sent.recall.included) {
             this.db.prepare('INSERT OR REPLACE INTO disclosures VALUES (?,?,?)').run(projectId,recipientKey(recipient,entry),revision)
           }
@@ -643,6 +672,7 @@ export class SQLiteStore implements Repository {
       this.liveLinks.set(p.answerId,{sources:p.results.sources,grounded:!!p.grounded})
     }
     this.db.prepare('UPDATE conversations SET updatedAt=? WHERE id=?').run(now, p.conversationId)
+    if(p.status==='completed' && !p.grounded)captureCompleted(this.db,p.conversationId,p.answerId,!!this.client)
     return true
   }
 

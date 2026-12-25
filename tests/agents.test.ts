@@ -12,6 +12,9 @@ import { ToolGateway } from '../src/main/tools/gateway'
 import { Comparisons,Participants } from '../src/main/participants'
 import { PromptFiles } from '../src/main/storage/prompts'
 import { temporary,route,request } from './helpers'
+import { simulatedMemory } from './memoryFixture'
+import { MemoryService } from '../src/main/memory/service'
+import { Vault } from '../src/main/credentials/vault'
 
 const persona=(name:string,body:string):Personality=>({ kind:'personality',name,body,author:'Local tester',origin:'Local',
   language:'English',tags:['Evidence'],license:'original',reviewed:true })
@@ -204,4 +207,29 @@ test('A global browser choice leaves agents and independent comparisons inside t
   assert.deepEqual((await compare.run(comparison.stamp,true)).map(r=>r.status),['completed','completed'])
   assert.equal(calls.length,2)
   assert.doesNotMatch(JSON.stringify(calls),/chatlas_browser/)
+})
+
+test('Model changes and side-by-side agents share one authorized GBrain ranking and respect memory off',async t=>{
+  const {store,id,projectId,quine,compare,calls,defs,turns}=setup(t)
+  const service=new MemoryService(store,Vault.sessionOnly(''),false)
+  t.after(()=>service.close())
+  const server=await simulatedMemory(t)
+  await server.enable(service,projectId)
+  server.facts.set('one',{fact:'The cocoa label is beige.'})
+  const input=request(id,null,'Review the package')
+  const pair=await compare.preview({request:input,agents:[use(quine),use(quine,'test:2')]})
+  const searches=()=>server.calls.filter(c=>c.name==='recall' && c.args.question).length
+  assert.equal(searches(),1)
+  assert.ok(pair.previews.every(p=>p.recall?.included.some(i=>i.text.includes('beige'))))
+  assert.deepEqual((await compare.run(pair.stamp,true)).map(r=>r.status),['completed','completed'])
+  assert.equal(searches(),1)
+  assert.deepEqual(calls.map(c=>c.model),['test:1','test:2'])
+  assert.deepEqual(calls[0]?.inputs,calls[1]?.inputs)
+  const off=versionOf(defs.change({op:'save',data:{kind:'agent',name:'Private',expertise:'',memory:'off',tools:[]}}))
+  const requests=server.state.requests
+  const turn=await turns.preview({...input,agent:use(off)})
+  assert.equal(turn.recall,undefined)
+  const restricted=await compare.preview({request:input,agents:[use(quine),use(off)]})
+  assert.ok(restricted.previews.every(p=>!p.recall))
+  assert.equal(server.state.requests,requests)
 })

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { check } from '../../core/errors'
 import type { ReadScope } from '../../core/library'
+import { allowedSources } from './memoryScope'
 
 export function ownership(db:DatabaseSync,chat:string) {
   const row = db.prepare(`SELECT c.projectId, c.epoch, p.revision, p.recall, p.personal, c.classified,
@@ -27,7 +28,12 @@ export function visibleDebate(db:DatabaseSync,chat:string,id:string) {
   if (!row) return false
   const owner=ownership(db,chat)
   if (owner.state==='trash' || owner.projectId!==row.projectId) return false
-  const evidence=JSON.parse(String(row.evidence)) as { memory?:import('../../core/library').Citation }[]
+  const evidence=JSON.parse(String(row.evidence)) as import('../../core/debate').CommonText[]
+  for(const {external} of evidence)if(external){
+    if(!allowedSources(db,owner.projectId).includes(external.connection) ||
+      db.prepare('SELECT 1 FROM memory_withdrawals WHERE connection=? AND object=? AND remoteId=?')
+        .get(external.connection,external.object,external.remoteId))return false
+  }
   for (const { memory } of evidence) if (memory) {
     if (!db.prepare(`SELECT 1 FROM memory m WHERE m.id=? AND revision=? AND conversationId=? AND status='accepted'
         AND id NOT IN (SELECT id FROM restricted_items) AND id NOT IN (SELECT id FROM forgotten)

@@ -64,7 +64,7 @@ export class Replay {
     const id = (key:string) => outputs.get(key)?.id ?? key
     const request = { ...answer,materials:answer.materials?.map(update), contextIds:answer.contextIds?.map(id),
       summaryIds:answer.summaryIds?.map(id), fullTextIds:answer.fullTextIds?.map(id), sourceOrder:answer.sourceOrder?.map(id) }
-    const preview = await this.turns.preview(request,true)
+    const preview = await this.turns.preview(request,true,'replay')
     if (preview.recall?.review) {
       this.turns.decline(preview.stamp)
       throw new Fault('consent')
@@ -102,6 +102,7 @@ export class Replay {
         const answer = messages.get(id)
         const record = this.store.graph.sent(chat,id)
         check(record && answer?.role === 'assistant' && answer.parentId && answer.status === 'completed','unavailable')
+        check(!record.recall?.provider && !record.request.recall?.external?.length,'consent')
         const history = record.messages.slice(0,-1)
         // Never reproduce a generated/edited compression implicitly. The
         // regular preview owns the separate consent for that workflow.

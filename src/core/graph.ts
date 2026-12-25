@@ -85,6 +85,8 @@ export interface Graph extends GraphHead {
   stale: Record<string, string[]>; undo: boolean; redo: boolean
 }
 export interface SentInput {
+  hiddenMemory?:number
+  skipCapture?:true
   agent?:import('./agents').Execution
   tools?:import('./tools').Tool[]
   recall?:import('./library').RecallPlan
@@ -132,7 +134,7 @@ export type ReplayInput = z.infer<typeof replayInput>
 export type ReplayPlan = { stamp:string; steps:{ id:string; title:string; route?:Route; requests:number; sources:SourceRef[] }[] }
 export type ReplayResult = { id:string; output?:SourceRef; issue?:import('./contracts').Issue; blocked?:true; recovery?:string }
 export const readRevision = z.strictObject({ conversationId: uid, source: sourceRef })
-export const historyQuery = z.strictObject({ conversationId: uid, answerId: uid })
+export const historyQuery = z.strictObject({ conversationId: uid, answerId: uid,verifyMemory:z.literal(true).optional() })
 
 // A consuming edge has a direction. Navigation references do not contribute
 // to this graph and cannot confer access. Kahn's algorithm also handles deep trees.

@@ -40,7 +40,7 @@ export class DebatePlans {
   clear() { this.pending.clear() }
   decline(id:string) { this.pending.delete(id) }
 
-  private material(input:DebateInput,members:Member[]) {
+  private material(input:DebateInput,members:Member[],frozen?:Setup) {
     const { conversationId:chat,origin,question,branch }=input
     const db=this.store.library.db
     const o=ownership(db,chat)
@@ -84,6 +84,7 @@ export class DebatePlans {
       const value=this.store.graph.source(chat,source,data)
       add({ source,...value })
     }
+    if(input.memory.length)check((this.store.activeMemory(chat)?.provider??'native')==='native','restricted')
     for (const [index,source] of input.memory.entries()) {
       const record=db.prepare("SELECT * FROM memory WHERE id=? AND revision=? AND conversationId=? AND status='accepted'")
         .get(source.id,source.revision,source.conversationId)
@@ -99,7 +100,31 @@ export class DebatePlans {
       check(value,'restricted')
       add({ source:{ id:source.id,revision:source.revision },memory:source,label:'Approved memory · '+value.label,text:value.text })
     }
-    return { context,excluded,originLabel }
+    const memoryGrants:Record<string,string>={}
+    for(const [i,pin] of (input.external??[]).entries()){
+      const label='External memory '+(i+1)+' · outside the common permission scope'
+      if(members.some(m=>m.memory==='off')){excluded.push(label);continue}
+      const service=this.store.memory
+      check(service,'memoryScope')
+      const projectOnly=members.some(m=>m.memory!=='personal')
+      if(frozen){
+        const entry=frozen.context.find(c=>c.external?.id===pin.id && c.external.revision===pin.revision)
+        if(!entry?.external){excluded.push(label);continue}
+        service.checkSources(chat,[{source:entry.external,text:entry.text}],projectOnly)
+        const grant=frozen.memoryGrants?.[entry.external.connection]
+        check(grant,'debatePermission')
+        memoryGrants[entry.external.connection]=grant
+        add(entry)
+      }else{
+        const selection=service.selection(chat,pin,projectOnly)
+        if(!selection){excluded.push(label);continue}
+        const {item,grant}=selection
+        check(!memoryGrants[item.source.connection]||memoryGrants[item.source.connection]===grant,'changed')
+        memoryGrants[item.source.connection]=grant
+        add({source:{id:pin.id,revision:0},external:item.source,label:'Approved memory · '+item.label,text:item.text})
+      }
+    }
+    return { context,excluded,originLabel,...(Object.keys(memoryGrants).length && {memoryGrants}) }
   }
   private auth(setup:Setup) {
     const { conversationId:chat,ref }=setup.input
@@ -113,14 +138,22 @@ export class DebatePlans {
       return [this.store.credentialRef(m.profileId),plan?.stamps]
     })
     return digest([setup.input,setup.projectId,setup.template,setup.policy,sameMembers(setup.members),setup.context,
-      setup.excluded,grants])
+      setup.excluded,grants,...(setup.memoryGrants?[setup.memoryGrants]:[])])
   }
   guard(setup:Setup,seal:string) {
     try {
       check(this.store.policy(setup.input.conversationId)===setup.policy,'debatePermission')
-      const current=this.material(setup.input,setup.members)
+      const current=this.material(setup.input,setup.members,setup)
       check(this.auth({ ...setup,...current })===seal,'debatePermission')
     } catch { throw new Fault('debatePermission') }
+  }
+  protected async verifyMemory(setup:Setup,seal:string,signal?:AbortSignal){
+    const items=setup.context.flatMap(c=>c.external?[{source:c.external,text:c.text}]:[])
+    if(!items.length)return
+    const service=this.store.memory
+    check(service && setup.memoryGrants,'debatePermission')
+    await service.verifySources(setup.input.conversationId,items,()=>this.guard(setup,seal),
+      setup.members.some(m=>m.memory!=='personal'),false,setup.memoryGrants,signal)
   }
   async verifyRoute(m:Member,setup:Setup) {
     const tuning=setup.input.settings?.find(s=>s.profileId===m.profileId && s.model===m.model)?.tuning
@@ -140,6 +173,7 @@ export class DebatePlans {
       ...common,reviewedAt:Date.now() }
     const seal=this.auth(setup)
     this.guard(setup,seal)
+    if(setup.memoryGrants)await this.verifyMemory(setup,seal)
     const limits=members.map(m=>({
       participantId:m.participantId,available:inputBudget(m.route),
       required:measureContext(privateInput({ setup,attempts:[],deliveries:[],items:[] },m,1),m.route)
@@ -148,7 +182,8 @@ export class DebatePlans {
     for (const [key,entry] of this.pending) if (entry.expires<Date.now()) this.pending.delete(key)
     if (this.pending.size>=12) this.pending.delete(this.pending.keys().next().value!)
     this.pending.set(stamp,{ setup,seal,expires })
-    return { ...structuredClone(setup),stamp,limits,expires }
+    const {memoryGrants:_private,...review}=structuredClone(setup)
+    return { ...review,stamp,limits,expires }
   }
   async consume(stamp:string,confirmed:boolean) {
     const entry=this.pending.get(stamp)
@@ -161,11 +196,13 @@ export class DebatePlans {
       const input=privateInput({ setup,attempts:[],deliveries:[],items:[] },m,1)
       check(measureContext(input,route)<=inputBudget(route),'debateBudget')
     }
+    if(setup.memoryGrants)await this.verifyMemory(setup,seal)
     this.guard(setup,seal)
+    check(entry.expires>Date.now(),'consent')
     return entry
   }
   references(setup:Setup) {
-    const refs:SourceRef[]=setup.context.flatMap(c=>!c.memory && 'revision' in c.source?[{ ...c.source,fixed:true as const }]:[])
+    const refs:SourceRef[]=setup.context.flatMap(c=>!c.memory && !c.external && 'revision' in c.source?[{ ...c.source,fixed:true as const }]:[])
     const { origin }=setup.input
     if (origin && !refs.some(r=>r.id===origin)) refs.push({ id:origin,revision:0 })
     return refs
@@ -175,7 +212,10 @@ export class DebatePlans {
     const chat=run.conversationId
     check(setup.projectId===ownership(this.store.library.db,chat).projectId && !restricted(this.store.library.db,cardId),'restricted')
     for (const item of setup.context) {
-      if (item.memory) {
+      if(item.external){
+        check(this.store.memory,'restricted')
+        this.store.memory.checkSources(chat,[{source:item.external,text:item.text}],setup.members.some(m=>m.memory!=='personal'))
+      }else if (item.memory) {
         const db=this.store.library.db
         check(db.prepare("SELECT 1 FROM memory WHERE id=? AND revision=? AND status='accepted'")
           .get(item.memory.id,item.memory.revision) && !restricted(db,item.memory.id),'restricted')

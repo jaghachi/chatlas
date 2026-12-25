@@ -1,0 +1,29 @@
+.memory-settings {
+  display:grid; gap:18px; padding-bottom:20px; font-size:13px; overflow-wrap:anywhere;
+}
+.memory-toolbar {
+  position:sticky; top:0; z-index:1; background:var(--raised); border-bottom:var(--line);
+  padding:10px 0; display:grid; gap:5px;
+}
+.memory-toolbar button { padding:5px 12px; border-radius:8px; }
+.memory-toolbar button[aria-pressed=true] { color:var(--accent); background:var(--tint); font-weight:600; }
+.memory-form { display:grid; gap:11px; min-width:0; grid-template-columns:minmax(0,1fr); }
+.memory-settings article, .memory-settings form { border:var(--line); border-radius:12px; padding:14px; }
+.memory-settings section + label { padding-top:16px; border-top:var(--line); }
+.memory-settings .settings-actions { gap:6px; }
+.memory-settings .settings-actions .primary { margin-left:0; }
+.memory-settings label.check { display:flex; align-items:center; gap:9px; font-weight:440; line-height:1.45; }
+.memory-settings input[type=checkbox] { width:16px; height:16px; flex:none; accent-color:var(--accent); }
+.memory-settings details > summary { cursor:pointer; color:var(--accent); line-height:1.5; }
+.memory-settings details[open] > summary { margin-bottom:9px; }
+.memory-settings .memory-form > button { justify-self:start; white-space:normal; }
+.memory-settings .memory-form + .memory-form, .memory-settings .check + .check { margin-top:4px; }
+.memory-settings progress { width:100%; accent-color:var(--accent); }
+.memory-checks { max-height:210px; overflow:auto; padding:6px 0; }
+.memory-records pre {
+  white-space:pre-wrap; user-select:text; padding:10px; max-height:240px; overflow:auto; font-size:12px;
+  background:var(--faint); border-radius:8px;
+}
+.memory-settings .window-stats { gap:8px; justify-content:space-between; }
+.memory-settings .discovery dt { text-transform:capitalize; }
+@media (max-width:580px) { .memory-settings .tuning-grid { grid-template-columns:minmax(0,1fr); } }

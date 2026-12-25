@@ -1,4 +1,5 @@
 import { resultResource } from '../storage/results'
+import { pathTips } from '../memory/migration'
 import { fileAccess,readChunks,saveImportedFile } from '../storage/importFiles'
 import { canPreviewFile } from '../../core/archives'
 import { writeFile } from 'node:fs/promises'
@@ -133,7 +134,12 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
     return true
   })
   handle('project', input => store.library.change(input))
-  handle('memory', input => store.library.memory(input))
+  handle('memory', input => store.memory!.native(input))
+  handle('memoryAdmin', input=>store.memory!.admin(input))
+  handle('memoryPaths', input=>pathTips(store.library.db,input.project,input.chat))
+  handle('memoryRecords', input=>store.memory!.history.records(input))
+  handle('memoryBrowse', input=>store.memory!.browse(input))
+  handle('memoryAction', input=>store.memory!.action(input))
   handle('rebuild', () => store.library.rebuildOnline())
   function afterRemoval(ids:string[]) {
     for (const id of ids) router.browser?.dispose(id)

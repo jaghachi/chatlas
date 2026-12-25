@@ -21,6 +21,17 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
   const [error, setError] = useState('')
   const [edits, setEdits] = useState<string[]>()
   const { route, messages, estimate, summaryRequests, summarySources = [], stamp } = preview
+  const adjust=(e:NonNullable<Preview['recall']>['included'][number],exclude=false)=>{
+    const {source}=e
+    const include=options?.include?.filter(r=>r.id!==source.id) ?? []
+    const external=options?.external?.filter(r=>r.id!==source.id) ?? []
+    if(!exclude && !e.required) {
+      if(source.kind==='external')external.push({id:source.id,revision:source.revision})
+      else include.push(source)
+    }
+    revise({...options,include,external,...(preview.recall?.provider && {reuse:stamp}),
+      ...(exclude && {exclude:[...new Set([...(options?.exclude ?? []),source.id])]})})
+  }
   const byId = useMemo(() => new Map(archive.map(m => [m.id, m])), [archive])
   const remote = !isLocal(route.profile)
   const provider=isVendor(route.profile.provider)?vendors[route.profile.provider]:'OpenAI'
@@ -106,6 +117,8 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
     {!!preview.recall && !summaryRequests && <div className="evidence-review">
       <strong>{preview.recall.review ? 'Review new sharing with this connection' : 'Project evidence'}</strong>
       <span>{preview.recall.included.length} included · {preview.recall.omitted.length} omitted</span>
+      {preview.recall.destinations?.length ? <span>{preview.recall.provider} · {preview.recall.destinations.join(', ')}</span> : null}
+      {preview.recall.degraded && <span>Limited retrieval. Semantic results may be unavailable.</span>}
       <button disabled={busy || disabled} onClick={() => revise({ disabled:true })}>Disable recall for this turn</button>
       {!!preview.recall.omitted.length && <details><summary>Why omitted</summary>
         {preview.recall.omitted.map((r,i) => <div key={i}>{r.id.slice(0,8)} · {r.reason}</div>)}
@@ -143,13 +156,12 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
           }}/> : <pre>{m.content}</pre>}
         {m.evidence && <div className="evidence-review">
           <span>{m.evidence.label} · ~{m.evidence.estimate} tokens</span>
-          <button onClick={() => locate(m.evidence!.source)}>Open source</button>
-          {m.evidence.source.kind==='memory' && <button onClick={() => correct(m.evidence!.source)}>Correct</button>}
-          <button disabled={busy || disabled} onClick={() => revise({ ...options,
-            include:(options?.include ?? []).filter(r => r.id!==m.evidence!.source.id),
-            exclude:[...new Set([...(options?.exclude ?? []),m.evidence!.source.id])] })}>Exclude</button>
-          <button disabled={busy || disabled} onClick={() => revise({ ...options,include:m.evidence!.required ?
-            options?.include?.filter(r => r.id!==m.evidence!.source.id) : [...(options?.include ?? []),m.evidence!.source] })}>
+          {m.evidence.source.kind==='external' ?
+            <span>{[m.evidence.source.provenance,m.evidence.source.trust,m.evidence.source.validity].filter(Boolean).join(' · ')}</span> :
+            <button onClick={() => { const s=m.evidence!.source; if(s.kind!=='external')locate(s) }}>Open source</button>}
+          {m.evidence.source.kind==='memory' && <button onClick={() => { const s=m.evidence!.source; if(s.kind==='memory')correct(s) }}>Correct</button>}
+          <button disabled={busy || disabled} onClick={() => adjust(m.evidence!,true)}>Exclude</button>
+          <button disabled={busy || disabled} onClick={() => adjust(m.evidence!)}>
             {m.evidence.required ? 'Unpin' : 'Pin for this turn'}</button>
         </div>}
         {m.modelSummary && <details><summary>Compare with original messages</summary>{m.summaryOf!.map(original)}</details>}

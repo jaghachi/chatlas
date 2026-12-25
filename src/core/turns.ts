@@ -14,6 +14,7 @@ import { check, Fault,publicIssue } from './errors'
 import { isLocal, isOpen, type AttemptRef, type Change, type Input, type Preview,
   type Snapshot, type StartRequest, type TurnRequest } from './contracts'
 import { summaryKey, type Attempt, type Progress, type Repository } from './repository'
+import type { MemoryReview, PreparedMemory } from './memory'
 
 type End = Extract<StreamEvent, { kind: 'end' }>
 interface ReplayHooks {
@@ -40,11 +41,20 @@ interface Live {
 }
 
 interface Preparation {
+  frozen?:MemoryReview
+  replay?:boolean
+  inspectOnly?:boolean
+  limits?:MemoryLimits
   reviewing?: boolean
   noTools?: boolean
   regenerate?: string
   // Validate the complete proposed preview before committing any replacements.
   candidate?: ReadonlyMap<string, string>
+}
+interface MemoryLimits { room:number; projectOnly:boolean; disabled:boolean }
+interface Review {
+  digest:string;expires:number;profileId:string;request?:TurnRequest;regenerate?:string
+  frozen?:MemoryReview;limits?:MemoryLimits
 }
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -71,7 +81,8 @@ export class Turns {
   private readonly active = new Map<string, Live>()
   // A direct send and an optional preview both bind a single-use receipt
   // to the actual history, account, catalog version and model.
-  private readonly reviews = new Map<string, { digest: string; expires: number; profileId: string; request?: TurnRequest; regenerate?: string }>()
+  private readonly reviews = new Map<string,Review>()
+  private readonly pendingMemory=new Set<AbortController>()
   private summarizing?: { stamp: string; conversationId: string; profileId: string; controller: AbortController }
   private sequence = 0
   private closing = false
@@ -100,7 +111,8 @@ export class Turns {
     return { context, reserve, overhead, maxInput, measured: this.usage.get(usageKey(route)) }
   }
 
-  private async prepare(request: TurnRequest, { reviewing = false, noTools = false, regenerate, candidate }: Preparation = {}) {
+  private async prepare(request: TurnRequest, { reviewing = false, noTools = false, regenerate, candidate,
+    frozen,replay,inspectOnly,limits }: Preparation = {}) {
     if(request.runtime)check(this.runtime && !request.agent && !noTools,'runtimeUnavailable')
     const policy = this.store.policy(request.conversationId)
     const identity=this.store.identity?.(request)
@@ -122,6 +134,7 @@ export class Turns {
     const materialDigest=evidence.length ? hash(evidence) : undefined
     const settings=contextSettings(view)
     const guard=()=>{
+      check(!this.closing,'restarted')
       routing?.guard()
       check(policy === this.store.policy(request.conversationId),'changed')
       check(settings===contextSettings(this.store.view(request.conversationId)),'changed')
@@ -154,7 +167,25 @@ export class Turns {
     const query=recallQuery(effective,context,prepared,budget)
     query.room-=toolCost(tools)
     if (identity && identity.memory!=='personal') query.projectOnly=true
-    const recall = this.store.recall(query,route)
+    if(limits){
+      query.room=Math.min(query.room,limits.room)
+      if(limits.projectOnly)query.projectOnly=true
+      if(limits.disabled)query.options={disabled:true}
+    }
+    let memory:PreparedMemory
+    if(inspectOnly)memory={plan:{included:[],omitted:[],policy}}
+    else if(this.store.prepareMemory){
+      const controller=new AbortController()
+      this.pendingMemory.add(controller)
+      try{
+        guard()
+        memory=await this.store.prepareMemory({query,route,prompt:context.inputs.at(-1)?.content??'',
+          representedText:prepared.map(m=>m.content),frozen,guard,signal:controller.signal,
+          mode:replay?'replay':reviewing?'preview':'dispatch'})
+        guard()
+      }finally{this.pendingMemory.delete(controller)}
+    }else memory={plan:this.store.recall(query,route)}
+    const recall=memory.plan
     const input = withEvidence(prepared,recall)
     const estimate = (request.runtime ? runtimeEstimate(input,budget) : measureContext(input,budget)) + toolCost(tools)
     check(context.inputs.at(-1)!.content.trim() || (reviewing && slots.length), 'draft')
@@ -169,7 +200,8 @@ export class Turns {
     const runtimePlan:RuntimePlan|undefined=request.runtime ? {
       request,settings:run,messages:input,tools,
       searchLabel:!search||search.state==='native'?undefined:search.state==='service'?search.service?.name:search.state,
-      grant:hash([request.conversationId,policy,settings,request.runtime,route.model,route.digest,route.routing,routing?.fingerprint])
+      grant:hash([request.conversationId,policy,settings,request.runtime,route.model,route.digest,route.routing,routing?.fingerprint,
+        ...(memory.review?[recall.included,memory.review.grants]:[])])
     }:undefined
     const runtime=runtimePlan && this.runtime!.plan(runtimePlan)
     const stamp = hash([fingerprint(request),input,route,estimate,context.auto,key,policy,recall,toolPlan,identity,routing?.fingerprint,
@@ -181,33 +213,67 @@ export class Turns {
       preview.agent={ ...identity,authorized,missing:identity.tools.filter(t=>!authorized.includes(t)),
         instructions:input.filter(m=>m.role==='system').map(m=>m.content).join('\n\n') }
     }
-    if (recall.included.length || recall.omitted.length) preview.recall = recall
+    if (recall.provider || recall.included.length || recall.omitted.length) preview.recall = recall
     if (batch) {
       preview.summaryRequests = batch.groups.reduce((n, group) => n + group.length, 0)
       preview.summarySources = missing.map(s => s.id)
       if (regenerate) preview.regenerate = true
     }
-    return { preview, context, runtimePlan,toolPlan,routing, selectionAtStart: conversation.selectedId, batch, key, version, sources, missing, guard }
+    return { preview, query, frozen:memory.review,context, runtimePlan,toolPlan,routing, selectionAtStart: conversation.selectedId, batch, key, version, sources, missing, guard }
   }
 
-  async preview(request: TurnRequest,noTools = false) {
-    const { preview, sources } = await this.prepare(request, { reviewing: true, noTools })
-    return this.issueReview(preview, sources.length ? request : undefined)
+  async preview(request: TurnRequest,noTools = false,mode?:'replay') {
+    const reuse=request.recall?.reuse
+    const last=reuse && !noTools ? this.reviews.get(reuse):undefined
+    if(reuse)check(last?.frozen && last.expires>Date.now(),'changed')
+    const { preview, sources,frozen } = await this.prepare(request, { reviewing: true, noTools,frozen:last?.frozen,replay:mode==='replay' })
+    if(reuse){
+      check(this.reviews.get(reuse)===last,'changed')
+      this.reviews.delete(reuse)
+    }
+    return this.issueReview(preview, sources.length ? request : undefined,undefined,frozen)
   }
 
-  private issueReview(preview: Preview, request?: TurnRequest, regenerate?: string) {
+  // Compare the same evidence under the intersection of both agents' grants
+  // and the smaller budget. Only the first preview performs a ranked search.
+  async comparePreviews(requests:TurnRequest[]) {
+    const inspection=await Promise.all(requests.map(r=>this.prepare(r,{reviewing:true,noTools:true,inspectOnly:true})))
+    const limits={room:Math.min(...inspection.map(p=>p.query.room)),projectOnly:inspection.some(p=>!!p.query.projectOnly),
+      disabled:inspection.some(p=>!!p.query.options?.disabled)}
+    let frozen:MemoryReview|undefined
+    const previews:Preview[]=[]
+    for(const request of requests){
+      const ready=await this.prepare(request,{reviewing:true,noTools:true,limits,frozen})
+      check(!ready.preview.summaryRequests,'summaryIncomplete')
+      frozen=ready.frozen
+      previews.push(this.issueReview(ready.preview,undefined,undefined,frozen,limits))
+    }
+    return previews
+  }
+
+  async remapComparison(request:TurnRequest,stamp:string) {
+    const last=this.reviews.get(stamp)
+    check(last?.limits && last.expires>Date.now(),'consent')
+    const ready=await this.prepare(request,{reviewing:true,noTools:true,frozen:last.frozen,limits:last.limits})
+    check(this.reviews.get(stamp)===last && last.expires>Date.now(),'consent')
+    this.reviews.delete(stamp)
+    return this.issueReview(ready.preview,undefined,undefined,ready.frozen,last.limits)
+  }
+
+  private issueReview(preview: Preview, request?: TurnRequest, regenerate?: string,frozen?:MemoryReview,limits?:MemoryLimits) {
     const now = Date.now()
     for (const [id, row] of this.reviews) if (row.expires <= now && id !== this.summarizing?.stamp) this.reviews.delete(id)
     if (this.reviews.size >= 64) this.reviews.delete(this.reviews.keys().next().value!)
     const stamp = hash(randomUUID())
-    this.reviews.set(stamp, { digest: preview.stamp, expires: now + 10 * 60_000, profileId: preview.route.profile.id, request, regenerate })
+    this.reviews.set(stamp, { digest: preview.stamp, expires: now + 10 * 60_000, profileId: preview.route.profile.id, request, regenerate,
+      frozen:frozen && structuredClone(frozen),limits })
     return { ...preview, stamp }
   }
 
   async reviewedSummary(stamp:string) {
     const review=this.reviews.get(stamp)
     check(review?.request && review.expires>Date.now(),'consent')
-    const { preview }=await this.prepare(review.request,{reviewing:true})
+    const { preview }=await this.prepare(review.request,{reviewing:true,frozen:review.frozen})
     check(this.reviews.get(stamp)===review && review.expires>Date.now() && preview.stamp===review.digest,'changed')
     return { ...preview,stamp }
   }
@@ -215,13 +281,13 @@ export class Turns {
   async reviewRegeneration(stamp: string, messageId: string) {
     const review = this.reviews.get(stamp)
     check(review?.request && !review.regenerate && review.expires > Date.now(), 'consent')
-    const current = await this.prepare(review.request, { reviewing: true })
+    const current = await this.prepare(review.request, { reviewing: true,frozen:review.frozen })
     check(current.preview.stamp === review.digest && !current.batch && current.sources.some(s => s.id === messageId), 'changed')
-    const next = await this.prepare(review.request, { reviewing: true, regenerate: messageId })
+    const next = await this.prepare(review.request, { reviewing: true, regenerate: messageId,frozen:review.frozen })
     check(this.reviews.get(stamp) === review && review.expires > Date.now() && next.key === current.key &&
       next.version === current.version && next.batch, 'changed')
     this.reviews.delete(stamp)
-    return this.issueReview(next.preview, review.request, messageId)
+    return this.issueReview(next.preview, review.request, messageId,next.frozen)
   }
 
   async generateSummaries(stamp: string, confirmed: true) {
@@ -244,7 +310,7 @@ export class Turns {
     this.summarizing = { stamp, conversationId, profileId, controller }
     try {
       const { preview, key, version, batch, sources, missing, guard } =
-        await this.prepare(request, { reviewing: true, regenerate: review.regenerate })
+        await this.prepare(request, { reviewing: true, regenerate: review.regenerate,frozen:review.frozen })
       check(this.reviews.get(stamp) === review && review.expires > Date.now() && preview.stamp === review.digest && key, 'changed')
       check(edits ? !batch : batch, 'changed')
       // Authorize every outbound request, including chunks that waited for
@@ -258,14 +324,14 @@ export class Turns {
       check(texts.length === targets.length, 'changed')
       const entries = targets.map(({ id, key }, i) => ({ key, text: texts[i]!, messageId: id }))
       const candidate = new Map(entries.map(entry => [entry.key, entry.text]))
-      const ready = await this.prepare(request, { reviewing: true, candidate })
+      const ready = await this.prepare(request, { reviewing: true, candidate,frozen:review.frozen })
       check(!controller.signal.aborted && this.reviews.get(stamp) === review &&
         ready.key === key && ready.version === version && !!ready.batch === !!issue, 'changed')
       ready.guard()
       this.store.saveSummaries(conversationId, entries)
       this.reviews.delete(stamp)
       if (issue) ready.preview.summaryIssue = issue
-      return this.issueReview(ready.preview, request)
+      return this.issueReview(ready.preview, request,undefined,ready.frozen)
     } finally {
       this.summarizing = undefined
     }
@@ -305,7 +371,10 @@ export class Turns {
     const duplicate = this.existing(request)
     if (duplicate) return duplicate
     this.available(request.conversationId)
-    const { preview, context, selectionAtStart, sources, toolPlan, guard,runtimePlan,routing } = await this.prepare(request,{noTools:!!replay})
+    const original=this.reviews.get(request.stamp)
+    if(original?.frozen)check(original.expires>Date.now(),'changed')
+    const { preview, context, selectionAtStart, sources, toolPlan, guard,runtimePlan,routing,query } =
+      await this.prepare(request,{noTools:!!replay,frozen:original?.frozen,limits:original?.limits})
     // Metadata lookup is asynchronous. Recheck the operation and slot at the
     // commit boundary. No await is permitted between this check and the claim.
     const raced = this.existing(request)
@@ -316,6 +385,7 @@ export class Turns {
     check(receipt && (local || request.confirmed), local && !sources.length ? 'changed' : 'consent')
     check(receipt.expires > Date.now() && receipt.digest === preview.stamp, 'changed')
     check(!preview.recall?.review || request.shared === true,'consent')
+    guard()
     replay?.guard()
     this.reviews.delete(request.stamp)
     const promptId = context.existingPrompt ?? randomUUID()
@@ -333,6 +403,7 @@ export class Turns {
         agent:preview.agent,tools:preview.tools,recall:preview.recall,messages: preview.messages, estimate: preview.estimate, digest: preview.stamp, route: preview.route,
         sources: [...(request.materials ?? []), ...attempt.inputIds.map(id => ({ id,revision:0 }))], policy: 1,
         ...(replay?.prior && { replayOf:replay.prior }),
+        ...(replay || context.existingPrompt || query.options?.disabled || query.options?.skipExternal ? {skipCapture:true as const}:{}),
         request: { nodeSettings:request.nodeSettings,runtime:request.runtime,agent:request.agent,conversationId: request.conversationId, action: request.action, targetId: request.targetId,
           profileId: request.profileId, model: request.model, text: request.text, tuning: request.tuning,
           draftSources:request.draftSources, sourceOrder:request.sourceOrder,
@@ -581,6 +652,7 @@ export class Turns {
     this.closing = true
     this.runtime?.close()
     this.reviews.clear()
+    for(const controller of this.pendingMemory)controller.abort()
     this.summarizing?.controller.abort()
     for (const live of this.active.values()) {
       live.controller.abort()

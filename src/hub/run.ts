@@ -69,6 +69,18 @@ async function run(lease:Lease,plan?:BackupPlan,site?:string,port?:string) {
     if (line==='stop') return shutdown()
     if (line==='health') return health()
     if (line==='backup') return startBackup()
+    if(line==='memory'){
+      const {connections}=hub.runtime.memory.settings.info()
+      return print({memory:connections.map(({id,name,state})=>({id,name,state}))})
+    }
+    if(line.startsWith('memory-unlock ')){
+      // Private supervisor pipe only. An interactive terminal would echo the
+      // secret. Never accept it as a CLI argument or in the environment.
+      check(!process.stdin.isTTY,'consent')
+      const grant=z.strictObject({id:z.uuid(),secret:z.string().min(1).max(8192).regex(/^[^\r\n]+$/)}).parse(JSON.parse(line.slice(14)))
+      await hub.runtime.memory.settings.unlock(grant.id,grant.secret,true)
+      return print({unlocked:grant.id})
+    }
     if (access && line.startsWith('invite ')) {
       const approval=invitation.parse(JSON.parse(line.slice(7)))
       return print(access.invite(approval))

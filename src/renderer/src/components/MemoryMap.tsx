@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ArrowUpRight, BrainCircuit, ChevronLeft, ChevronRight, CircleOff, Folder, GitBranch,
   MessageSquare, NotebookText, Search, UserRound, X } from 'lucide-react'
 import type { ContextBudget, ContextInput, Message, Preview, Snapshot, TurnRequest } from '../../../core/contracts'
-import type { SentInput } from '../../../core/graph'
+import { useRecorded } from './RecordedMemory'
 import { unassigned, type MemoryMapInfo, type RecallPlan } from '../../../core/library'
 import { inputBudget } from '../../../core/capabilities'
 import { planContext } from '../../../core/contextPlan'
@@ -10,9 +10,10 @@ import { draftContext, useRecallEstimate } from './ContextMeter'
 import { Modal } from './Controls'
 import { contextRows, projectRows, recallRows, skippedRows, type MapRow } from './memoryDiagram'
 import type { LibraryPanel, MapView } from './useLibrary'
+import { KnowledgePanel, type PinControl } from './KnowledgePanel'
 import './MemoryMap.css'
 
-interface Props {
+interface Props extends PinControl {
   library:LibraryPanel; snapshot:Snapshot; view:MapView; preview?:Preview
   request:TurnRequest; budget?:ContextBudget; projectOnly:boolean
 }
@@ -161,7 +162,7 @@ function Draft({info,locate,props}:{info:Scope;locate:Locate;props:Props}) {
   const {snapshot,request,projectOnly,budget,library}=props
   const materials=library.canvas.versions
   const {plan,status}=useRecallEstimate({snapshot,request,projectOnly,budget,materials,
-    recallActive:info.project.recall ? info.project.revision : undefined})
+    recallActive:(library.info?.activeMemory?.automatic??info.project.recall) ? info.project.revision : undefined})
   const available=!!budget && inputBudget(budget)>0
   const messages=useMemo(()=>{
     if(snapshot.live)return
@@ -176,7 +177,7 @@ function Draft({info,locate,props}:{info:Scope;locate:Locate;props:Props}) {
   if(!available)return <Board info={info} locate={locate} title={messages.at(-1)?.content.trim() || 'Empty branch draft'}
     target="Selection" inputs={{messages}} description="Selected chat sources before summarization. Choose a ready model to estimate recall and the final context."/>
   if(status==='loading')return <Empty text="Checking this draft against project memory…"/>
-  const statusText=status==='off'?'Automatic recall is off for this draft.':status==='error'?
+  const statusText=plan?.pending?'GBrain recall runs at preview or send. This estimate is local.':status==='off'?'Automatic recall is off for this draft.':status==='error'?
     'Recall estimate unavailable. Check the context preview.':projectOnly?'The agent can use project memory only.':
     'Recall uses the prompt and up to three recent messages on this branch.'
   return <Board info={info} locate={locate} title={messages.at(-1)?.content.trim() || 'Empty branch draft'} target="Draft estimate"
@@ -184,18 +185,11 @@ function Draft({info,locate,props}:{info:Scope;locate:Locate;props:Props}) {
 }
 
 function Reply({info,locate,message}:{info:Scope;locate:Locate;message:Message}) {
-  const [sent,setSent]=useState<SentInput|null>()
-  useEffect(()=>{
-    let active=true
-    window.chatlas.sent({conversationId:info.current,answerId:message.id}).then(result=>{
-      if(active)setSent(result.ok?result.value:null)
-    },()=>{if(active)setSent(null)})
-    return ()=>{active=false}
-  },[info.current,message.id])
+  const {sent,reveal}=useRecorded(info.current,message.id)
   if(!sent)return <Empty text={sent===null?'No accessible input record for this reply.':'Reading recorded inputs…'}/>
-  return <Board info={info} locate={locate} inputs={sent} target={'Prompt for #'+message.ordinal}
+  return <>{reveal}<Board info={info} locate={locate} inputs={sent} target={'Prompt for #'+message.ordinal}
     title={sent.messages.at(-1)?.content || 'Prompt'}
-    description={'Inputs recorded for '+sent.route.model+' when this reply was requested. Later edits to memory do not change this record.'}/>
+    description={'Inputs recorded for '+sent.route.model+' when this reply was requested. Later edits to memory do not change this record.'}/></>
 }
 
 export function MemoryMap(props:Props) {
@@ -218,9 +212,13 @@ export function MemoryMap(props:Props) {
   const close=()=>l.showMap(undefined)
   const locate:Locate=node=>{close();l.locate(node)}
   const exact=tab==='Preview'
+  const active=l.info?.activeMemory
+  const external=active?.provider==='gbrain'
   const project=info?.project
   const noPath=info?.chats.filter(c=>!c.mainId && c.id!==id).length
-  const projectDescription=project?.id===unassigned?'Unassigned is private. Create a project and move chats into it for cross-chat recall.':
+  const projectDescription=external?'Local main paths show conversation ancestry. Open Knowledge for GBrain facts and relationships.':
+    active?.provider==='disabled'?'Memory is disabled. Main paths remain local.':
+    project?.id===unassigned?'Unassigned is private. Create a project and move chats into it for cross-chat recall.':
     'Saved memories and main paths belong to this project. Personal memory is '+(project?.personal?'shared by opt-in.':'off.')+
     (noPath?' '+noPath+(noPath===1?' other chat has':' other chats have')+' no main path for automatic excerpts.':'')+
     (info?.truncated?' Showing the first 1,000 saved entries.':'')
@@ -228,6 +226,7 @@ export function MemoryMap(props:Props) {
     <header>
       <h2><BrainCircuit size={20}/>Memory map</h2>
       {exact?<strong>Context preview</strong>:<div className="mm-tabs">
+        {external && <button aria-pressed={tab==='Knowledge'} onClick={()=>l.showMap({tab:'Knowledge'})}>Knowledge</button>}
         {(['Project','Draft','Reply'] as const).map(name=><button key={name} aria-pressed={name===tab}
           onClick={()=>l.showMap({...view,tab:name})}>{name}</button>)}
       </div>}
@@ -240,12 +239,14 @@ export function MemoryMap(props:Props) {
           {tab==='Reply' && answer ? <select aria-label="Recorded reply" value={answer.id}
             onChange={e=>l.showMap({tab,answer:e.target.value})}>
             {replies.map(m=><option key={m.id} value={m.id}>#{m.ordinal} · {m.text.slice(0,80)}</option>)}
-          </select> : tab==='Project' ? <span>Automatic recall {project.recall?'on':'off'}</span> :
+          </select> : tab==='Knowledge'?<span>GBrain</span>:tab==='Project' ? <span>Automatic recall {(active?.automatic??project.recall)?'on':'off'}</span> :
             <span>{exact?'Planned inputs':tab==='Reply'?'Recorded inputs':'Main branch draft'}</span>}
           {!exact && <div><button onClick={()=>{close();l.open('Memory')}}>Manage memory</button>
             <button onClick={()=>{close();l.open('Projects')}}>Project settings</button></div>}
         </div>
-        {tab==='Project' ? <Board info={info} locate={locate} title={project.name} target="Project" description={projectDescription}/> :
+        {tab==='Knowledge' && external ? <KnowledgePanel map library={l} pin={props.pin} pins={props.pins}/>:
+          tab==='Project' ? <Board info={{...info,project:{...info.project,recall:!external&&(active?.automatic??project.recall)},
+            memories:external||active?.provider==='disabled'?[]:info.memories}} locate={locate} title={project.name} target="Project" description={projectDescription}/> :
           tab==='Draft' ? <Draft info={info} locate={locate} props={props}/> :
           tab==='Reply' ? (answer ? <Reply key={answer.id} info={info} locate={locate} message={answer}/> :
             <Empty text="There are no completed replies to inspect in this chat yet."/>) :

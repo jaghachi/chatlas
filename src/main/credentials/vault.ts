@@ -21,6 +21,7 @@ async function usable(os: Protection, platform: NodeJS.Platform) {
 }
 
 type Credential = {kind:'web';profileId:'ollama-web';key:string}
+  | {kind:'memory';profileId:string;binding:string;key:string}
   | { kind:'desktop';profileId:string; key:string }
   | { kind: 'apiKey'; profileId: string; key: string }
   | { kind:'developer';profileId:string;provider:import('../../core/developer').Vendor;key:string;workspace?:string }

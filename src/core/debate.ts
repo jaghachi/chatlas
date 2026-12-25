@@ -1,13 +1,14 @@
 import { z } from 'zod'
 import { groupCheck,type Participant } from './agents'
 import { bodyText,draftSource,geometry,sourceRef,uid,type SourceRef } from './graph'
-import { citation,type Citation } from './library'
+import { citation,externalPin,type Citation,type ExternalSource } from './library'
 import type { Issue,Terminal } from './contracts'
 import type { Parsed,PlanItem,Position,Proposal } from './rounds'
 
 export const debateInput=groupCheck.extend({
   origin:uid.nullable(),question:bodyText(60000),branch:z.boolean(),
   sources:z.array(z.union([sourceRef,draftSource])).max(500),memory:z.array(citation.extend({ kind:z.literal('memory') })).max(32),
+  external:z.array(externalPin).max(16).optional(),
   predecessor:uid.optional(),intervention:bodyText(2000).optional()
 })
 export type DebateInput=z.infer<typeof debateInput>
@@ -38,10 +39,11 @@ export interface DebateExcerpt { label:string;text:string;origin:string|null;rol
 export type RunState='running'|'paused'|'blocked'|'interrupted'|'cancelled'|'sealed'|'revoked'
 export type AttemptState='streaming'|Terminal|'invalid'
 export interface Member extends Participant { letter:string }
-export interface CommonText { label:string;text:string;source:SourceRef|{id:string;prompt:true};memory?:Citation }
+export interface CommonText { label:string;text:string;source:SourceRef|{id:string;prompt:true};memory?:Citation;external?:ExternalSource }
 export interface Setup {
   input:DebateInput;projectId:string;group:string;policy:string;template:number;members:Member[]
   context:CommonText[];excluded:string[];originLabel:string;reviewedAt:number
+  memoryGrants?:Record<string,string>
 }
 export interface SlotLimit { participantId:string;required:number;available:number }
 export interface DebatePreview extends Setup { stamp:string;limits:SlotLimit[];expires:number }

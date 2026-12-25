@@ -141,6 +141,7 @@ test('Branch browser · manual sign-in, guest forks, isolated tabs, snapshot, re
     await second.click('Profiles')
     await second.click('Delete profile')
     await button(reopened.page,'Delete and clear').click()
+    await reopened.page.locator('.browser-confirm').waitFor({state:'detached'})
     await second.panel.getByText('Browse in this branch').waitFor()
     assert.equal(await second.panel.locator('option').count(),1)
     assert.equal(reopened.db.prepare('SELECT COUNT(*) AS n FROM browser_profiles').get()!.n,0)

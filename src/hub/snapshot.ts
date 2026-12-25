@@ -5,12 +5,13 @@ import { open } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
-import { Readable } from 'node:stream'
+import { ReadableStream as WebStream } from 'node:stream/web'
 import { z } from 'zod'
 import { check } from '../core/errors'
 import { discardShadow } from '../main/storage/librarySchema'
 import { probeWorkspace, localDirectory, ownerRow, archiveFile } from '../main/workspace'
 import { schemaVersion, verifyDatabase } from '../main/storage/migrations'
+import { memoryTables } from '../main/storage/memorySchema'
 import { interruptDebates } from '../main/storage/debateSchema'
 
 export const sha=(s:string)=>createHash('sha256').update(s).digest('hex')
@@ -21,6 +22,7 @@ export const counts=(db:DatabaseSync,version=schemaVersion)=>{
   const current=version>=12?[...tables,'answer_results','answer_files']:tables
   if(version>=13)current.push('import_history','import_archive','import_groups','import_files','import_blobs','import_chunks','import_mappings')
   if(version>=14)current.push('context_summaries')
+  if(version>=15)current.push(...memoryTables)
   return Object.fromEntries(current.map(table=>[table,Number(db.prepare('SELECT count(*) AS n FROM '+table).get()!.n)]))
 }
 
@@ -49,7 +51,9 @@ export async function* chunks(stream:ReadableStream<Uint8Array>) {
     }
   } finally { await reader.cancel().catch(()=>{}) }
 }
-export const asWeb=(input:Readable)=>Readable.toWeb(input) as unknown as ReadableStream<Uint8Array>
+// Pull on demand. A cancelled decryption must also stop the file iterator,
+// including when the next read completes after a header or identity failure.
+export const asWeb=(input:AsyncIterable<Uint8Array>)=>WebStream.from(input) as unknown as ReadableStream<Uint8Array>
 export async function saveStream(path:string,source:AsyncIterable<Uint8Array>,max:number,signal?:AbortSignal,progress?:(bytes:number)=>void) {
   const handle=await open(path,'wx',0o600)
   try {
@@ -92,6 +96,12 @@ const cleanup=`
     DELETE FROM display_answers; DELETE FROM browser_profiles;
     DELETE FROM service_rules WHERE owner='ollama-web' OR owner LIKE 'resources/%';
     UPDATE profiles SET credentialRef=NULL, available=0, account=NULL;
+    UPDATE memory_connections SET credentialRef=NULL;
+    DELETE FROM memory_sync_runs WHERE state IN ('preview','building');
+    UPDATE memory_sync_runs SET state='paused' WHERE state='running';
+    UPDATE memory_sync_jobs SET state='verify' WHERE state='writing';
+    UPDATE memory_bindings SET data=json_set(data,'$.capture',json('false'),'$.captureSummaries',json('false'),'$.hubEditors',json('false'))
+      WHERE scope!='workspace';
     UPDATE workspace SET hostId=NULL,currentId=NULL;
     UPDATE owner_state SET mode='quarantine',settings=NULL;
     DELETE FROM hub_clients; DELETE FROM hub_receipts; DELETE FROM debate_owners;
@@ -214,7 +224,7 @@ export async function snapshot(db:DatabaseSync,root:string,plan:BackupPlan,optio
       yield Buffer.from(JSON.stringify(meta)+'\n')
       yield* createReadStream(path)
     }
-    const stream=await age.encrypt(asWeb(Readable.from(envelope(),{ objectMode:false })))
+    const stream=await age.encrypt(asWeb(envelope()))
     const sealed=join(dir,name)
     const length=await saveStream(sealed,chunks(stream),maxBytes,options.signal)
     const digest=await checksum(sealed)

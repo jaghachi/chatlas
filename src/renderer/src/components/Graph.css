@@ -192,6 +192,7 @@
 .recall-toggle label { min-width:0; flex:1; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
 .recall-toggle input { accent-color:var(--accent); margin-right:4px; }
 .evidence-review { background:var(--faint); max-height:140px; overflow:auto; }
+dialog > .evidence-review { flex-shrink:0; max-height:min(140px,18vh); overflow-wrap:anywhere; }
 .evidence-review button,.recall-toggle button { font-size:12px; padding:2px 4px; color:var(--accent); }
 
 .selection-actions, .selection-menu {

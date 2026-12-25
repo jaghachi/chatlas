@@ -2,6 +2,7 @@ import { useEffect,useMemo,useState } from 'react'
 import { refKey,versionOf,type Version } from '../../../core/agents'
 import { ancestry } from '../../../core/conversations'
 import type { DebateInput,DebatePreview,Member } from '../../../core/debate'
+import type { KnowledgeItem } from '../../../core/memory'
 import { refOf } from '../../../core/graph'
 import { instructions } from '../../../core/rounds'
 import { connectionName } from '../preferences'
@@ -40,6 +41,10 @@ export function DebateSetup({ draft,library:l,agents:a,actions,busy,lock }:Props
   const promptText=(id:string)=>quoted.get(id) ?? c.drafts.prompt(id)?.text
   const hasPrompts=ids.some(id=>promptText(id)!==undefined)
   const [memory,include]=useState<string[]>(last?.memory.map(s=>s.id) ?? [])
+  const [external,pin]=useState<string[]>([])
+  const [records,list]=useState<KnowledgeItem[]>()
+  const [term,searchFacts]=useState('')
+  const brain=l.info?.activeMemory?.provider==='gbrain'
   const anchor=draft.origin ?? last?.origin ?? (ids.length?eligible.find(m=>ids.includes(m.id))?.id:undefined)
     ?? eligible.find(m=>m.id===w.snapshot?.conversation.selectedId)?.id ?? eligible.at(-1)?.id ?? null
   const [origin,select]=useState(anchor)
@@ -50,7 +55,8 @@ export function DebateSetup({ draft,library:l,agents:a,actions,busy,lock }:Props
   const [change,note]=useState('')
   const [plan,review]=useState<DebatePreview>()
   const selected=groups.find(row=>refKey(row)===group)
-  const memories=l.info?.memories.filter(m=>m.status==='accepted' && (m.projectId===l.active || m.scope==='personal')) ?? []
+  const memories=brain||l.info?.activeMemory?.provider==='disabled'?[]:l.info?.memories.filter(m=>m.status==='accepted' &&
+    (m.projectId===l.active || m.scope==='personal' && l.info?.activeMemory?.personal)) ?? []
   const threads=useMemo(()=>ancestry(new Map(messages.map(m=>[m.id,m])),origin),[messages,origin])
   const candidates=materials.filter(m=>!ids.includes(m.id) && (!branch || !threads.some(x=>x.id===m.id)) &&
     (!query || nameOf(m).toLocaleLowerCase().includes(query.toLocaleLowerCase())))
@@ -68,6 +74,13 @@ export function DebateSetup({ draft,library:l,agents:a,actions,busy,lock }:Props
   useEffect(()=>()=>{ if (plan) void window.chatlas.declineDebate(plan.stamp) },[plan])
   useEffect(()=>{ void l.refresh() },[])
   function toggle(id:string,values:string[]) { return values.includes(id)?values.filter(v=>v!==id):[...values,id] }
+  async function browse(personal=false){
+    lock(true);w.setIssue(null)
+    try{
+      const {items}=unwrap(await window.chatlas.memoryBrowse({op:'list',conversationId:c.chat,query:term.trim()||undefined,personal}))
+      list(items);pin([])
+    }catch(e){w.report(e)}finally{lock(false)}
+  }
   async function prepare() {
     if (!selected) return
     lock(true)
@@ -78,7 +91,8 @@ export function DebateSetup({ draft,library:l,agents:a,actions,busy,lock }:Props
         const text=promptText(key)
         return text!==undefined?{id:key,text}:refOf(c.items.get(key)!)
       }),
-        memory:memory.map(id=>{
+        ...(brain && {external:records?.filter(i=>external.includes(i.source.id)).map(({source:{id,revision}})=>({id,revision}))}),
+        memory:(brain?[]:memory).map(id=>{
           const m=memories.find(m=>m.id===id)!
           return { conversationId:m.conversationId,id,revision:m.revision,kind:'memory',start:0,end:m.text.length }
         }),...(previous && { predecessor:previous.id,intervention:change }) }
@@ -100,7 +114,8 @@ export function DebateSetup({ draft,library:l,agents:a,actions,busy,lock }:Props
       <strong>{plan.group} · v{plan.input.ref.revision} · {plan.members.length} participants · {plan.members.length*5} scheduled contributions</strong>
       <p>All participants receive this question and the same approved material. In rounds 2–5, each visible answer from
         the previous round goes to every other listed destination. Personal instructions stay with their recipient.</p>
-      <p>There are no automatic retries, live tool calls or fresh memory lookups. A retry requires separate approval and can incur another charge.</p>
+      <p>There are no automatic retries or live model tools. A retry requires separate approval and can incur another charge.</p>
+      {plan.context.some(x=>x.external) && <p>Chatlas rechecks these exact records with GBrain before each contribution. The approved evidence is saved with this debate.</p>}
       <strong>{plan.originLabel} · {plan.input.branch?'Branch to origin':'Only selected evidence'}</strong>
       <pre>{plan.input.question}</pre>
       {hasPrompts && <p>Authorizing the debate saves the listed prompt quotes with this run and shares them with each participant.</p>}
@@ -152,8 +167,18 @@ export function DebateSetup({ draft,library:l,agents:a,actions,busy,lock }:Props
         <input type="search" aria-label="Find debate evidence" value={query} onChange={e=>type(e.target.value)} placeholder="Find a card or message"/>
         {candidates.slice(0,40).map(m=><div key={m.id}><button onClick={()=>pick([...ids,m.id])}>Add · {nameOf(m)}</button></div>)}
       </details>
-      <details><summary>Approved memory · {memory.length}</summary>
-        {!memories.length && <p>No approved memories here.</p>}
+      <details><summary>Approved memory · {brain?external.length:memory.length}</summary>
+        {brain && w.host?.mode!=='hub' && <>
+          <p>Only selected facts permitted for every participant are shared. Checking a selection sends its reference and excerpt to GBrain.</p>
+          <div className="time-buttons">
+            <input type="search" aria-label="Filter GBrain evidence" value={term} maxLength={1600} placeholder="Optional text filter" onChange={e=>searchFacts(e.target.value)}/>
+            <button disabled={busy} onClick={()=>void browse()}>Load project facts</button>
+            {l.info?.activeMemory?.personal && <button disabled={busy} onClick={()=>void browse(true)}>Load personal facts</button>}
+          </div>
+          {records?.map(i=><label key={i.source.id}><input type="checkbox" checked={external.includes(i.source.id)}
+            disabled={!external.includes(i.source.id)&&external.length>=16} onChange={()=>pin(toggle(i.source.id,external))}/>{i.label} · {i.text}</label>)}
+        </>}
+        {(!brain&&!memories.length||records?.length===0) && <p>No approved memories here.</p>}
         {memories.map(m=><label key={m.id}><input type="checkbox" checked={memory.includes(m.id)}
           onChange={()=>include(toggle(m.id,memory))}/>{m.kind} · {m.scope} · {m.text}</label>)}
       </details>

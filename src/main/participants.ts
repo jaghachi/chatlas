@@ -86,12 +86,7 @@ export class Comparisons {
   constructor(private readonly participants:Participants,private readonly turns:Turns) {}
   async preview({ request,agents,settings }:CompareRequest) {
     const requests=agents.map(use=>this.participants.resolve(request,use,settings))
-    const previews:Preview[]=[]
-    for (const r of requests) {
-      const preview=await this.turns.preview(r,true)
-      check(!preview.summaryRequests,'summaryIncomplete')
-      previews.push(preview)
-    }
+    const previews=await this.turns.comparePreviews(requests)
     const materials=previews.map(p=>fingerprint(content(p).filter(m=>m.role!=='system')))
     check(materials[0]===materials[1],'comparison')
     const stamp=randomUUID()
@@ -114,7 +109,7 @@ export class Comparisons {
         if (pair.cancelled.has(index)) { results.push({ alias,status:'cancelled' });continue }
         try {
           const next=prompt ? { ...request,action:'answer' as const,targetId:prompt,text:'' }:request
-          const actual=await this.turns.preview(next,true)
+          const actual=await this.turns.remapComparison(next,approved.stamp)
           check(proof(actual)===proof(approved),'changed')
           const done=Promise.withResolvers<CompareResult>()
           const operationId=randomUUID()
