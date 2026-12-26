@@ -1,0 +1,45 @@
+services:
+  provisioner:
+    image: buildpack-deps:trixie-scm
+    user: "568:568"
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      core: 0
+    tmpfs:
+      - /tmp:mode=1777,nosuid,nodev
+    working_dir: /opt/provisioner
+    entrypoint: ["python3", "-B", "-E", "-s", "-u", "server.py"]
+    command: ["serve"]
+    env_file:
+      - ${PROVISIONER_DIR:-/mnt/AI/gbrain/config/provisioner}/provisioner.env
+    environment:
+      HOME: /data
+      GBRAIN_HOME: /data
+      CHATLAS_GBRAIN: /data/bin/gbrain
+      CHATLAS_BIND: 0.0.0.0
+    volumes:
+      - type: bind
+        source: ${PROVISIONER_DIR:-/mnt/AI/gbrain/config/provisioner}
+        target: /opt/provisioner
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${GBRAIN_RUNTIME:-/mnt/AI/gbrain/config/runtime}
+        target: /data
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${PROVISIONER_STATE:-/mnt/AI/gbrain/config/provisioner-state}
+        target: /state
+        bind: {create_host_path: false}
+    ports:
+      - "127.0.0.1:${PROVISIONER_PORT:-3132}:3132"
+    networks: [gbrain]
+
+networks:
+  gbrain:
+    external: true
+    name: ${GBRAIN_NETWORK:-ix-gbrain-postgres_default}
