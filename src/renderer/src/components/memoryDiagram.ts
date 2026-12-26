@@ -24,7 +24,7 @@ export function projectRows({project,memories,chats}:MemoryMapInfo) {
         'Chatlas checks the draft and recent messages for matching words. The source must still be available and fit the input budget.'
     }
   })
-  if (project.id!==unassigned) for (const chat of chats) {
+  if (project.id!==unassigned||project.recall) for (const chat of chats) {
     if (!chat.mainId) continue
     rows.push({id:chat.mainId,origin:chat.id,from:chat.title,label:'Main path',kind:'path',
       text:chat.mainText || 'Messages up to the main reply',note:'Main reply preview',inactive:!project.recall,

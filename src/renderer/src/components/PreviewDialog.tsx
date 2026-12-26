@@ -119,6 +119,7 @@ export function PreviewDialog({ preview, messages: archive, send, close, update,
       <span>{preview.recall.included.length} included · {preview.recall.omitted.length} omitted</span>
       {preview.recall.destinations?.length ? <span>{preview.recall.provider} · {preview.recall.destinations.join(', ')}</span> : null}
       {preview.recall.degraded && <span>Limited retrieval. Semantic results may be unavailable.</span>}
+      {!!preview.recall.unavailable?.length && <span role="alert">These sources could not be queried · {preview.recall.unavailable.join(', ')}. Review the remaining evidence before sending.</span>}
       <button disabled={busy || disabled} onClick={() => revise({ disabled:true })}>Disable recall for this turn</button>
       {!!preview.recall.omitted.length && <details><summary>Why omitted</summary>
         {preview.recall.omitted.map((r,i) => <div key={i}>{r.id.slice(0,8)} · {r.reason}</div>)}

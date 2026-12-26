@@ -9,6 +9,9 @@ import { rebuildOnline } from './rebuild'
 import { ftsEnabled, resolveSource, search } from './search'
 import { ownership, recordSources, requireAccess, restricted, revokeLinks, revokeMemory } from './policy'
 import { revokeProjections,revokeSources } from './memorySync'
+import { bindings,memoryConfig } from './memoryScope'
+import { policyModel } from '../../core/memoryPolicy'
+import { hiddenMessage,lineageAllowed,shareable } from './memoryLineage'
 
 export type Transaction = <T>(run:()=>T) => T
 type RemovalScope = 'chat'|'trash'
@@ -35,7 +38,9 @@ export class Library {
   }
   info(chat:string):LibraryInfo {
     const { projectId:active } = ownership(this.db,chat)
-    const memories = this.db.prepare(`SELECT * FROM memory WHERE (projectId=? OR scope='personal')
+    // Editing belongs to the originating location. Other readers see
+    // authorized evidence or a source-redacted Personal map entry only.
+    const memories = this.db.prepare(`SELECT * FROM memory WHERE projectId=?
       AND status IN ('accepted','proposal','review','transferred') AND id NOT IN (SELECT id FROM restricted_items)
       AND (status!='transferred' OR id NOT IN (SELECT localId FROM memory_withdrawals))
       ORDER BY effectiveAt DESC,id LIMIT 500`).all(active).map(row=>memoryRow(
@@ -44,10 +49,14 @@ export class Library {
     return { projects:this.projects(),active,memories,engine:ftsEnabled(this.db) ? 'fts5':'literal',unsupported }
   }
 
-  memoryMap(chat:string):MemoryMapInfo {
+  memoryMap(chat:string,editor=false):MemoryMapInfo {
     const { projectId } = ownership(this.db,chat)
     const project = this.projects().find(p => p.id===projectId)!
-    const onlyChat = projectId===unassigned ? chat : null
+    const config=bindings(this.db,projectId,false,editor)
+    const onlyChat = projectId===unassigned && (!config.settings.policy||!config.personal) ? chat : null
+    project.personal=config.provider==='native' && config.personal && !onlyChat
+    project.recall=config.provider==='native' && config.node.automatic
+    const nodes=policyModel(memoryConfig(this.db)).nodes
     const active = `coalesce(json_extract(w.organizer,'$.chats."'||c.id||'".state'),
       CASE WHEN c.importedArchive THEN 'archive' ELSE '' END)=''`
     const chats = this.db.prepare(`SELECT c.id,c.title,
@@ -59,7 +68,8 @@ export class Library {
       WHERE c.projectId=? AND (? IS NULL OR c.id=?) AND ${active}
       ORDER BY c.updatedAt DESC,c.id`).all(projectId,onlyChat,onlyChat).map(c => ({
         id:String(c.id),title:String(c.title),mainId:c.mainId ? String(c.mainId) : null,
-        ...(c.mainText && !onlyChat ? {mainText:String(c.mainText)} : {})
+        ...(c.mainText && !onlyChat && !hiddenMessage(this.db,String(c.id),String(c.mainId)) &&
+          lineageAllowed(this.db,projectId,[String(c.mainId)],false,editor) ? {mainText:String(c.mainText)} : {})
       }))
     const visible = new Set(chats.map(c => c.id))
     const limit = 1000
@@ -70,7 +80,14 @@ export class Library {
         AND ((m.projectId=? AND m.scope='project' AND m.status IN ('accepted','proposal','review'))
           OR (?=1 AND m.scope='personal' AND m.status='accepted'))
       ORDER BY (m.status='accepted') DESC,m.effectiveAt DESC,m.id LIMIT ?`)
-      .all(onlyChat,onlyChat,projectId,Number(!onlyChat && project.personal),limit+1)
+      .all(onlyChat,onlyChat,projectId,Number(project.personal),limit+1)
+      .filter(r=>{
+        if(config.provider!=='native')return false
+        const owner=String(r.projectId)
+        if(owner===projectId)return lineageAllowed(this.db,projectId,[String(r.id)],false,editor)
+        const node=nodes.get(owner)
+        return node && node.provider==='native' && node.mode!=='isolated' && shareable(this.db,String(r.id),owner)
+      })
     const memories = rows.slice(0,limit).map(row => {
       const { projectId,conversationId,sources,...memory } = memoryRow(row)
       if (!visible.has(conversationId)) return { ...memory,sources:[] }
@@ -100,6 +117,12 @@ export class Library {
       }
       const { projectId } = edit
       check(db.prepare('SELECT 1 FROM projects WHERE id=?').get(projectId),'project')
+      if(edit.op==='rename'){
+        check(projectId!==unassigned,'project')
+        check(!db.prepare('SELECT 1 FROM projects WHERE name=? AND id!=?').get(edit.name.trim(),projectId),'duplicate')
+        db.prepare('UPDATE projects SET name=?,revision=revision+1 WHERE id=?').run(edit.name.trim(),projectId)
+        return projectId
+      }
       if (edit.op === 'settings') {
         check(projectId !== unassigned,'project')
         db.prepare('UPDATE projects SET recall=?,personal=? WHERE id=?').run(+edit.recall,+edit.personal,projectId)

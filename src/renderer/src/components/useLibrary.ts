@@ -24,6 +24,11 @@ export function useLibrary(w:Workspace,c:Canvas) {
     catch (e) { w.report(e) }
   },[chat,w.report])
   useEffect(() => { void refresh() },[refresh,active])
+  useEffect(()=>{
+    if(!info?.activeMemory?.provisioning)return
+    const timer=setTimeout(()=>void refresh(),1200)
+    return ()=>clearTimeout(timer)
+  },[info,refresh])
   useEffect(() => {
     if (!pending || chat!==pending.conversationId) return
     if (pending.kind === 'archive' || pending.kind === 'memory') {

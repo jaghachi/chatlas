@@ -22,6 +22,8 @@ function Projects({ library:l }:Props) {
   const [busy,setBusy] = useState(false)
   const chat = w.snapshot!.conversation
   const current = info!.projects.find(p => p.id===active)!
+  const [newName,rename]=useState(current.name)
+  const memory=info?.activeMemory
   const tip = w.snapshot!.messages.find(m => m.id===chat.selectedId && m.role==='assistant' && m.status==='completed')
   async function change(edit:ProjectEdit) {
     setBusy(true); tell('')
@@ -35,15 +37,19 @@ function Projects({ library:l }:Props) {
   }
   return <div className="work-body">
     <strong>{current.name}</strong>
-    {active===unassigned ? <p>Private collection. Automatic cross-chat recall is off.</p> :
-      <div className="time-buttons">
+    {active===unassigned ? <p>{memory?.sharing?
+      'Global conversations use the Personal source. Review access in Settings → Memory.':'Private collection. Automatic cross-chat recall is off.'}</p> :
+      <><div className="time-buttons">
+        <input aria-label="Rename project" value={newName} onChange={e=>rename(e.target.value)} maxLength={160}/>
+        <button disabled={busy||!newName.trim()||current.name===newName.trim()} onClick={()=>void change({op:'rename',projectId:active,name:newName})}>Rename project</button>
+      </div><div className="time-buttons">
         <label><input type="checkbox" checked={current.recall} disabled={busy}
           onChange={() => void change({ op:'settings',projectId:active,recall:!current.recall,personal:current.personal })}/>
           Automatically recall relevant project sources</label>
-        <label><input type="checkbox" checked={current.personal} disabled={busy}
+        {memory?.sharing?<p>Manage shared sources in Settings → Memory.</p>:<label><input type="checkbox" checked={current.personal} disabled={busy}
           onChange={() => void change({ op:'settings',projectId:active,recall:current.recall,personal:!current.personal })}/>
-          Also include approved personal memory</label>
-      </div>}
+          Also include approved personal memory</label>}
+      </div></>}
     <div className="time-buttons"><span>Main path · {chat.mainId ? nameOf(l.canvas.items.get(chat.mainId)) : 'None'}</span>
       <button disabled={!tip || busy} onClick={() => void change({ op:'main',conversationId:chat.id,tip:tip!.id })}>Use selected reply as main tip</button>
       <button disabled={busy} onClick={() => void change({ op:'main',conversationId:chat.id,tip:null })}>Keep search-only</button></div>
@@ -118,7 +124,8 @@ function Memories({ library:l }:Props) {
   const [old,edit] = useState<Memory|undefined>()
   const [text,write] = useState(item ? ('text' in item ? item.text : item.body).slice(0,8000) : '')
   const [kind,select] = useState<Memory['kind']>(item && 'debate' in item && item.debate?'decision':'fact')
-  const [personal,setPersonal] = useState(false)
+  const active=l.info?.activeMemory
+  const [personal,setPersonal] = useState(!!active?.global&&!!active.sharing)
   const [accepted,confirm] = useState(false)
   const [busy,setBusy] = useState(false)
   async function save(forget?:Memory) {
@@ -138,7 +145,8 @@ function Memories({ library:l }:Props) {
     <p>Memory stays separate from the transcript. Review a fact or decision to make it eligible for recall. Forgetting suppresses recall and keeps the original conversation.</p>
     <div className="time-buttons"><select aria-label="Memory type" value={kind} onChange={e => select(e.target.value as Memory['kind'])}>
       {memoryKinds.map(k => <option key={k}>{k}</option>)}</select>
-      <label><input type="checkbox" checked={personal} onChange={() => setPersonal(!personal)}/>Personal · Available to opted-in projects</label>
+      <label><input type="checkbox" checked={personal} disabled={active?.mode==='isolated'||active?.sharing&&(active.global||!active.personal)}
+        onChange={() => setPersonal(!personal)}/>Personal · Available to authorized projects</label>
       {!['proposal','unresolved'].includes(kind) && <label><input type="checkbox" checked={accepted} onChange={() => confirm(!accepted)}/>
         I verified this for recall</label>}</div>
     {item && !old && <p>Source · {nameOf(item)}</p>}

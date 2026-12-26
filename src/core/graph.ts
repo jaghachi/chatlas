@@ -86,6 +86,7 @@ export interface Graph extends GraphHead {
 }
 export interface SentInput {
   hiddenMemory?:number
+  canVerifyMemory?:boolean
   skipCapture?:true
   agent?:import('./agents').Execution
   tools?:import('./tools').Tool[]

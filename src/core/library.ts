@@ -7,6 +7,7 @@ export const unassigned = '00000000-0000-4000-8000-000000000001'
 export interface Project { id:string; name:string; revision:number; recall:boolean; personal:boolean }
 export const projectEdit = z.discriminatedUnion('op', [
   z.strictObject({ op:z.literal('create'), name:titleText }),
+  z.strictObject({ op:z.literal('rename'), projectId:uid, name:titleText }),
   z.strictObject({ op:z.literal('move'), projectId:uid, chats:z.array(uid).min(1).max(10000) }),
   z.strictObject({ op:z.literal('settings'), projectId:uid, recall:z.boolean(), personal:z.boolean() }),
   z.strictObject({ op:z.literal('main'), conversationId:uid, tip:uid.nullable() })
@@ -25,6 +26,7 @@ export interface ExternalSource extends ExternalPin {
   kind:'external'; provider:string; connection:string; sourceId:string
   object:'fact'|'page'; remoteId:string; pageRevision?:string; origin?:{conversationId:string;id:string}
   provenance?:string; entity?:string; category?:string; validity?:string; trust?:string
+  role?:'user'|'assistant'|'summary';exchange?:string;counterpart?:string;model?:string;inference?:string
 }
 export type EvidenceSource = Citation | ExternalSource
 export interface Evidence<S extends EvidenceSource=EvidenceSource> {
@@ -36,6 +38,7 @@ export const recallOptions = z.strictObject({
 })
 export type RecallOptions = z.infer<typeof recallOptions>
 export interface RecallQuery {
+  editor?:boolean
   projectOnly?:boolean
   conversationId:string; query:string; room:number; options?:RecallOptions; represented:string[]
 }
@@ -47,6 +50,7 @@ export function quoteEvidence(row:Evidence) {
 export interface RecallPlan<S extends EvidenceSource=EvidenceSource> {
   included:Evidence<S>[]; omitted:{ id:string;reason:string }[]; policy:string; review?:boolean
   provider?:string; pending?:boolean; degraded?:boolean; destinations?:string[]
+  unavailable?:string[]
 }
 export interface Memory {
   id:string; revision:number; owner:string; scope:'project'|'personal'; projectId:string; conversationId:string

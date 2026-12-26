@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { check } from '../../core/errors'
 import type { ReadScope } from '../../core/library'
-import { allowedSources } from './memoryScope'
+import { allowedSources,bindings } from './memoryScope'
 
 export function ownership(db:DatabaseSync,chat:string) {
   const row = db.prepare(`SELECT c.projectId, c.epoch, p.revision, p.recall, p.personal, c.classified,
@@ -35,10 +35,12 @@ export function visibleDebate(db:DatabaseSync,chat:string,id:string) {
         .get(external.connection,external.object,external.remoteId))return false
   }
   for (const { memory } of evidence) if (memory) {
+    const access=bindings(db,owner.projectId)
+    if(access.provider!=='native')return false
     if (!db.prepare(`SELECT 1 FROM memory m WHERE m.id=? AND revision=? AND conversationId=? AND status='accepted'
         AND id NOT IN (SELECT id FROM restricted_items) AND id NOT IN (SELECT id FROM forgotten)
-        AND ((m.scope='personal' AND ?=1) OR (m.scope='project' AND m.projectId=?))`)
-      .get(memory.id,memory.revision,memory.conversationId,+owner.personal,row.projectId) ||
+        AND ((m.scope='personal' AND ?=1) OR (m.scope='project' AND m.projectId IN (SELECT value FROM json_each(?))))`)
+      .get(memory.id,memory.revision,memory.conversationId,+access.personal,JSON.stringify(access.allowed.map(d=>d.to))) ||
         ['archive','trash'].includes(ownership(db,memory.conversationId).state)) return false
   }
   return true

@@ -8,10 +8,10 @@ import { inherited } from '../src/core/memory'
 import type { MemoryService } from '../src/main/memory/service'
 
 const definitions:Record<string,string[]>={
-  whoami:[],sources_list:[],recall:['question','grep','entity','source_id','limit','budget_tokens','include_meta'],
+  whoami:[],sources_list:[],recall:['question','grep','entity','source_id','source_ids','limit','budget_tokens','include_meta'],
   remember:['fact','replaces','kind','provenance','valid_from','entity','content_origin','request_id'],
-  forget:['fact_id','reason','request_id'],search:['query','match','limit','source_id','include_meta'],
-  query:['query','source_id','include_meta','limit','expand'],get_page:['slug','include_content','source_id'],
+  forget:['fact_id','reason','request_id'],search:['query','match','limit','source_id','source_ids','include_meta'],
+  query:['query','source_id','source_ids','include_meta','limit','expand'],get_page:['slug','include_content','source_id','body'],
   put_page:['slug','content','content_origin','source_id','expected_revision','request_id'],
   delete_page:['slug','source_id','expected_revision','request_id'],get_write_request:['request_id'],
   traverse_graph:['slug','source_id','depth','direction'],get_backlinks:['slug','source_id','limit'],
@@ -24,7 +24,7 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
   const secret='synthetic-'+randomUUID()
   const tools=Object.entries(definitions).map(([name,keys])=>({name,inputSchema:{type:'object',
     properties:Object.fromEntries(keys.map(k=>[k,{type:'string'}]))}}))
-  const who={transport:'legacy',token_name:'fixture',source_id:sourceId,scopes:['read','write'],
+  const who={transport:'legacy',token_name:'fixture',client_id:undefined as string|undefined,source_id:sourceId,scopes:['read','write'],
     read_sources:[sourceId],read_shared:false,write_source:sourceId,grant_revision:1,
     readiness:[{capability:'embeddings',state:'disabled_by_choice'}]}
   const facts=new Map<string,{fact:string;provenance?:string;kind?:string;visibility?:string;valid_from?:string;valid_until?:string;superseded_by?:string;
@@ -32,14 +32,47 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
   const pages=new Map<string,{content:string;revision:string}>()
   const receipts=new Map<string,Record<string,unknown>>()
   const calls:{name:string;args:Record<string,string>}[]=[]
+  const peers=new Map<string,{secret:string;who:typeof who;pages:typeof pages}>()
+  const oauth=new Map<string,string>()
+  function oauthPeer(source:string){
+    const row=peer(source),client_id='client-'+randomUUID(),client_secret='secret-'+randomUUID()
+    row.who.client_id=client_id
+    row.who.transport='oauth'
+    oauth.set('Basic '+Buffer.from(client_id+':'+client_secret).toString('base64'),row.secret)
+    return {credential:{type:'oauth',client_id,client_secret},pages:row.pages}
+  }
+  function peer(source:string){
+    const key='synthetic-'+randomUUID()
+    const record={secret:key,who:{...who,source_id:source,token_name:source,write_source:source,read_sources:[source]},
+      pages:new Map<string,{content:string;revision:string}>()}
+    peers.set(source,record)
+    return record
+  }
   const state={offline:false,federated:false,omit:'',malformed:'',delay:undefined as undefined|Promise<void>,
     drop:'',beforeWrite:false,requests:0,wrongAuth:0,hidden:false,foreignEdge:false,redirect:false,delayOp:'recall'}
   const server=createServer(async(req,res)=>{
     state.requests++
     if(state.offline){res.writeHead(503).end();return}
     if(state.redirect){res.writeHead(307,{location:'/other'}).end();return}
+    if(oauth.size){
+      const origin=new URL(endpoint).origin
+      const reply=(data:unknown)=>res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(data))
+      if(req.url?.startsWith('/.well-known/oauth-protected-resource'))return reply({resource:endpoint,authorization_servers:[origin]})
+      if(req.url?.startsWith('/.well-known/oauth-authorization-server'))return reply({issuer:origin,
+        authorization_endpoint:origin+'/authorize',token_endpoint:origin+'/token',token_endpoint_auth_methods_supported:['client_secret_basic'],
+        response_types_supported:['code'],grant_types_supported:['client_credentials']})
+      if(req.method==='POST'&&req.url==='/token'){
+        let form=''
+        for await(const chunk of req)form+=chunk
+        const token=oauth.get(req.headers.authorization||'')
+        if(!token||new URLSearchParams(form).get('grant_type')!=='client_credentials')return res.writeHead(401).end()
+        return reply({token_type:'Bearer',access_token:token,expires_in:300})
+      }
+      if(!req.headers.authorization)return res.writeHead(401,{'www-authenticate':'Bearer resource_metadata="'+origin+'/.well-known/oauth-protected-resource/mcp"'}).end()
+    }
     if(req.method!=='POST'){res.writeHead(405).end();return}
-    if(req.headers.authorization!=='Bearer '+secret){state.wrongAuth++;res.writeHead(401).end();return}
+    const authorized=[...peers.values()].find(c=>req.headers.authorization==='Bearer '+c.secret)
+    if(!authorized && req.headers.authorization!=='Bearer '+secret){state.wrongAuth++;res.writeHead(401).end();return}
     let body=''
     for await(const chunk of req)body+=chunk
     const {id,method,params}=JSON.parse(body)
@@ -60,14 +93,24 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
     }
     if(state.malformed===name)return result({unexpected:true})
     if(name==='request_tools')return result({tools:tools.filter(t=>a.tools.includes(t.name))})
-    if(name==='whoami')return result(who)
-    if(name==='sources_list')return result({sources:[{id:sourceId,federated:state.federated}]})
+    const identity=authorized?.who??who
+    if(name==='whoami')return result(identity)
+    if(name==='sources_list')return result({sources:identity.read_sources.map(id=>({id,federated:state.federated}))})
+    const requested:string[]=a.source_ids??[a.source_id??identity.source_id]
+    if(!requested.length||requested.some(id=>!identity.read_sources.includes(id)))return result({code:'scope_denied'},true)
+    const pageHits=()=>requested.flatMap(id=>[...(peers.get(id)?.pages??pages)].map(([slug,{content}])=>{
+      const term=a.question??a.query
+      const at=term?content.indexOf(term):-1
+      return {source_id:id,slug,...(at>=0&&content.length>2400&&{chunk:content.slice(Math.max(0,at-70),at+100)})}
+    }))
     if(name==='recall')return result({protocol_version:1,facts_order:'relevance',
       facts:[...facts].map(([fact_id,values])=>({fact_id,source_id:sourceId,visibility:'world',...values})),
-      results:a.question?[...pages.keys()].map(slug=>({source_id:sourceId,slug})):[]})
-    if(name==='get_page')return pages.has(a.slug)?result({slug:a.slug,source_id:sourceId,...pages.get(a.slug)}):
+      results:a.question?pageHits():[]})
+    const visible=authorized?.pages??pages
+    if(name==='get_page')return visible.has(a.slug)?result({slug:a.slug,source_id:identity.source_id,...visible.get(a.slug),
+      ...(a.body==='none'&&{content:undefined})}):
       result({code:'not_found'},true)
-    if(name==='search'||name==='query')return result([...pages.keys()].map(slug=>({source_id:sourceId,slug})))
+    if(name==='search'||name==='query')return result(pageHits())
     if(name==='get_backlinks'||name==='traverse_graph')return result([...pages.keys()].filter(s=>s!==a.slug)
       .map(slug=>({from_source_id:sourceId,to_source_id:state.foreignEdge?'other':sourceId,from_slug:a.slug,to_slug:slug,link_type:'mentions'})))
     if(name==='entity')return result({found:true})
@@ -91,13 +134,13 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
       outcome={id:key,status:a.replaces?'superseded':'inserted',superseded_fact_id:a.replaces}
     }else if(name==='forget')outcome={id:a.fact_id,expired:facts.delete(a.fact_id)}
     else if(name==='put_page'){
-      if(pages.get(a.slug)?.revision!==a.expected_revision)return result({code:'revision_conflict'},true)
+      if(visible.get(a.slug)?.revision!==a.expected_revision)return result({code:'revision_conflict'},true)
       const revision=randomUUID()
-      pages.set(a.slug,{content:a.content,revision})
+      visible.set(a.slug,{content:a.content,revision})
       outcome={slug:a.slug,revision,status:'created_or_updated',embedding_state:'queued'}
     }else if(name==='delete_page'){
-      if(pages.get(a.slug)?.revision!==a.expected_revision)return result({code:'revision_conflict'},true)
-      pages.delete(a.slug)
+      if(visible.get(a.slug)?.revision!==a.expected_revision)return result({code:'revision_conflict'},true)
+      visible.delete(a.slug)
       outcome={slug:a.slug,status:'soft_deleted'}
     }else return result({code:'tool_not_found'},true)
     receipts.set(a.request_id,outcome)
@@ -119,5 +162,5 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
     await service.admin({op:'bind',project,binding:{...inherited,connection:id,provider:'gbrain',capture},confirmed:true})
     return id
   }
-  return {secret,endpoint,who,facts,pages,receipts,calls,state,connection,connect,enable}
+  return {secret,endpoint,who,facts,pages,receipts,calls,state,connection,connect,enable,peer,oauthPeer}
 }

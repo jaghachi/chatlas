@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Vault } from '../credentials/vault'
 import { check } from '../../core/errors'
-import type { MemoryEdit } from '../../core/library'
+import type { MemoryEdit,ProjectEdit } from '../../core/library'
 import { memoryAdmin, memoryAction, type MemoryAction, type MemoryAdmin, type MemoryResult,
   type MemorySettings, type SyncRun } from '../../core/memory'
 import { ownership } from '../storage/policy'
@@ -10,6 +10,8 @@ import type { SQLiteStore } from '../storage'
 import { MemoryAccess } from './access'
 import { MemorySettingsStore } from './settings'
 import { bindings,liveBinding } from '../storage/memoryScope'
+import { shareable } from '../storage/memoryLineage'
+import { unassigned } from '../../core/library'
 import { MemorySync } from './sync'
 import { HistoryMigration,syncRuns } from './migration'
 import type { Mutation } from './provider'
@@ -30,58 +32,81 @@ export class MemoryService extends MemoryAccess {
     this.sync.close()
     this.settings.close()
   }
+  changeProject(edit:ProjectEdit){
+    const id=this.store.library.change(edit)
+    // Creation is local even if the optional service is offline. Failures
+    // remain visible beside the pending project and require explicit retry.
+    if(edit.op==='create')void this.settings.provisioning.created(id).catch(()=>{})
+    return id
+  }
   async native(edit:MemoryEdit){
     const chat=edit.conversationId
     const project=ownership(this.db,chat).projectId
-    check(bindings(this.db,project).provider==='native','memoryScope')
+    const config=bindings(this.db,project)
+    check(config.provider==='native'||edit.op==='forget','memoryScope')
+    if(edit.op!=='forget' && edit.scope==='personal' && project!==unassigned){
+      check(config.node.mode!=='isolated' && (!config.settings.policy||config.personal) &&
+        edit.sources.every(s=>shareable(this.db,s.id,project)),'memoryScope')
+    }
     return new NativeMemory(this.store.library,chat).mutate(edit)
   }
   async admin(action:MemoryAdmin):Promise<MemorySettings>{
     check(memoryAdmin.safeParse(action).success)
     let preview:SyncRun|undefined
+    let omissions:MemorySettings['omissions']
     switch(action.op){
       case 'status':break
       case 'test':await this.settings.use(action.id,()=>{},async()=>{});break
       case 'diagnose':await this.settings.use(action.id,()=>{},(brain,signal)=>brain.diagnose(action.question,action.slug,signal));break
-      case 'connect':await this.settings.connect(action.connection,action.secret);break
+      case 'connect':await this.settings.connect(action.connection,action.secret,undefined,false,action.multi);break
+      case 'provisioner':await this.settings.provisioning.configure(action);break
+      case 'removeProvisioner':this.settings.provisioning.remove(action.id);break
+      case 'provision':
+        check(action.stamp===this.settings.info().stamp,'changed')
+        await this.settings.provisioning.provision(action.id,action.projects)
+        break
       case 'unlock':await this.settings.unlock(action.id,action.secret);break
       case 'lock':this.settings.lock(action.id);break
       case 'remove':this.settings.remove(action.id);break
-      case 'defaults':this.settings.configure(undefined,action.settings);break
-      case 'bind':this.settings.configure(action.project,action.binding,action.permissions);break
+      case 'defaults':this.settings.configure(undefined,action.settings,undefined,action.stamp,action.editGlobalSelection);break
+      case 'bind':this.settings.configure(action.project,action.binding,action.permissions,action.stamp);break
+      case 'link':await this.settings.link(action);break
+      case 'layout':this.settings.layout(action.positions,action.reset);break
       case 'analyze':preview=await this.history.analyze(action.scope);break
+      case 'batch':omissions=await this.history.analyzeProjects(action.scope,action.projects);break
+      case 'runs':this.history.changeRuns(action.ids,action.action);break
       case 'stopAnalysis':this.history.cancel();break
       case 'run':this.history.change(action);break
       case 'retry':this.sync.retry(action.id);break
       case 'withdraw':{
         const item=projection(this.db,action.connection,action.id)
-        check(item && item.owned && liveBinding(this.db,item.project,item.connection),'memoryScope')
+        check(item && item.owned && item.state==='active','memoryScope')
         this.store.atomic(db=>{
-          withdrawProjection(db,item)
+          withdrawProjection(db,item,true)
           this.store.library.bump(item.project)
         })
         break
       }
     }
-    if(!['status','test','diagnose','analyze','stopAnalysis'].includes(action.op))this.clearHandles()
+    if(!['status','layout','test','diagnose','analyze','stopAnalysis'].includes(action.op))this.clearHandles()
     const activity=Object.fromEntries(this.db.prepare(`SELECT state,count(*) AS n FROM memory_sync_jobs
       WHERE state!='preview' GROUP BY state`).all().map(row=>[String(row.state),Number(row.n)]))
     const issues=this.db.prepare(`SELECT id,connection,chat,kind,state,issue FROM memory_sync_jobs
       WHERE issue IS NOT NULL ORDER BY createdAt DESC LIMIT 100`).all() as unknown as MemorySettings['issues']
-    return {...this.settings.info(),activity,issues,runs:syncRuns(this.db),preview,analyzing:this.history.progress}
+    return {...this.settings.info(),activity,issues,runs:syncRuns(this.db),preview,omissions,analyzing:this.history.progress}
   }
   async action(action:MemoryAction):Promise<MemoryResult>{
     check(memoryAction.safeParse(action).success)
     const chat=action.conversationId,policy=this.store.policy(chat)
-    const scope=this.scope(chat)
+    const scope=this.scope(chat,false,false,true)
     const project=scope.projectId
     if(action.op==='toExternal'){
       const row=this.db.prepare("SELECT scope FROM memory WHERE id=? AND conversationId=? AND revision=? AND status='accepted'")
         .get(action.id,chat,action.revision)
       check(row,'changed')
       const personal=row.scope==='personal'
-      const connection=personal?scope.rule.personal:scope.rule.connection
-      check(connection && scope.ids.includes(connection),'memoryScope')
+      const connection=personal&&project!==unassigned?scope.rule.personal:scope.rule.connection
+      check(connection && liveBinding(this.db,project,connection),'memoryScope')
       const payload=loadPayload(this.db,{chat,project,localId:action.id,kind:'memory'},{transfer:true,personal})
       check(payload,'restricted')
       const queued=this.store.atomic(db=>enqueue(db,connection,payload))
@@ -89,11 +114,12 @@ export class MemoryService extends MemoryAccess {
     }
     const handle='pin' in action?this.pinned(chat,action.pin):undefined
     const source=handle?.item.source
-    const connection=source?.connection??(action.op==='remember'&&action.personal?scope.rule.personal:scope.rule.connection)
-    check(connection && scope.ids.includes(connection) && liveBinding(this.db,project,connection),'memoryScope')
-    const guard=()=>check(this.store.policy(chat)===policy && this.scope(chat).ids.includes(connection),'changed')
+    const connection=scope.rule.connection
+    check(connection && (!source||source.connection===connection),'memoryScope')
+    if(action.op==='remember')check(!action.personal||project===unassigned,'memoryScope')
+    const guard=()=>check(this.store.policy(chat)===policy && this.scope(chat,false,false,true).rule.connection===connection,'changed')
     const localId=randomUUID()
-    const meta:Meta={personal:scope.rule.personal===connection}
+    const meta:Meta={personal:project===unassigned}
     let originChat=chat
     if(action.op==='remember' && action.source){
       const s=action.source
@@ -111,7 +137,8 @@ export class MemoryService extends MemoryAccess {
       }
       let mutation:Mutation
       if(action.op==='extract'){
-        check(handle && source?.object==='page' && brain.capabilities().extraction!=='unavailable','memoryCapability')
+        check(handle?.item.canExtract && source?.object==='page' && source.role!=='assistant' &&
+          brain.capabilities().extraction!=='unavailable','memoryCapability')
         mutation={op:'extract',slug:source.remoteId,text:handle.item.text}
       }else if(action.op==='forget'||action.op==='toNative'){
         check(source?.object==='fact' && brain.capabilities().withdrawals==='enabled','memoryCapability')

@@ -40,7 +40,7 @@ export class Operations {
     validate(method,input)
     const value=await handler(input)
     if (['project','memory','memoryAction','removeChat','emptyTrash','graph','organize','saveCard','readDocument'].includes(method) ||
-      method==='memoryAdmin' && ['defaults','bind','withdraw','lock','unlock'].includes((input as Requests['memoryAdmin']['input']).op)) {
+      method==='memoryAdmin' && ['defaults','bind','link','withdraw','lock','unlock','provision'].includes((input as Requests['memoryAdmin']['input']).op)) {
       this.gateway.revalidate()
       this.turns.revalidateSources()
     }
@@ -63,7 +63,7 @@ export function editorOperations(store:SQLiteStore,connections:Connections,turns
   handle('recoverRefresh', id => replay.recover(id))
   handle('transfer', input => store.graph.transfer(input,id=>store.activate(id)))
   handle('library', id => ({...store.library.info(id),activeMemory:store.activeMemory(id)}))
-  handle('memoryMap', id => store.library.memoryMap(id))
+  handle('memoryMap', id => store.memoryMap(id))
   handle('search', input => store.library.search(input))
   handle('projectChat', id => store.create(id))
   handle('estimateRecall', input => store.estimateRecall(input))

@@ -1,18 +1,104 @@
 # Memory providers
 
-Chatlas keeps the conversation archive, branches, files, summaries, canvas, permissions and model inputs in its existing SQLite workspace. **Chatlas Native** is the default, including after an upgrade. It uses the existing local search index and recall rules. Native needs no external service, model tool support or extra installation.
+Chatlas keeps the original conversations, branches, files, summaries, canvas and reviewed model inputs in SQLite. **Chatlas Native** is the factory default and uses local full-text search. GBrain is optional and runs independently. Changing the inference provider, model or active chat leaves memory settings intact.
 
-Choose **Settings → Memory → Preferences**. Apply the workspace default and review each named project's override. Changing the chat model, inference service or conversation leaves these choices intact. **Disabled** suppresses memory for that scope. Turning automatic recall off leaves explicit selections available. Unassigned history stays local.
+Upgrades preserve existing providers, source assignments, credential references, disabled scopes and capture permissions. Until you apply workspace preferences, unassigned chats keep their previous behavior. A previous prompt-only or disabled capture choice on a bound project stays in effect until you change that project's **Project conversational capture**. No history is sent by upgrading, connecting or changing sharing settings.
 
 ## Connect a GBrain source
 
-1. Prepare an independent GBrain HTTP MCP service and a grant dedicated to one non-federated source. See the example below. Create different sources and grants for isolated projects. Give personal memory a separate source.
-2. In **Settings → Memory → Connections**, enter a label, owner, MCP endpoint, source ID and OAuth client ID and secret. A scoped bearer token also works when GBrain can identify the grant. **Test and save connection** verifies the server identity, client and source boundaries. This makes discovery and permission requests only.
-3. In **Preferences**, choose **GBrain** as the default or a project's override, assign the connection and apply the project settings. Enable automatic recall only where wanted. A project without an authorized source cannot query GBrain. No project inherits another project's credentials.
-4. In **Connections**, expand **Available capabilities**. Test again after a service upgrade or access change. **Verify semantic retrieval** sends a question about a known page to the selected source. It does not write a test page.
-5. Open **Memory** for facts, preferences and decisions, or **Memory map → Knowledge** to explore relationships. A turn can use automatic recall even when the model has no tools.
+1. Open **Settings → Memory → Connections**. If the existing Personal connection already lists the correct source, use **Test connection**. For a new connection choose **Add connection** if necessary. Set **Source owner** to **Personal**, enter a local label, your HTTPS MCP endpoint ending in `/mcp`, and the existing non-federated Personal source ID. No named project is required.
+2. Choose **Scoped bearer token** and enter the source credential, or use **OAuth client credentials**. Choose **Test and save connection**. This checks identity and grant metadata. Expand **Available capabilities** to check the server. **Verify semantic retrieval** sends a question about an existing page and checks the result against a keyword control.
+3. In **Preferences**, set **Default memory provider** to **GBrain**, choose the **Personal memory connection** and confirm the preferred server. Enable **Automatic recall**. In **Query and evidence review**, choose what may leave Chatlas on preview or submission.
+4. Choose the sharing and capture settings below, review the projected changes and select **Apply defaults**. You can start using Global conversations immediately with only the Personal source configured.
+5. Assign each named project its own non-federated source. Use the [optional provisioning service](#nas-provisioning-api-contract), or have the GBrain host operator create the source and issue a scoped grant. To assign manually, use **Add connection → Reuse server**, select the project as source owner and save its ID and credential. In **Preferences → Configure a source**, select that project, assign **Project GBrain connection** and select **Apply project settings**. An unassigned project source stays pending. A project name can match the Personal source name without sharing its identity.
 
-The secret goes through the same protected credential vault as inference credentials. Devices without secure storage and the foreground hub use session-only secrets. **Lock and clear secret** keeps the mapping and pending work. Re-enter a credential for the same principal to unlock. Revoking a grant at the server is separate. Only unused connections can be removed.
+The same credential vault protects memory and inference secrets. Devices without secure storage and the foreground hub use session-only secrets. **Lock and clear secret** keeps the mapping and pending work. Re-enter a credential for the same principal to unlock. Revoke grants separately on the server. Only unused connections can be removed.
+
+## Ownership, sharing and the permission map
+
+Global conversations are chats outside a named project. They write to **Personal**. Every named project writes to its own source, even when its answer used knowledge from elsewhere. Sharing grants read access. Original messages, branch structure and provenance stay in Chatlas. An isolated or disabled source is excluded from sharing.
+
+- **Select workspace-wide sharing** selects all permitted sources for Global, all shared memories for projects, visibility to the other readers and future project participation. Review and **Apply defaults**. Inheriting projects follow the saved policy. Earlier exclusions and explicit project overrides still apply. A named project also needs **Allow automatic recall in this project**. Imported projects may start with it off.
+- In **Configure a source**, choose a named project and set **Project memory access**. **Project memory only** still permits sharing out. **Custom selection** requests individual sources. Under **Where this memory is available**, turn off **Inherit source visibility** to control Global and project readership separately. The effective list shows which requests are allowed. **Isolated** suspends both directions and requires its own single-source grant for GBrain. **Disabled** stops automatic reads and capture. **Project override** changes provider independently. Apply the project settings.
+- Open **Settings → Memory → Memory Map**. An arrow **A → B** lets A read B when both sides and the provider allow it. Drag from the reader to the source, inspect the change and confirm. The reverse direction needs a separate grant or a two-way confirmation. Select a connection to remove it. Removing inherited access creates an exclusion. The matrix shows readers in rows and sources in columns. It edits the same permissions. Move nodes freely or reset the layout without changing access.
+- Reading B never grants access to what B can read. Relationships work within a provider. Sharing and layout changes do not copy, transfer or re-embed records. The conversation's **Memory map → Knowledge** explores evidence and links. It cannot change access or ancestry. The **Memory** panel manages owned facts, preferences and decisions. A shared source is read-only to the consuming project.
+- A local permission never expands a server grant. When the primary grant explicitly covers multiple validated sources at one endpoint, compatible operations can use a nonempty authorized `source_ids` subset. Otherwise Chatlas uses the separate authorized connections with bounded concurrency. An empty selection performs no external retrieval. A partial outage is reported for review.
+
+## NAS provisioning API contract
+
+Provisioning is optional. In GBrain v0.60.886.0 managed persistence mode, a separate operator-controlled service must run the owner CLI on the GBrain host. Chatlas implements only the [client](../../src/main/memory/provisioning.ts). There is no provisioning route on the Chatlas hub or the GBrain MCP endpoint. See [upstream source administration](https://github.com/garrytan/gbrain/blob/v0.60.886.0/src/core/ops/sources.ts) and [multi-source grants](https://github.com/garrytan/gbrain/blob/v0.60.886.0/docs/guides/multi-source-brains.md).
+
+1. Apply a preferred GBrain server and Personal connection in **Preferences**. Copy the **Workspace ID** from **Connections → Project source provisioning**. The operator authorizes this workspace for the exact configured MCP URL.
+2. In **Connect provisioning service**, enter its HTTPS base URL and separate provisioning token. **Automatically provision new GBrain projects** is opt-in. **Test and save provisioning** only checks capabilities and saves the token to the vault.
+3. For existing or interrupted assignments, choose pending projects and **Provision selected**. The same operation safely retries a lost response. Only new eligible named projects are requested automatically. Connecting, restoring a backup, importing history and editing permissions never trigger a bulk assignment or transfer.
+4. A verified assignment inherits the project's current rules. Until verification succeeds, that project has no usable external destination. **Disconnect provisioning and clear token** leaves every assigned source intact. Revoke service access on the NAS separately.
+
+### Common requirements
+
+- Append the paths below to the configured base, retaining any prefix such as `/provision`. The base must be separate from `/mcp`. Use trusted HTTPS. Only loopback development hosts can use HTTP. No redirects, query parameters, cookies or credentials in URLs.
+- Both requests send `Authorization: Bearer <provisioning-token>` and `Accept: application/json`. The service authenticates the token, authorizes the exact workspace, pins its configured MCP deployment and permits only discovery and creating or recovering project grants. Treat a supplied MCP URL as an equality check. Never use client input to select a host, filesystem path or executable. Keep owner credentials, admin tokens and database access on the NAS.
+- The two path parameters are stable Chatlas UUIDs. The Personal owner is never provisioned via this API. Chatlas sends neither names nor conversation content. Return UTF-8 `application/json`, `Cache-Control: no-store`, at most 32 KiB per response, within 20 seconds. Redact credentials and response bodies from logs and traces. Never return CLI output.
+- All example keys are required. Replace angle-bracket placeholders with values. Echo UUIDs and the canonical saved MCP URL exactly. The provisioning token, returned GBrain bearer and OAuth secret are separate nonempty strings of 1–8,192 printable ASCII characters without spaces. The OAuth client ID has the same character set with a maximum length of 512.
+
+### Discover service support
+
+`GET /v1/workspaces/{workspace_id}/capabilities` has no body. Return HTTP 200. The capabilities array contains at most 64 strings and must include `project_sources`.
+
+```json
+{
+  "version": 1,
+  "workspace_id": "<workspace UUID>",
+  "mcp_endpoint": "https://brain.example/mcp",
+  "capabilities": ["project_sources"]
+}
+```
+
+### Ensure a project source
+
+`PUT /v1/workspaces/{workspace_id}/projects/{project_id}/source` sends `Content-Type: application/json` and `Idempotency-Key: chatlas-{workspace_id}-{project_id}`.
+
+```json
+{
+  "version": 1,
+  "mcp_endpoint": "https://brain.example/mcp",
+  "access": "single_source_read_write",
+  "federated": false
+}
+```
+
+Return HTTP 201 after creation or HTTP 200 on recovery. The response and credential objects are strict. Extra keys are rejected.
+
+```json
+{
+  "version": 1,
+  "workspace_id": "<workspace UUID>",
+  "project_id": "<project UUID>",
+  "mcp_endpoint": "https://brain.example/mcp",
+  "source_id": "project-unique-stable-id",
+  "federated": false,
+  "credential": { "type": "bearer", "token": "<scoped-token>" }
+}
+```
+
+The other supported value for `credential` is `{"type":"oauth","client_id":"<client-id>","client_secret":"<client-secret>"}`. Return one credential only. The source ID must match `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,126}$`.
+
+- Authorize the workspace before looking up the resource. Persist the unique deployment/workspace/project assignment and serialize concurrent requests. A repeated PUT after a timeout, restart, rename or lost response must recover the same dedicated source and principal without duplicating the source or invalidating an existing credential. Fail closed on conflicting ownership or an uncertain mapping. Never adopt Personal, a shared source or another project's source.
+- Return a usable named GBrain bearer or OAuth client grant with `read` and `write`, exactly `read_sources: [source_id]`, `read_shared: false`, `write_source: source_id`, no wildcard, federation or administrative scope. Chatlas independently connects to the pinned GBrain URL, checks server identity, `whoami`, `sources_list`, source uniqueness and synchronization capabilities before saving. A bearer needs a stable token name in `whoami`. OAuth must report the issued client ID.
+- Expose the compatible `get_page`, `put_page`, `delete_page` and `get_write_request` schemas including source scoping, request IDs and revision checks. Enable `recall`, `query` and `search` for retrieval, and `remember` and `forget` for approved facts and corrections. No administrator credential is ever returned. No project rename, delete, data import, permission-graph update or embedding endpoint is needed.
+
+### Errors and retry
+
+Chatlas ignores error bodies. A safe optional error shape is `{"error":{"code":"ownership_conflict","message":"Assignment requires operator review."}}`. Do not return secrets, paths, commands or raw upstream errors.
+
+| HTTP result | Meaning and client behavior |
+| --- | --- |
+| 401 / 403 | Invalid provisioning token or workspace authorization. Correct access and reconnect. |
+| 409 | Mapping, target or ownership conflict. Resolve on the NAS before retrying. |
+| 408 / 429 / 5xx, timeout or network failure | Temporarily unavailable. Leave the project pending. Retry the same PUT via **Provision selected**. |
+| 400 / 404 / 422, other unexpected statuses including 202, malformed or mismatched success | Unsupported request, contract or deployment. No assignment. Check the URL, version and response fields. |
+| Independent GBrain check fails | Keep the existing configuration. Correct the grant or server capability and retry the same assignment. |
+
+A batch processes projects sequentially and stops on an error. Successful assignments remain in place. A missing response may mean the server finished after the client disconnected. Recovery uses the same IDs and idempotency key. Chatlas never retries with an administrator credential or writes to Personal as a fallback.
 
 ## Independent hosting
 
@@ -40,7 +126,7 @@ gbrain mcp grant chatlas-orchard --harness generic --profile memory-writer \
   --credentials-out "$HOME/orchard.json"
 ```
 
-Use the handoff's `mcp_url`, `source_id`, `client_id` and `client_secret`. The source named by `--federated-read` must be the same single source. Chatlas requires a grant reporting one read source, no shared reads or admin scope, and no other write source. It checks `whoami` and `sources_list`. A read-only grant can only use the capabilities it advertises. A connection whose identity or isolation cannot be established is rejected. The server's full surface makes additional operations discoverable via `request_tools`. Each client still needs its own limited permissions.
+Use the handoff's `mcp_url`, `source_id`, `client_id` and `client_secret`. This example uses the same single source for reads and writes. For a manual connection, **Allow a grant with multiple named read sources** opts into an exact set of additional non-federated sources. The named write source stays fixed. Wildcards, shared reads and admin scopes are rejected. It checks `whoami` and `sources_list`. A read-only grant can only use the capabilities it advertises. A connection whose identity or isolation cannot be established is rejected. The server's full surface makes additional operations discoverable via `request_tools`. Each client still needs its own limited permissions.
 
 - **Same machine** allows HTTP on loopback. The endpoint ends in `/mcp`.
 - **Remote or private network** requires HTTPS with a trusted certificate. A reverse proxy or Tailscale Serve can forward to the loopback server. Set GBrain's public URL to the HTTPS origin, expose the associated OAuth discovery and token routes on that same origin and issue grants for the external MCP URL. Preserve authorization, streaming and session headers. Restrict network access to intended clients. Chatlas follows no redirects and sends credentials only to the configured origin.
@@ -50,7 +136,7 @@ Use the handoff's `mcp_url`, `source_id`, `client_id` and `client_secret`. The s
 
 **Preferences** controls whether a preview or submission sends the current prompt, the prompt with recent context, or only explicitly requested searches and selections. Draft estimates and typing use local data. Explicit searches, inspecting a page, following a relationship and verifying a recorded input can send queries, identifiers or excerpts to the selected server. GBrain may use its configured embedding, reranking or language services. Review the service operator's settings and retention policy. Other clients authorized for a source can see its stored content.
 
-A project can opt into a personal source or explicitly share a second project's authorized source for reading. Both projects must still authorize the relevant connection. Shared sources receive queries too. A project-only agent cannot use personal or shared sources. An agent with memory disabled receives none. In a comparison or debate, the common selection is limited by the participants' permissions. Graph edges never grant access.
+A project can opt into a personal source or explicitly share a second project's authorized source for reading. Both projects must still authorize the relevant connection. Shared sources receive queries too. A project-only agent cannot use personal or shared sources. An agent with memory disabled receives none. In a comparison or debate, the common selection is limited by the participants' permissions. A drawn connection alone grants no authority. Revocation blocks subsequent reuse of restricted dependent replies and summaries. It cannot retract disclosures already made.
 
 Chatlas checks source identity and revision, deduplicates against selected context, quotes memory as evidence and fits it into the selected model's budget. **Preview context** shows included and omitted evidence. The model receives only the included evidence. Repacking the review does not rerun the ranking query. Dispatch checks the reviewed sources again. If content or permission changed, create a fresh preview. Opening a past reply alone leaves external evidence hidden. Verify it against the source to inspect the recorded input.
 
@@ -58,21 +144,23 @@ Connection problems leave the draft intact. Retry, continue without external mem
 
 ## Capture and transfer
 
-There are three independent ways to contribute knowledge.
+In **Preferences → Conversational capture**, choose **Disabled**, **User prompts only** or **Complete exchanges**. Apply defaults. Complete exchanges is recommended when enabling capture. Use **Project conversational capture** to override this for one project. **Automatically send reviewed main-path summaries** works independently of both conversational capture and automatic recall.
 
 | Action | What GBrain receives |
 | --- | --- |
 | Approve a fact, preference or decision | The approved text, category and stable provenance identifiers. Corrections use the original fact ID. |
-| Enable future capture for a project | New user prompts after successfully completed main-path replies. A second checkbox covers reviewed, saved main-path summary cards and revisions. |
+| Enable future capture for a project | New eligible prompts after successful main-path completion. Complete exchanges also sends the corresponding visible assistant answer. Reviewed summaries are a separate option. |
 | Start an archive transfer | Only the eligible records shown in the saved preview, including any separately selected assistant evidence or transfers of accepted Native memories. |
 
-Chatlas sends quoted source pages with extraction backstop disabled. Prompt and summary pages carry a workspace, conversation and message or card identifier. The automatic path excludes speculative branches, interrupted replies, unreviewed assistant answers, imported prompts, debate outputs, hidden display answers and draft-based summaries. Per-message context compression belongs to its author and stays local. Extraction from an eligible page is a separate approval when the server supports it. Review possible downstream extraction, maintenance and replication in GBrain.
+Chatlas sends each eligible message in full on a separate quoted page with `facts_backstop: false`. Stable workspace, owner, conversation, message, parent and exchange IDs link the records. The local archive retains the branch tree, available model and provider, timestamps and revisions. GBrain handles chunking, embeddings and indexing. Search and model inputs use bounded excerpts. Use **View prompt**, **View reply** or **Open source** where available. Assistant suggestions stay unverified and excluded from fact extraction. Approved memories require a separate action.
+
+Automatic capture excludes speculative branches, retries, interrupted generations, imported prompts, debate output, tool payloads, hidden answers, draft-dependent responses and unapproved summaries. Replies containing evidence from another owner or unverifiable external dependencies stay local. Reuse of a Chatlas-owned message in the same source requires the page revision to remain current. Per-message context compression stays local. Chatlas filters common secrets and hidden reasoning tags. Avoid entering secrets in a conversation eligible for capture. Other clients and downstream processing remain subject to the GBrain operator's controls.
 
 **Settings → Memory → Transfer** reads existing Chatlas data directly. No export is required.
 
-1. Choose the destination project. Select the whole project or particular conversations. Filter by date and choose record types. Run **Preview locally**.
+1. In **Transfer from**, choose Global conversations, a project, multiple locations or all eligible workspace conversations. You can narrow the selection to individual chats. Each location has its own destination. Filter by date and choose record types. Run **Preview locally**.
 2. Check the destination, counts, omissions and paged outbound records. Imported chats without a main path need a chosen completed tip or the explicit single-path option. This choice leaves every branch and the Chatlas main path intact. Archived or trashed conversations, unsupported content and restricted sources are skipped. Date filters exclude undated material.
-3. Rebuild after changing the selection. Confirm the saved preview and start. A preview expires after an hour or a policy change. Each job checks the current source and hash again before it writes.
+3. Rebuild after changing the selection. Approve a single preview and start it, or approve the listed destinations and select **Start reviewed transfers** for a batch. A preview expires after an hour or a policy change. Each job checks the current source and hash again before it writes.
 4. Review progress and any failures. Pause and resume work across restarts. Cancel stops remaining uploads. Completed and in-flight writes can still exist at the destination. Use **Review synchronized records** to withdraw an owned record.
 5. Repeat a preview to see unchanged items skipped. An acknowledged write can still be waiting for indexing. A lost reply is checked by the original request ID before a reproducible write can be retried. If a manual write has no accessible receipt, check GBrain before entering the text again. The job log does not retain the manual text.
 
@@ -97,7 +185,7 @@ The workspace owner resolves memory separately from inference providers and cust
 
 **Supported** means the operation is advertised. **Enabled** means the applicable schema, authority or configuration was detected. **Verified** means the check succeeded. **Unknown** means the server supplied insufficient evidence. **Unavailable** signals a disabled or missing requirement. **Degraded** signals a reported fallback. A successful handshake alone proves no vector capability. GBrain handles embeddings, indexing, hybrid retrieval, graph operations, consolidation and maintenance. Chatlas does not run privileged maintenance commands.
 
-For hub credentials, offline handoff and backup restrictions, read [Hub and recovery](HUB.md#desktop-boundaries-and-schema-15). Back up and restore GBrain independently.
+For hub credentials, offline handoff and backup restrictions, read [Hub and recovery](HUB.md#desktop-boundaries-and-schema-16). Back up and restore GBrain independently.
 
 ## Verification
 
@@ -113,8 +201,8 @@ npm run test:gbrain -- --semantic
 
 The first exercises scoped OAuth, real reads, graph links, receipts and writes. The second uses an in-memory Chatlas archive and a tool-free model stub with real GBrain. The third requires an embedding-enabled fixture. It checks three paraphrased queries, server vector metadata, first-place matches and a keyword-only control. Use a separate fixture directory when switching instances. Retire test grants and remove disposable server data after testing.
 
-### Tested integration
+### Prior single-source integration checks
 
-The integration was exercised against GBrain 0.60.886.0 on a disposable Linux host under WSL with the Windows Chatlas client. The keyless PGLite checks used both direct HTTP and a TLS proxy on loopback with test-only trust. The vector checks used a separate instance backed by a local CPU embedding service running Nomic Embed Text v1.5. The checked grant exposed no evidence of maintenance configuration, so Chatlas reported that state as unknown.
+The earlier single-source integration was exercised against GBrain 0.60.886.0 on a disposable Linux host under WSL with the Windows Chatlas client. The keyless PGLite checks used both direct HTTP and a TLS proxy on loopback with test-only trust. The vector checks used a separate instance backed by a local CPU embedding service running Nomic Embed Text v1.5. The checked grant exposed no evidence of maintenance configuration, so Chatlas reported that state as unknown.
 
-The Electron workflow used simulated MCP and inference services. Separate live GBrain checks used a simulated inference provider for Chatlas turns. The chat-model-backed synthesis and extraction response paths were checked with test doubles. Real remote hosts, Tailscale routing and the user's private archive were outside these checks.
+The permission graph, multi-source recall, provisioning contract, complete exchange capture and batch transfers use simulated external services in the automated checks. The Electron workflow uses simulated MCP and inference services. Separate live GBrain checks used a simulated inference provider for Chatlas turns. The chat-model-backed synthesis and extraction response paths were checked with test doubles. Real remote hosts, Tailscale routing and the user's private archive were outside these checks.

@@ -23,8 +23,8 @@ export function useRecorded(chat:string,answer?:string){
     return ()=>{active=false}
   },[chat,answer,verify,key])
   const reveal=!!sent?.hiddenMemory && <div className="evidence-review">
-    <span>{sent.hiddenMemory} external records hidden. Checking may send source IDs or excerpts to GBrain.</span>
-    <button disabled={verify} onClick={()=>{fail('');check(key)}}>{verify?'Checking…':'Verify and show memory'}</button>
+    <span>{sent.hiddenMemory} memory {sent.hiddenMemory===1?'record':'records'} hidden. {sent.canVerifyMemory?'Checking may send source IDs or excerpts to GBrain.':'These records are outside current permissions or have changed.'}</span>
+    {sent.canVerifyMemory&&!verify&&<button onClick={()=>{fail('');check(key)}}>Verify and show memory</button>}
     {error && <p role="alert">{error}</p>}
   </div>
   return {sent,reveal}

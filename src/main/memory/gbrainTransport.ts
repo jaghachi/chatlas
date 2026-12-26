@@ -101,7 +101,8 @@ export class GBrainTransport implements BrainSession {
   principal=''
   grant=''
   version=''
-  constructor(readonly connection:MemoryConnection,private guard:()=>void=()=>{}) {}
+  constructor(readonly connection:MemoryConnection,private guard:()=>void=()=>{},
+    private approved:string[]|true=[connection.sourceId]) {}
 
   async open(key:string,signal:AbortSignal) {
     const url=endpoint(this.connection.endpoint)
@@ -148,6 +149,8 @@ export class GBrainTransport implements BrainSession {
   }
   has(name:Operation,...args:string[]) {
     const fields=this.definitions.get(name)
+    if(this.who?.read_sources.length>1 && !fields?.has('source_id') &&
+      !['remember','forget','get_write_request','whoami','sources_list'].includes(name))return false
     return !!fields && args.every(key=>fields.has(key)) &&
       (!this.who?.available_operations||this.who.available_operations.includes(name)) &&
       (!this.who?.allowed_operations||this.who.allowed_operations.includes(name))
@@ -157,9 +160,12 @@ export class GBrainTransport implements BrainSession {
     const who=identity.safeParse((await this.raw('whoami',{},signal)).data)
     check(who.success,'memoryScope')
     const w=who.data
-    check(w.scopes.includes('read') && !w.scopes.includes('admin') && w.read_shared===false &&
-      w.read_sources.length===1 && w.read_sources[0]===sourceId &&
-      (!w.source_id || w.source_id===sourceId) && (!w.federated_read || w.federated_read.every(id=>id===sourceId)) &&
+    const reads=new Set(w.read_sources)
+    check(w.scopes.includes('read') && !w.scopes.some(s=>s.includes('*')||/(^|[_:.])admin($|[_:.])/i.test(s)) && w.read_shared===false &&
+      reads.size===w.read_sources.length && reads.has(sourceId) &&
+      w.read_sources.every(s=>/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,126}$/.test(s)) &&
+      (this.approved===true || (this.approved.length===reads.size && this.approved.every(id=>reads.has(id)))) &&
+      (!w.source_id || w.source_id===sourceId) && (!w.federated_read || w.federated_read.every(id=>reads.has(id))) &&
       (!w.write_source || w.write_source===sourceId) && (auth!=='oauth'||w.transport==='oauth' && w.client_id===clientId),
       'memoryScope')
     const name=w.transport==='oauth'?w.client_id:w.token_name
@@ -168,10 +174,12 @@ export class GBrainTransport implements BrainSession {
     check(!this.principal||this.principal===principal,'memoryScope')
     this.who=w
     this.principal=principal
-    this.grant=fingerprint([principal,w.grant_revision,w.scopes,w.allowed_operations,w.available_operations])
+    this.grant=fingerprint([principal,w.grant_revision,w.scopes,w.allowed_operations,w.available_operations,
+      [...reads].sort(),w.write_source])
     const visible=sources.safeParse((await this.raw('sources_list',{},signal)).data)
-    check(visible.success && visible.data.sources.length===1 && visible.data.sources[0]?.id===sourceId &&
-      visible.data.sources[0].federated===false,'memoryScope')
+    check(visible.success && visible.data.sources.length===reads.size &&
+      new Set(visible.data.sources.map(s=>s.id)).size===reads.size &&
+      visible.data.sources.every(s=>reads.has(s.id) && s.federated===false),'memoryScope')
     if(!this.initialized && this.client.getServerCapabilities()?.resources) {
       const r=await this.client.request({method:'resources/read',params:{uri:'gbrain://capabilities'}},{signal,timeout:8000})
       const item=r.contents.find(i=>i.uri==='gbrain://capabilities')
@@ -179,7 +187,8 @@ export class GBrainTransport implements BrainSession {
         const resource=identity.partial().safeParse(json(item.text))
         check(resource.success,'memoryCapability')
         const info=resource.data
-        check((!info.source_id || info.source_id===sourceId) && !info.federated_read?.some(id=>id!==sourceId) &&
+        check((!info.source_id || info.source_id===sourceId) && !info.federated_read?.some(id=>!reads.has(id)) &&
+          !info.read_sources?.some(id=>!reads.has(id)) && !info.read_shared &&
           !info.scopes?.includes('admin'),'memoryScope')
         if(!this.who.readiness)this.who.readiness=info.readiness
       }
@@ -196,7 +205,13 @@ export class GBrainTransport implements BrainSession {
   }
   async call(name:Operation,args:Record<string,unknown>={},signal?:AbortSignal) {
     check(this.initialized && this.has(name,...Object.keys(args)),'memoryCapability')
-    if('source_id' in args)check(args.source_id===this.connection.sourceId,'memoryScope')
+    const multiple=this.who.read_sources.length>1
+    if('source_ids' in args){
+      const list=args.source_ids
+      check(['recall','search','query'].includes(name) && !('source_id' in args) && Array.isArray(list) &&
+        list.length>0 && list.every(s=>typeof s==='string' && s && this.who.read_sources.includes(s)),'memoryScope')
+    }else if('source_id' in args)check(args.source_id===this.connection.sourceId,'memoryScope')
+    else if(multiple)check(['remember','forget','get_write_request'].includes(name),'memoryScope')
     return this.raw(name,args,signal)
   }
   close() {

@@ -206,4 +206,13 @@ export function migrate(db: DatabaseSync, target = schemaVersion) {
     PRAGMA user_version=14;
   `)
   if (target >= 15 && version < 15) db.exec(memorySchema)
+  if (target >= 16 && version < 16) db.exec(`
+    ALTER TABLE memory_connections ADD COLUMN readSources TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(readSources));
+    CREATE TABLE memory_layout (id TEXT PRIMARY KEY,x REAL NOT NULL,y REAL NOT NULL) STRICT;
+    CREATE TABLE memory_provisioner (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1),id TEXT NOT NULL,base TEXT NOT NULL,
+      endpoint TEXT NOT NULL,credentialRef TEXT NOT NULL,automatic INTEGER NOT NULL CHECK(automatic IN (0,1))
+    ) STRICT;
+    PRAGMA user_version=16;
+  `)
 }

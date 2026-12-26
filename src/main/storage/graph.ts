@@ -75,7 +75,9 @@ function setMembers(data:GraphHead,id:string,members:string[]) {
 
 export class GraphStore {
   constructor(private readonly db: DatabaseSync, private readonly transaction: Transaction,
-    private readonly allowed:(from:string,to:string) => boolean = () => true) {}
+    private readonly allowed:(from:string,to:string) => boolean = () => true,
+    private readonly materialAllowed:(chat:string,id:string)=>boolean=()=>true,
+    private readonly editor:()=>string|undefined=()=>undefined) {}
 
   policy(chat:string) { return JSON.stringify(ownership(this.db,chat)) }
 
@@ -95,7 +97,8 @@ export class GraphStore {
       .get(chat, id, revision)
     check(row, 'unavailable')
     const card:CardRevision = JSON.parse(String(row.data))
-    if (restricted(this.db,id) || card.debate && !visibleDebate(this.db,chat,card.debate)) return { id, revision, kind:card.kind, createdAt:card.createdAt,updatedAt:card.updatedAt,
+    if (restricted(this.db,id) || card.debate && !visibleDebate(this.db,chat,card.debate) ||
+      (card.sources.length||card.origin)&&!this.materialAllowed(chat,id)) return { id, revision, kind:card.kind, createdAt:card.createdAt,updatedAt:card.updatedAt,
       author:'Owner',title:'Source unavailable',body:'',sources:[],unavailable:true }
     // Transfers retain only a scoped range. Resolve the actual text from
     // the source on each read so archives and permission changes take effect.
@@ -156,7 +159,7 @@ export class GraphStore {
   }
 
   source(chat: string, ref: SourceRef, data = this.head(chat).data) {
-    check(!restricted(this.db,ref.id),'restricted')
+    check(!restricted(this.db,ref.id) && this.materialAllowed(chat,ref.id),'restricted')
     if (ref.revision === 0) {
       const row = this.db.prepare("SELECT ordinal,role,text FROM messages WHERE conversationId=? AND id=? AND status='completed'")
         .get(chat, ref.id)
@@ -312,8 +315,10 @@ export class GraphStore {
     }
     this.db.prepare('INSERT OR REPLACE INTO graph_states VALUES (?,?,?,?)').run(chat,revision + 1,state.cursor,json)
     if(action==='Create summary'||action==='Revise summary'||action==='revise')
-      for(const id of affected)captureSummary(this.db,chat,id)
-    if(this.db.prepare("SELECT 1 FROM memory_projections WHERE chat=? AND kind IN ('summary','manual','memory') AND state='active'").get(chat))
+      for(const id of affected)captureSummary(this.db,chat,id,this.editor())
+    if(data.hiddenMessages?.length && ['messageVisibility','undo','redo'].includes(action))
+      revokeProjections(this.db,chat,'path')
+    else if(this.db.prepare("SELECT 1 FROM memory_projections WHERE chat=? AND kind IN ('summary','manual','memory') AND state='active'").get(chat))
       revokeProjections(this.db,chat,'stale')
     this.activity(chat, action, affected)
     return this.load(chat)

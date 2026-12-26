@@ -63,10 +63,13 @@ export function KnowledgePanel(props:Props) {
   const active=l.info!.activeMemory!
   const chat=l.canvas.chat
   const [mode,select]=useState<SearchMode>('list')
-  const [personal,scope]=useState(false)
-  const capabilities=personal?active.personalCapabilities:active.capabilities
-  const unsupported=(k:SearchMode)=>capabilities?.[requirements[k]]==='unavailable'
-  const readOnly=capabilities?.writes==='unavailable'
+  const sources=active.sources??[]
+  const [choice,scope]=useState(map&&sources.length>1?'all':sources.find(s=>s.own)?.id??sources[0]?.id)
+  const current=sources.find(s=>s.id===choice)
+  const personal=!!current?.personal
+  const capabilities=current?.own?active.capabilities:personal?active.personalCapabilities:undefined
+  const unsupported=(k:SearchMode)=>choice==='all'?!['list','hybrid','keyword'].includes(k):capabilities?.[requirements[k]]==='unavailable'
+  const readOnly=!active.writeDestination||active.capabilities?.writes==='unavailable'
   const [query,ask]=useState('')
   const [since,date]=useState('')
   const [view,show]=useState<View>()
@@ -113,20 +116,25 @@ export function KnowledgePanel(props:Props) {
   }
   function search(){
     const value=query.trim()||undefined
-    if(mode==='changes')return browse({op:'changes',personal,since:+new Date(since+'T00:00')})
-    if(mode==='keyword'||mode==='hybrid')return browse({op:'search',mode,personal,query:value})
-    return browse({op:mode,query:value,personal})
+    const target=choice==='all'?{all:true}:{source:choice}
+    if(mode==='changes')return browse({op:'changes',...target,since:+new Date(since+'T00:00')})
+    if(mode==='keyword'||mode==='hybrid')return browse({op:'search',mode,...target,query:value})
+    return browse({op:mode,query:value,...target})
   }
   function inspect(item:KnowledgeItem){
     const {source:s}=item
     const pinned=pins.some(p=>p.id===s.id && p.revision===s.revision)
     return <div className="knowledge-details" key={s.id}>
       <h3>{item.label}</h3>
-      <p>{[s.entity,s.validity,s.trust].filter(Boolean).join(' · ')}</p>
+      <p>{[sources.find(c=>c.id===s.connection)?.name,s.role==='assistant'?'Assistant reply · unverified':s.role==='user'?'User prompt':s.role,
+        s.inference,s.model,s.entity,s.validity,s.trust].filter(Boolean).join(' · ')}</p>
       <pre>{item.text}</pre>
+      {item.reason==='GBrain page excerpt' && <small>Showing a matching excerpt. The full eligible page stays in GBrain.</small>}
       <small>{s.provenance||s.remoteId} · revision {s.revision.slice(0,10)}</small>
       <div className="settings-actions">
         {s.origin && <button onClick={()=>{l.showMap(undefined);l.locate(s.origin!)}}>Open source</button>}
+        {s.counterpart && <button disabled={busy} onClick={()=>void browse({op:'exchange',pin:ref(item)})}>
+          {s.role==='assistant'?'View prompt':'View reply'}</button>}
         <button disabled={busy||!pinned&&pins.length>=16} onClick={()=>pin(ref(item))}><Pin/>{pinned?'Unpin':'Pin for this turn'}</button>
         {s.object==='page' && <button disabled={busy} onClick={()=>void browse({op:'inspect',pin:ref(item)})}><FileText/>Inspect page</button>}
         {(s.entity||s.object==='page') && <button disabled={busy} onClick={()=>void browse({op:'related',pin:ref(item)},item)}><Network/>Relationships</button>}
@@ -141,14 +149,16 @@ export function KnowledgePanel(props:Props) {
       </div>
     </div>
   }
-  if(!active.destinations.length || l.workspace.host?.mode==='hub')return <div className="work-body"><p>Manage GBrain sources on the workspace owner in Settings → Memory.</p></div>
+  if(!active.writeDestination || l.workspace.host?.mode==='hub')return <div className="work-body"><p>Manage GBrain sources on the workspace owner in Settings → Memory.</p></div>
   return <div className={'knowledge-panel '+(map?'knowledge-map':'work-body')}>
     <div className="knowledge-header">
-      <p><BrainCircuit size={16}/>GBrain · {active.destinations.join(' · ')} · {active.online}</p>
+      <p><BrainCircuit size={16}/>GBrain · {active.destinations.join(' · ')||'No sources selected for retrieval'} · {active.online}</p>
       <form className="knowledge-search" onSubmit={e=>{e.preventDefault();void search()}}>
-        {active.personal && <select aria-label="GBrain memory scope" value={personal?'personal':'project'} disabled={busy||!!edit}
-          onChange={e=>{scope(e.target.value==='personal');show(undefined);trace([]);approve(undefined);verify(false)}}>
-          <option value="project">Project</option><option value="personal">Personal</option></select>}
+        {!!sources.length && <>
+        {sources.length>1 && <select aria-label="GBrain memory scope" value={choice} disabled={busy||!!edit||form}
+          onChange={e=>{scope(e.target.value);show(undefined);trace([]);approve(undefined);verify(false);select('list')}}>
+          <option value="all">All permitted sources</option>
+          {sources.map(c=><option key={c.id} value={c.id}>{c.own?c.personal?'Personal':'Own project':'Shared'} · {c.name}</option>)}</select>}
         <select aria-label="GBrain search type" value={mode} disabled={busy}
           onChange={e=>{select(e.target.value as SearchMode);show(undefined);trace([]);approve(undefined)}}>
           {Object.entries(searchModes).map(([k,v])=><option key={k} value={k} disabled={unsupported(k as SearchMode)}>
@@ -158,10 +168,11 @@ export function KnowledgePanel(props:Props) {
           <input type="search" aria-label="Search GBrain" required={mode!=='list'} maxLength={1600} placeholder={mode==='list'?'Optional text filter':mode==='pack'?'Entity slug':'Search this source'}
             value={query} onChange={e=>ask(e.target.value)}/>}
         <button className="primary" disabled={busy||unsupported(mode)||mode!=='changes'&&mode!=='list'&&!query.trim()}><Search/>{mode==='list'?'Load facts':mode==='synthesize'?'Ask GBrain':'Search'}</button>
+        </>}
         {!map && <button type="button" disabled={busy||!form&&readOnly} onClick={()=>{reset();add(!form)}}>{form?'Cancel edit':'New memory'}</button>}
       </form>
       {mode==='synthesize' && <small>Asking GBrain sends your question and matching evidence to its configured language model. Verify the generated answer independently.</small>}
-      {!map && readOnly && <small>This source cannot accept approved memory writes with the current grant.</small>}
+      {!map && <small>{readOnly?'Writes unavailable':'New memories go to'} · {active.writeDestination}. Shared sources are read-only.</small>}
       {map && <small>GBrain relationships are inferred or stored links. They do not change branches, canvas connections or access.</small>}
       {view && !!trail.length && <div className="settings-actions">
         <button disabled={busy} onClick={()=>void browse(trail.at(-1)!.input,undefined,true)}><ArrowLeft/>Reload previous results</button>
@@ -172,17 +183,17 @@ export function KnowledgePanel(props:Props) {
       {notice && <p role="status">{notice}</p>}
       {view?.data.degraded && <p>Limited retrieval. Semantic search may be unavailable.</p>}
       {view?.data.notice && <pre>{view.data.notice}</pre>}
-      {!!view?.data.cursor && <button disabled={busy} onClick={()=>void browse({op:'changes',personal,cursor:view.data.cursor})}>Next changes</button>}
+      {!!view?.data.cursor && <button disabled={busy} onClick={()=>void browse({op:'changes',source:choice,cursor:view.data.cursor})}>Next changes</button>}
     </div>
     {form && !map && <div className="knowledge-edit">
-      <label>{edit?'Correction':'Verified memory'} · {personal?'personal':'project'}
+      <label>{edit?'Correction':'Verified memory'} · {active.global?'Personal':'Project'} · {active.writeDestination}
         <select aria-label="Memory type" value={kind} onChange={e=>category(asKind(e.target.value))}>
           <option value="fact">Fact</option><option value="preference">Preference</option><option value="decision">Decision</option>
         </select></label>
       <textarea aria-label="Memory text" rows={4} maxLength={8000} value={text} onChange={e=>{write(e.target.value);verify(false)}}/>
       <label><input type="checkbox" checked={verified} onChange={()=>verify(!verified)}/>I verified this and approve sending the text and {source&&!edit?'source reference':'conversation ID'} to GBrain.</label>
       <button className="primary" disabled={busy||readOnly||!verified||!text.trim()} onClick={()=>void perform(edit?
-        {...approval,op:'correct',pin:ref(edit),text,kind}:{...approval,op:'remember',text,kind,personal,source})}>{edit?'Save correction':'Remember'}</button>
+        {...approval,op:'correct',pin:ref(edit),text,kind}:{...approval,op:'remember',text,kind,personal:!!active.global,source})}>{edit?'Save correction':'Remember'}</button>
     </div>}
     {confirm && <div className="knowledge-edit" role="group" aria-label="Confirm memory change">
       <p>{confirm.op==='forget'?'Withdraw this fact from GBrain for all clients. Chatlas hides linked evidence from recall. To withdraw a source page too, use Settings → Memory → Transfer.':
@@ -199,7 +210,7 @@ export function KnowledgePanel(props:Props) {
       {view.data.links?.map((link,i)=><p key={i}>{link.from} → {link.kind} → {link.to}</p>)}
       {view.data.items.map(inspect)}
       {!view.data.items.length&&!view.data.notice && <p>No active records found.</p>}</>:
-      !busy && <div className={map?'mm-empty':''}><BrainCircuit/><p>Load facts or search GBrain to inspect current records and follow their sources. No query is sent while you type.</p></div>}
+      !busy && <div className={map?'mm-empty':''}><BrainCircuit/><p>{sources.length?'Load facts or search GBrain to inspect current records and follow their sources. No query is sent while you type.':'Choose retrieval sources in Settings → Memory → Preferences.'}</p></div>}
     {!map && !!native.length && <details><summary>Transfer approved Native memories from this chat · {native.length}</summary>
       {native.map(m=><div key={m.id} className="knowledge-details"><strong>{m.kind} · {m.scope}</strong><pre>{m.text}</pre>
         <button disabled={busy||(m.scope==='personal'?active.personalCapabilities:active.capabilities)?.writes==='unavailable'}

@@ -237,6 +237,9 @@ test('Restored memory grants stay locked, captures stay disabled and a later wit
   const permit={op:'run',action:'start',id:run.id,confirmed:true} as const
   await service.admin(permit)
   const ref=String(db.prepare('SELECT credentialRef FROM memory_connections').get()!.credentialRef)
+  const serviceRef=randomUUID()
+  db.prepare('INSERT INTO memory_provisioner VALUES (1,?,?,?,?,?)')
+    .run(randomUUID(),'https://service.invalid',remote.endpoint,serviceRef,1)
   const receipt=await snapshot(db,root,plan)
   await service.sync.tick()
   const record=service.history.records({project:projectId,offset:0}).records[0]!
@@ -248,12 +251,14 @@ test('Restored memory grants stay locked, captures stay disabled and a later wit
   await restore(target,join(plan.destination,receipt.file),receipt.digest,identity,deletionLedger(db))
   assert.equal(readFileSync(target.file).includes(remote.secret),false)
   assert.equal(readFileSync(target.file).includes(ref),false)
+  assert.equal(readFileSync(target.file).includes(serviceRef),false)
   activate(target,'standalone',workspace,true,{isolated:'I isolated the missing owner '+workspace})
   const restored=target.open('standalone')
   const next=new MemoryService(restored,Vault.sessionOnly(''),false)
   t.after(()=>next.close())
   const settings=await next.admin({op:'status'})
   assert.equal(settings.connections[0]?.state,'locked')
+  assert.equal(settings.provisioning,undefined)
   assert.equal(settings.runs[0]?.state,'paused')
   assert.equal(settings.bindings[projectId]?.capture,false)
   assert.equal(settings.bindings[projectId]?.captureSummaries,false)
@@ -352,11 +357,12 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
   const header=JSON.parse(clear.subarray(0,split).toString())
   const source=join(temporaryRoot(t),archiveFile)
   writeFileSync(source,clear.subarray(split+1))
-  for(const schema of [14,13,12,11,10]){
+  for(const schema of [15,14,13,12,11,10]){
     let before
     {
       using legacy=new DatabaseSync(source)
-      legacy.exec(schema===14?
+      legacy.exec(schema===15?
+        'DROP TABLE memory_provisioner; DROP TABLE memory_layout; ALTER TABLE memory_connections DROP COLUMN readSources; PRAGMA user_version=15':schema===14?
         `DROP TABLE memory_sync_jobs; DROP TABLE memory_sync_runs; DROP TABLE memory_projections;
         DROP TABLE memory_bindings; DROP TABLE memory_connections; DROP TABLE memory_withdrawals;
         PRAGMA user_version=14`:schema===13?

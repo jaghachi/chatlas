@@ -7,6 +7,7 @@
 .knowledge-map .knowledge-header { padding:13px 22px; max-height:42%; overflow:auto; }
 .knowledge-search { display:flex; gap:8px; flex-wrap:wrap; }
 .knowledge-search input { flex:1 1 140px; }
+.knowledge-search select {max-width:min(100%,270px)}
 .knowledge-panel .knowledge-search :is(input,select), .knowledge-edit :is(select,textarea) {
   color:var(--text); background:var(--surface); padding:7px 9px; border:var(--line); min-width:0; border-radius:7px;
 }

@@ -279,10 +279,11 @@ function App() {
         <Attachments canvas={canvas} draft={canvas.main}/>
         <AgentBadge/>
         {project && (automatic||memory?.provider==='gbrain'||!!pins.length) && <div className="recall-toggle">
-          {(automatic||memory?.capture) && <label title={memory?.capture?'Allow this prompt to be captured after a completed main-path reply':project.name}>
+          {(automatic||memory?.capture) && <label title={memory?.capture?
+            memory.captureMode==='complete'?'Save this prompt and eligible main-path reply as unverified evidence':'Save only the prompt after an eligible main-path reply':project.name}>
           <input type="checkbox" checked={!recall?.disabled} disabled={working} onChange={() => setRecall({...recall,disabled:!recall?.disabled})}/>
-          {memory?.capture?automatic?'Recall and capture':'Capture':'Recall'} · {project.name}</label>}
-          {memory?.provider==='gbrain' && <button title={memory.destinations.join(', ')} onClick={()=>setShowSettings('memory')}>GBrain · {memory.online}</button>}
+          {memory?.capture?automatic?'Recall and capture':'Capture':'Recall'} · {memory?.global&&memory.sharing?'Global':project.name}</label>}
+          {memory?.provider==='gbrain' && <button title={memory.destinations.join(', ')} onClick={()=>setShowSettings('memory')}>GBrain · {memory.pending?'Setup pending':memory.online}</button>}
           {!!pins.length && <button onClick={()=>setRecall({...recall,external:[]})}>Clear {pins.length} memory pins</button>}
           <button onClick={() => library.showMap({tab:'Draft'})}>Map draft</button>
           <button onClick={() => library.open('Memory')}>Memory</button></div>}

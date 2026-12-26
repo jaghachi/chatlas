@@ -1,8 +1,8 @@
 .memory-settings {
-  display:grid; gap:18px; padding-bottom:20px; font-size:13px; overflow-wrap:anywhere;
+  display:grid; grid-template-columns:minmax(0,1fr); gap:18px; padding-bottom:20px; font-size:13px; overflow-wrap:anywhere;
 }
 .memory-toolbar {
-  position:sticky; top:0; z-index:1; background:var(--raised); border-bottom:var(--line);
+  position:sticky; top:0; z-index:6; background:var(--raised); border-bottom:var(--line);
   padding:10px 0; display:grid; gap:5px;
 }
 .memory-toolbar button { padding:5px 12px; border-radius:8px; }
@@ -27,3 +27,21 @@
 .memory-settings .window-stats { gap:8px; justify-content:space-between; }
 .memory-settings .discovery dt { text-transform:capitalize; }
 @media (max-width:580px) { .memory-settings .tuning-grid { grid-template-columns:minmax(0,1fr); } }
+
+.preferences:has(.mp-preferences) {width:min(94vw,1000px)}
+.mp-preferences {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
+.mp-card,.mp-project {border:var(--line);border-radius:13px;padding:18px}
+.mp-project>.mp-card {padding:14px 0 0;border:none;border-top:var(--line);border-radius:0}
+.mp-card .mp-note,.memory-settings .mp-note {padding:11px 13px;border-radius:9px;background:var(--faint);line-height:1.5}
+.mp-note p+button,.mp-note p+p,.mp-note strong+p {margin-top:6px}
+.mp-divider {margin-top:6px;padding-top:16px;border-top:var(--line);display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}
+.mp-divider .mp-link,.memory-settings .mp-note button:not(.primary) {color:var(--accent);white-space:normal;text-align:left}
+.mp-checklist {border:var(--line);padding:4px 12px;border-radius:9px;min-width:0}
+.mp-checklist legend {font-weight:530;padding:0 6px}
+.mp-visibility p {padding-top:8px}
+@media (max-width:800px) {
+  .mp-preferences {grid-template-columns:minmax(0,1fr)}
+  .memory-toolbar {position:static}
+}
+
+.memory-settings code {user-select:text;font-size:12px}

@@ -122,6 +122,30 @@ export class Turns {
     // Validate locally before even asking for model metadata.
     const evidence = this.store.materials(request.conversationId, request.materials ?? [])
     const context = buildContext(messages, effective, view, reviewing && view.summaryMode === 'model', evidence)
+    const projectOnly=!!limits?.projectOnly||!!identity&&identity.memory!=='personal'
+    let recheckInputs:(()=>boolean)|undefined
+    if(this.store.contextAccess){
+      const off=!!limits?.disabled||identity?.memory==='off'
+      const permitted=(ids:string[])=>this.store.contextAccess!(request.conversationId,ids,projectOnly,off,
+        !!effective.recall?.skipExternal||!!effective.recall?.disabled)
+      const ids=context.history.map(m=>m.id)
+      if(!permitted(ids)){
+        for(const item of context.history)if(!permitted([item.id])){
+          const index=context.history.indexOf(item)
+          const text='[Earlier response omitted because memory access changed.]'
+          context.history[index]={...item,text}
+          context.inputs[index]={...context.inputs[index]!,content:text,memoryOmitted:true}
+          context.summaries.delete(item.id)
+          context.fullText.add(item.id)
+        }
+      }
+      const materials=(request.materials??[]).map(s=>s.id)
+      check(permitted(materials),'restricted')
+      // A denied grant or partial outage discovered during retrieval must
+      // invalidate earlier replies using that source before dispatch.
+      const included=ids.filter((_,i)=>!context.inputs[i]?.memoryOmitted).concat(materials)
+      if(included.length)recheckInputs=()=>permitted(included)
+    }
     const defaults = request.runtime ? this.runtime!.resolve(request):await this.connections.resolve(request.profileId, request.model, { context: request.tuning?.context })
     if(request.nodeSettings)check(this.router && !noTools && !identity,'toolAccess')
     const routing=!noTools && !identity ? this.router?.prepare(request,defaults,messages,context.parentId):undefined
@@ -137,6 +161,7 @@ export class Turns {
       check(!this.closing,'restarted')
       routing?.guard()
       check(policy === this.store.policy(request.conversationId),'changed')
+      if(recheckInputs)check(recheckInputs(),'changed')
       check(settings===contextSettings(this.store.view(request.conversationId)),'changed')
       if (identity) check(hash(this.store.identity?.(request))===hash(identity),'changed')
       if (materialDigest) check(materialDigest===hash(this.store.materials(request.conversationId,request.materials!)),'changed')
@@ -180,6 +205,8 @@ export class Turns {
       try{
         guard()
         memory=await this.store.prepareMemory({query,route,prompt:context.inputs.at(-1)?.content??'',
+          historyIds:prepared.flatMap(m=>m.memoryOmitted?[]:m.summaryOf??(m.source?[m.source.id]:m.id?[m.id]:[])),
+          summarizing:!!batch,
           representedText:prepared.map(m=>m.content),frozen,guard,signal:controller.signal,
           mode:replay?'replay':reviewing?'preview':'dispatch'})
         guard()

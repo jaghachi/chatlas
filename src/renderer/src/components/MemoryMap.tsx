@@ -218,8 +218,9 @@ export function MemoryMap(props:Props) {
   const noPath=info?.chats.filter(c=>!c.mainId && c.id!==id).length
   const projectDescription=external?'Local main paths show conversation ancestry. Open Knowledge for GBrain facts and relationships.':
     active?.provider==='disabled'?'Memory is disabled. Main paths remain local.':
-    project?.id===unassigned?'Unassigned is private. Create a project and move chats into it for cross-chat recall.':
-    'Saved memories and main paths belong to this project. Personal memory is '+(project?.personal?'shared by opt-in.':'off.')+
+    project?.id===unassigned?active?.sharing?'Global conversations contribute to Personal memory. Preview a draft to see the authorized sources used.':
+      'Unassigned is private. Create a project and move chats into it for cross-chat recall.':
+    'Saved memories and main paths belong to this project. Personal memory is '+(project?.personal?'available.':'off.')+
     (noPath?' '+noPath+(noPath===1?' other chat has':' other chats have')+' no main path for automatic excerpts.':'')+
     (info?.truncated?' Showing the first 1,000 saved entries.':'')
   return <Modal className="memory-map" label="Memory map" close={close}>

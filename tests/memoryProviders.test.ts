@@ -418,6 +418,10 @@ test('Reviewed summary capture is opt-in, coalesces revisions and skips private 
   const [slug,page]=[...remote.pages.entries()][0]!
   assert.equal(remote.calls.filter(c=>c.name==='put_page').length,2)
   assert.match(page.content,/Final revision/)
+  const repeat=await service.history.analyze({project,chats:[id],paths:{},unambiguous:false,
+    messages:false,assistants:false,summaries:true,memories:false})
+  assert.equal(repeat.summary.unchanged,1)
+  assert.equal(repeat.summary.summaries,1) // The earlier reviewed card predates automatic capture.
   assert.equal((await search()).items[0]?.source.origin?.id,card.id)
   remote.pages.set(slug,{...page,content:'Edited by another application',revision:'other'})
   assert.equal((await search()).items.length,0)

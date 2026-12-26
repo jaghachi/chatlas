@@ -231,6 +231,7 @@ export interface Input {
 }
 
 export interface ContextInput extends Input {
+  memoryOmitted?:true
   draftSource?:string
   evidence?:Evidence
   source?: MaterialRef
@@ -455,6 +456,11 @@ export const issues = {
   memoryReceiptMissing:'GBrain has no accessible receipt for this request. Check the saved record before submitting another change.',
   memoryCancelled:'Local memory analysis stopped. No history was sent.',
   memoryEndpoint:'Use a trusted HTTPS MCP endpoint or a loopback HTTP address, without credentials or query parameters.',
+  provisionEndpoint:'Use the trusted provisioning service base URL, with HTTPS except for local loopback. Keep query strings, fragments and credentials out of the URL.',
+  provisionDenied:'The provisioning service refused this workspace or token. Check the service grant.',
+  provisionConflict:'The service reports a conflicting source or owner. Review the server mapping before retrying.',
+  provisionUnavailable:'The provisioning service is unavailable or busy. Retry later. Existing assignments are unchanged.',
+  provisionResponse:'The service response did not match this workspace, project, GBrain server or provisioning contract.',
   comparison:'Both agents need identical authorized evidence. Align their memory scope or reduce the selected context.',
   identity:'A saved identity, revision or model is unresolved. Review the selection and choose a replacement.',
   toolDenied:'Tool permission was declined. No further requests were sent.',

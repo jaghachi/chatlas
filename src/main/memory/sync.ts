@@ -41,10 +41,14 @@ export class MemorySync {
   }
   private job(id:string){return this.db.prepare('SELECT * FROM memory_sync_jobs WHERE id=?').get(id) as unknown as Job|undefined}
   private permitted(job:Job){
-    if(this.closed || !liveBinding(this.db,job.project,job.connection)||!this.settings.ready(job.connection))return false
+    if(this.closed || !this.settings.ready(job.connection))return false
     const meta:Meta=JSON.parse(job.metadata)
+    if(!liveBinding(this.db,job.project,job.connection) && !(job.kind==='withdraw'&&meta.privacy))return false
     if(meta.automatic && job.state!=='verify'){
       const {rule}=bindings(this.db,job.project)
+      if(job.connection!==rule.connection || meta.message?.role==='assistant' && rule.captureMode!=='complete')return false
+      if(meta.editor && (!rule.hubEditors||!this.db.prepare("SELECT 1 FROM hub_clients WHERE id=? AND role='editor' AND enabled=1 AND expires>?")
+        .get(meta.editor,Date.now())))return false
       if(!(job.kind==='summary'?rule.captureSummaries:rule.capture))return false
     }
     if(job.run && job.state!=='verify'){
@@ -61,20 +65,24 @@ export class MemorySync {
       this.schedule()
       return
     }
-    const destinations=this.settings.info().connections.filter(c=>c.state!=='locked').map(c=>c.id)
-    const eligible=this.db.prepare("SELECT scope FROM memory_bindings WHERE scope!='workspace'").all().flatMap(row=>{
-      const project=String(row.scope)
+    const eligible=this.db.prepare("SELECT DISTINCT project,connection FROM memory_sync_jobs WHERE state IN ('pending','verify') AND nextAt<=?").all(Date.now()).flatMap(row=>{
+      const project=String(row.project),connection=String(row.connection)
+      if(!this.settings.ready(connection))return []
       const config=bindings(this.db,project)
-      if(config.provider!=='gbrain')return []
-      return [config.rule.connection,config.rule.personal].flatMap(connection=>connection && destinations.includes(connection) &&
-        liveBinding(this.db,project,connection)?[{project,connection,capture:config.rule.capture,
-          summaries:!!config.rule.captureSummaries}]:[])
+      return [{project,connection,active:liveBinding(this.db,project,connection),capture:config.rule.capture,
+        complete:config.node.capture==='complete',summaries:!!config.rule.captureSummaries}]
     })
     if(!eligible.length){this.schedule();return}
     const pending=this.db.prepare(`SELECT j.* FROM json_each(?) e JOIN memory_sync_jobs j
       ON j.connection=json_extract(e.value,'$.connection') AND j.project=json_extract(e.value,'$.project')
       LEFT JOIN memory_sync_runs r ON r.id=j.run
       WHERE j.state IN ('pending','verify') AND j.nextAt<=? AND (j.run IS NULL OR r.state='running' OR j.state='verify')
+      AND (json_extract(e.value,'$.active') OR j.kind='withdraw' AND json_extract(j.metadata,'$.privacy'))
+      AND (j.state='verify' OR json_extract(j.metadata,'$.editor') IS NULL OR EXISTS (
+        SELECT 1 FROM hub_clients h WHERE h.id=json_extract(j.metadata,'$.editor') AND h.enabled=1
+          AND h.role='editor' AND h.expires>unixepoch('subsec')*1000))
+      AND (j.state='verify' OR NOT coalesce(json_extract(j.metadata,'$.automatic'),0)
+        OR json_extract(j.metadata,'$.message.role') IS NOT 'assistant' OR json_extract(e.value,'$.complete'))
       AND (j.state='verify' OR NOT coalesce(json_extract(j.metadata,'$.automatic'),0) OR
         CASE WHEN j.kind='summary' THEN json_extract(e.value,'$.summaries') ELSE json_extract(e.value,'$.capture') END)
       AND NOT EXISTS (SELECT 1 FROM memory_sync_jobs earlier WHERE earlier.localId=j.localId
@@ -197,6 +205,10 @@ export class MemorySync {
       this.db.prepare("UPDATE memory_sync_jobs SET state='writing',attempts=attempts+1 WHERE id=?").run(j.id)
       const result=await this.settings.use(j.connection,guard,async(brain,signal)=>{
         if(!sent){
+          for(const page of meta.pages??[]){
+            const item=await brain.pageItem(page.slug,signal)
+            check(item.source.pageRevision===page.revision,'memoryConflict')
+          }
           const current=this.command(j,meta)
           check(current && fingerprint(current)===hash,'changed')
           const caps=brain.capabilities()

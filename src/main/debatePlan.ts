@@ -85,6 +85,8 @@ export class DebatePlans {
       add({ source,...value })
     }
     if(input.memory.length)check((this.store.activeMemory(chat)?.provider??'native')==='native','restricted')
+    check(this.store.contextAccess(chat,context.map(c=>c.source.id),members.some(m=>m.memory!=='personal'),
+      members.some(m=>m.memory==='off')),'restricted')
     for (const [index,source] of input.memory.entries()) {
       const record=db.prepare("SELECT * FROM memory WHERE id=? AND revision=? AND conversationId=? AND status='accepted'")
         .get(source.id,source.revision,source.conversationId)
@@ -219,6 +221,9 @@ export class DebatePlans {
         const db=this.store.library.db
         check(db.prepare("SELECT 1 FROM memory WHERE id=? AND revision=? AND status='accepted'")
           .get(item.memory.id,item.memory.revision) && !restricted(db,item.memory.id),'restricted')
+        check(this.store.estimateRecall({conversationId:chat,options:{include:[item.memory]},query:'',represented:[],
+          projectOnly:setup.members.some(m=>m.memory!=='personal'),room:2000000})
+          .included.some(e=>e.required&&e.source.id===item.memory!.id),'restricted')
       } else if ('revision' in item.source) this.store.graph.source(chat,{ ...item.source,fixed:true })
     }
   }

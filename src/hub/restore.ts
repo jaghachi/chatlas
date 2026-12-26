@@ -80,7 +80,8 @@ function rebuild(file:string,meta:Manifest,ledger?:ReturnType<typeof deletionLed
     }
   }
   db.exec('BEGIN IMMEDIATE')
-  check(!db.prepare("SELECT 1 FROM memory_connections WHERE credentialRef IS NOT NULL").get(),'storage')
+  check(!db.prepare(`SELECT 1 FROM memory_connections WHERE credentialRef IS NOT NULL
+    UNION ALL SELECT 1 FROM memory_provisioner`).get(),'storage')
   const library=new Library(db,run=>run())
   if (ledger) reconcile(db,library,ledger)
   // A backup has no current authority to replay an external write. Historical

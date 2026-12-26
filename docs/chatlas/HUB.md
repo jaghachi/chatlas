@@ -37,7 +37,7 @@ For a return on the same device stop the hub. Repeat prepare with `--to standalo
 - Use `approvals PROJECT_ID` only on a private foreground console. It shows the pending destinations, operation IDs, exact untrusted arguments and expiry for that project. Avoid terminal logging. Verify the intended change independently before entering `tool {"op":"approve","id":"INVOCATION_ID","stamp":"APPROVAL_STAMP","allow":true}`. Use false to decline. The one-use stamp expires with the request. The health command reports only pending counts, subscribers and event buffer usage.
 - Open the discussion to review interrupted slots. Accepted contributions remain intact. Reconcile any unknown external effect with the destination before using its audit controls. Never infer success from an absent response. Local tool approvals expire if the operator is absent.
 
-## Desktop boundaries and schema 15
+## Desktop boundaries and schema 16
 
 The standalone owner controls Codex, external service choices, permission prompts, generated file access and browser sessions. Hub clients cannot set node overrides, answer desktop reviews, launch a browser or use the desktop to open a file or link. Pairing a client never grants these controls. Existing project grants and role checks still govern the hub.
 
@@ -49,9 +49,11 @@ Schema 14 saves each message’s AI summary and edits separately for the standal
 
 Schema 15 adds [memory providers](MEMORY.md), project bindings, transfer manifests, write receipts and withdrawal records. Encrypted snapshots retain conversation inputs, including evidence that went to a model. They clear credential references, disable automatic capture and hub-editor access, discard unstarted previews and pause transfers. Restore cancels unstarted standalone uploads. Review ambiguous writes and withdrawals before retrying. Supply the latest deletion ledger to block withdrawn objects. Back up GBrain separately.
 
+Schema 16 adds the approved GBrain read-source list, memory permission map positions and an optional [project provisioning service](MEMORY.md#nas-provisioning-api-contract). Encrypted snapshots keep assignments, sharing rules and layout. They remove provisioning settings and clear connection credentials. Verify the rules and reconnect deliberately after restoring.
+
 Configure memory as the standalone owner before handoff. The hub has its own session-only vault. Its owner command `memory` lists connection IDs and state. A supervisor can send `memory-unlock {"id":"CONNECTION_UUID","secret":"GRANT_SECRET"}` on a private, unlogged stdin pipe. Interactive terminals are rejected. The hub checks the same source and principal and discards the secret on shutdown. Never pass credentials as command arguments. Authorizing external recall and capture for editors is a separate project setting. Remote editors cannot administer connections, initiate transfers or grant themselves provider access.
 
-Recovery verifies the original manifest and ciphertext before migrating a detached older database. Tests cover schema 10 through 14 snapshots and current restores with imported attachments, summaries and memory grants. Keep the old recovery material until you verify the new workspace.
+Recovery verifies the original manifest and ciphertext before migrating a detached older database. Tests cover schema 10 through 15 snapshots and current restores with imported attachments, summaries and memory grants. Keep the old recovery material until you verify the new workspace.
 
 ## Encrypted backups
 

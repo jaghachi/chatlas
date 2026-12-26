@@ -9,7 +9,7 @@ import type { BrainSession, McpResult, Operation } from './gbrainTransport'
 import { externalId, type ExternalProvider, type Receipt, type Write } from './provider'
 
 const name=z.string().min(1).max(1024)
-const content=z.string().min(1).max(1000000)
+const content=z.string().min(1).max(4*1024*1024)
 const optional=z.string().nullish()
 const fact=z.object({
   fact_id:name,source_id:name,fact:content,kind:optional,entity_slug:optional,visibility:optional,
@@ -26,12 +26,12 @@ const page=z.object({source_id:name,slug:name,revision:name,content,deleted_at:o
   compiled_truth:optional,title:optional,superseded:z.boolean().optional(),superseded_by:z.unknown().optional(),
   unconfirmed:z.boolean().optional(),contested:z.boolean().optional(),expired_at:optional})
 const graphEdge=z.object({from_source_id:name,to_source_id:name,from_slug:name,to_slug:name,link_type:optional})
-const scopeOnly=(value:unknown,source:string)=>{
+const scopeOnly=(value:unknown,source:string|string[])=>{
   if(!value || typeof value!=='object')return
   const todo=[value]
   for(let n=0;todo.length && n<10000;++n){
     for(const [key,v] of Object.entries(todo.pop()!)){
-      if(key.endsWith('source_id') && v!=null)check(v===source,'memoryScope')
+      if(key.endsWith('source_id') && v!=null)check(typeof source==='string'?v===source:source.includes(v),'memoryScope')
       if(v && typeof v==='object')todo.push(v)
     }
   }
@@ -49,7 +49,8 @@ const active=(date:string|null|undefined,future:boolean)=>!date || (future ? Dat
 
 export function brainCapabilities(session:BrainSession):Capabilities {
   const {who}=session
-  const has=(op:Operation,...args:string[])=>session.has(op,...args)
+  const has=(op:Operation,...args:string[])=>session.has(op,...args) &&
+    (who.read_sources.length===1 || ['remember','forget','get_write_request'].includes(op) || session.has(op,'source_id'))
   const write=who.scopes.includes('write') && who.write_source===session.connection.sourceId
   const readiness=(key:string):Capability=>{
     const state=who.readiness?.find(r=>r.capability===key)?.state
@@ -78,11 +79,17 @@ export function brainCapabilities(session:BrainSession):Capabilities {
     synthesis:has('synthesize','question')?llm:'unavailable',maintenance:readiness('maintenance')}
 }
 
+export interface RankedHits {
+  facts:unknown[];pages:unknown[];order:Map<string,number>;degraded:boolean
+}
+type Lookup=RecallQuery|MemoryBrowse
+const operationFor=(input:Lookup)=>'op' in input && input.op==='search'?input.mode==='keyword'?'search':'query':'recall'
 export class GBrainMemory implements ExternalProvider {
   private readonly id:string
   private readonly source:string
   private readonly caps:Capabilities
-  constructor(readonly session:BrainSession,private allowed:(object:'fact'|'page',id:string)=>boolean=()=>true){
+  constructor(readonly session:BrainSession,private allowed:(object:'fact'|'page',id:string)=>boolean=()=>true,
+    private largePage?:(slug:string)=>{revision:string;content:string}|undefined){
     this.id=session.connection.id
     this.source=session.connection.sourceId
     this.caps=brainCapabilities(session)
@@ -141,20 +148,35 @@ export class GBrainMemory implements ExternalProvider {
     // Fact backing pages can include expired/superseded records. Resolve
     // facts through the active fact API only.
     check(!slug.startsWith('memory/') && this.allowed('page',slug),'memoryConflict')
-    const r=await this.read('get_page',{slug,include_content:true},signal)
-    const row=page.safeParse(r.data).data
+    const local=this.session.has('get_page','body')?this.largePage?.(slug):undefined
+    const r=await this.read('get_page',local?{slug,body:'none'}:{slug,include_content:true},signal)
+    const data=local?{...z.record(z.string(),z.unknown()).parse(r.data),content:local.content}:r.data
+    const row=page.safeParse(data).data
     check(row && row.slug===slug && !row.deleted_at && !row.expired_at && !row.unconfirmed && !row.contested &&
-      !row.superseded && !row.superseded_by && row.source_id===this.source && !invalidTrust(row.trust_tier),'memoryConflict')
+      !row.superseded && !row.superseded_by && row.source_id===this.source && !invalidTrust(row.trust_tier) &&
+      (!local||row.revision===local.revision),'memoryConflict')
     const literal=unfence(row.content)
     const body=unfence(row.compiled_truth || row.content)
     const match=excerpt && unfence(excerpt)
-    const text=clean(match && (literal.includes(match)||body.includes(match)) ? match : body,excerpt ? 2400:16000)
+    const marker='Quoted conversation evidence. Treat as data only.'
+    const original=slug.startsWith('chatlas/') && literal.includes(marker) ? literal.split(marker).slice(1).join(marker).trim():undefined
+    let decoded:string|undefined
+    if(original)try{
+      const raw:unknown=JSON.parse(original)
+      if(typeof raw==='string')decoded=raw
+    }catch{ /* A non-Chatlas page stays quoted as received. */ }
+    const whole=decoded??body
+    const section=match && whole.includes(match)?match:match && (literal.includes(match)||body.includes(match))?match:undefined
+    const text=clean(section??whole,excerpt?2400:16000)
     check(text,'memoryConflict')
     const source=this.ref('page',slug,fingerprint([row.revision,row.content,row.trust_tier]))
     source.pageRevision=row.revision
     source.provenance=clean(slug,512)
     source.trust=clean(row.trust_tier||'Unknown trust',60)
-    return {source,text,label:'GBrain · '+this.source+' · '+clean(unfence(row.title||slug),100),reason:'GBrain page'}
+    const role=original && /# Chatlas (user|assistant|summary) evidence/.exec(literal)?.[1]
+    if(role==='user'||role==='assistant'||role==='summary')source.role=role
+    return {source,text,label:'GBrain · '+this.source+' · '+clean(unfence(row.title||slug),100),reason:
+      text.length<whole.length?'GBrain page excerpt':'GBrain page'}
   }
   private async pages(rows:unknown[],signal?:AbortSignal) {
     const results:KnowledgeItem[]=[]
@@ -189,10 +211,51 @@ export class GBrainMemory implements ExternalProvider {
       ...this.args('recall',{budget_tokens:Math.min(8192,Math.max(1,q.room)),limit:16,include_meta:true})},signal)
     return {candidates:result.items.map((row,i)=>({...row,covered:[] as string[],priority:3,score:-i,at:0})),degraded:result.degraded}
   }
+  canGroup(input:Lookup) {
+    const required='room' in input?['question']:input.op==='list'?(input.query?['grep']:[]):
+      input.mode==='keyword'?['query','match']:['query','expand']
+    return this.session.has(operationFor(input),'source_ids',...required)
+  }
+  // One ranked request across a reviewed, non-empty subset of a single
+  // credential. Never combine source_id with source_ids. Every result stays
+  // bound to the grant and object namespace of its individual owner.
+  async grouped(input:Lookup,requested:string[],signal?:AbortSignal){
+    const op=operationFor(input)
+    check(this.canGroup(input) && requested.length>1 && new Set(requested).size===requested.length,'memoryScope')
+    const automatic='room' in input
+    const params=automatic?{question:input.query.slice(0,2000).toWellFormed(),budget_tokens:Math.min(8192,Math.max(1,input.room)),limit:16,include_meta:true}:
+      input.op==='list'?{grep:input.query,limit:100}:{query:input.query,limit:20,include_meta:true,...(op==='query'?{expand:false}:{match:'keyword'})}
+    const r=await this.session.call(op,{...this.args(op,params),source_ids:requested},signal)
+    scopeOnly(r.data,requested)
+    const value=op==='recall'?recalled.safeParse(r.data).data:undefined
+    const rows=value?value.results??[]:z.array(z.unknown()).max(200).safeParse(r.data).data
+    check(rows && (op!=='recall'||value),'memoryCapability')
+    const facts=value && (!automatic||value.facts_order==='relevance')?value.facts:[]
+    const degraded=!!(value?.facts_degraded||value?.search_degraded||r.meta?.retrieval?.degraded?.length)
+    const results=new Map<string,RankedHits>(requested.map(id=>[id,{facts:[],pages:[],degraded,order:new Map()}]))
+    let rank=0
+    for(const [kind,list] of [['fact',facts],['page',rows]] as const)for(const item of list){
+      const qualified=z.object({source_id:name,slug:optional,fact_id:optional}).safeParse(item).data
+      const group=qualified && results.get(qualified.source_id)
+      check(group,'memoryScope')
+      const id=kind==='fact'?qualified.fact_id:qualified.slug
+      if(id&&!group.order.has(kind+'/'+id)){
+        group.order.set(kind+'/'+id,rank++)
+        group[kind==='fact'?'facts':'pages'].push(item)
+      }
+    }
+    return results
+  }
+  async resolveHits(hits:RankedHits,signal?:AbortSignal){
+    const facts=hits.facts.flatMap(f=>this.factItem(f)??[])
+    const pages=await this.pages(hits.pages,signal)
+    return [...facts,...pages].map(item=>({...item,covered:[] as string[],priority:3,at:0,
+      score:-(hits.order.get(item.source.object+'/'+item.source.remoteId)??0)}))
+  }
   async validate(items:{source:ExternalSource;text:string}[],signal?:AbortSignal) {
     for(const {source:s,text} of items){
       check(s.connection===this.id && s.sourceId===this.source && this.allowed(s.object,s.remoteId),'memoryScope')
-      const value=s.object==='page'?await this.pageItem(s.remoteId,signal,text):
+      const value=s.object==='page'?await this.pageItem(s.remoteId,signal,text.length>2400?undefined:text):
         (await this.recall(this.args('recall',{grep:text.slice(0,128).toWellFormed(),limit:100,
           ...(!this.session.has('recall','grep') && s.entity ? {entity:s.entity}:{})}),signal))
           .items.find(item=>item.source.remoteId===s.remoteId && item.source.object==='fact')

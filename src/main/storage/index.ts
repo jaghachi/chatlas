@@ -24,6 +24,8 @@ import type { MaterialRef } from '../../core/graph'
 import { migrate } from './schema'
 import { upgradeHistory } from './historySchema'
 import { captureCompleted,revokeProjections } from './memorySync'
+import { bindings } from './memoryScope'
+import { lineageAllowed } from './memoryLineage'
 
 const summary = 'id, title, selectedId, createdAt, updatedAt, importedArchive, importedProject, projectId, mainId'
 const summarySource = `m.status='completed' AND length(m.text)>0
@@ -97,6 +99,9 @@ export class SQLiteStore implements Repository {
     this.requireEditor(id)
     const scoped:SQLiteStore=Object.create(this)
     scoped.client=id
+    // The graph uses this editor's permission checks and records the editor
+    // on a queued summary, while sharing the owner's transaction and data.
+    scoped.graphStore=scoped.createGraph()
     return scoped
   }
 
@@ -106,7 +111,14 @@ export class SQLiteStore implements Repository {
 
   readonly definitions:Definitions
   readonly library:Library
-  readonly graph: GraphStore
+  private graphStore:GraphStore
+  get graph(){return this.graphStore}
+  private createGraph(){
+    return new GraphStore(this.db,run=>this.transaction(run),(from,to)=>{
+      const a=ownership(this.db,from),b=ownership(this.db,to)
+      return a.projectId===b.projectId && a.state!=='trash'
+    },(chat,id)=>this.contextAccess(chat,[id],false),()=>this.client)
+  }
   readonly migrationBackup?: string
   constructor(filename: string) {
     // SQLite derives the mode of its WAL and shared memory files from the
@@ -115,10 +127,7 @@ export class SQLiteStore implements Repository {
     this.db = new DatabaseSync(filename)
     this.definitions=new Definitions(this.db,run=>this.transaction(run))
     this.library = new Library(this.db,run => this.transaction(run))
-    this.graph = new GraphStore(this.db, run => this.transaction(run),(from,to) => {
-      const a = ownership(this.db,from), b = ownership(this.db,to)
-      return a.projectId === b.projectId && a.state !== 'trash'
-    })
+    this.graphStore=this.createGraph()
     try {
       this.migrationBackup = beforeMigration(this.db, filename)
       // Session-only ceiling. SQLite grows the cache on demand. Keeping the
@@ -150,17 +159,31 @@ export class SQLiteStore implements Repository {
 
   identity(request:import('../../core/contracts').TurnRequest) {
     const result=this.definitions.identity(request)
-    if (result?.memory==='personal' && !ownership(this.db,request.conversationId).personal) result.memory='project'
+    if(result)result.memory=this.agentMemory(request.conversationId,result.memory)
     return result
+  }
+  agentMemory(chat:string,limit:import('../../core/agents').MemoryLevel){
+    const config=bindings(this.db,ownership(this.db,chat).projectId,false,!!this.client)
+    if(config.provider==='disabled'||limit==='off')return 'off'
+    // Global has no project-owned source. Project-only agents must never
+    // inherit the Personal grant simply because it is the write destination.
+    if(limit==='personal'&&config.personal)return 'personal'
+    return config.node.global?'off':'project'
   }
   policy(chat:string) { return this.library.version(chat) }
   canRetry(chat:string,answerId:string) {
-    return !restricted(this.db,answerId) && ownership(this.db,chat).state!=='trash'
+    return !restricted(this.db,answerId) && ownership(this.db,chat).state!=='trash' &&
+      (!this.db.prepare('SELECT 1 FROM dependent_sources WHERE id=?').get(answerId)||this.contextAccess(chat,[answerId],false))
   }
   private recipient(profile:Profile) {
     return isLocal(profile) ? undefined : this.catalogScope(profile) ?? digest(profile.id,profile.account,profile.destination,profile.provider)
   }
   activeMemory(id:string) { return this.memory?.settings.activeInfo(id,!!this.client) }
+  memoryMap(id:string) { return this.library.memoryMap(id,!!this.client) }
+  contextAccess(chat:string,ids:string[],projectOnly:boolean,memoryOff=false,offline=false,editor=!!this.client){
+    return lineageAllowed(this.db,ownership(this.db,chat).projectId,ids,projectOnly,editor,memoryOff,
+      id=>!offline&&!!this.memory?.settings.usable(id))
+  }
   async sent(chat:string,answerId:string,verify=false){
     const record=this.graph.sent(chat,answerId)
     if(!record||!this.memory)return record
@@ -279,7 +302,8 @@ export class SQLiteStore implements Repository {
       WHERE s.conversationId=? AND coalesce(s.client,'')=? AND ${summarySource}`)
       .iterate(conversationId,this.client ?? '')) {
       const messageId=String(row.messageId), text=String(row.text)
-      if (validSummaryText(text) && row.key===summaryKey(messageId,String(row.role),String(row.original))) {
+      if (validSummaryText(text) && row.key===summaryKey(messageId,String(row.role),String(row.original)) &&
+        this.contextAccess(conversationId,[messageId],false)) {
         summaries.push({messageId,text})
       }
     }
@@ -290,10 +314,10 @@ export class SQLiteStore implements Repository {
     const result=new Map<string,string>()
     if (!keys.length) return result
     this.requireSummaryAccess(conversationId)
-    for (const row of this.db.prepare(`SELECT key,text FROM context_summaries
+    for (const row of this.db.prepare(`SELECT messageId,key,text FROM context_summaries
       WHERE conversationId=? AND coalesce(client,'')=? AND key IN (SELECT value FROM json_each(?))`)
       .iterate(conversationId,this.client ?? '',JSON.stringify(keys))) {
-      result.set(String(row.key),String(row.text))
+      if(this.contextAccess(conversationId,[String(row.messageId)],false))result.set(String(row.key),String(row.text))
     }
     return result
   }
@@ -612,8 +636,9 @@ export class SQLiteStore implements Repository {
         }
         if (sent.sources.length) {
           const direct = sent.sources.filter(s => s.revision > 0)
+          const omitted=new Set(sent.messages.filter(m=>m.memoryOmitted).map(m=>m.id))
           const previous = this.db.prepare(`SELECT DISTINCT id FROM dependent_sources WHERE conversationId=? AND
-            id IN (SELECT value FROM json_each(?))`).all(a.conversationId,JSON.stringify(a.inputIds))
+            id IN (SELECT value FROM json_each(?))`).all(a.conversationId,JSON.stringify(a.inputIds.filter(id=>!omitted.has(id))))
           recordSources(this.db,a.conversationId,a.answerId,[...direct,...previous.map(r => ({ id:String(r.id) }))])
         }
         this.db.prepare('INSERT INTO effective_inputs VALUES (?,?,?,?,?)')
@@ -672,7 +697,7 @@ export class SQLiteStore implements Repository {
       this.liveLinks.set(p.answerId,{sources:p.results.sources,grounded:!!p.grounded})
     }
     this.db.prepare('UPDATE conversations SET updatedAt=? WHERE id=?').run(now, p.conversationId)
-    if(p.status==='completed' && !p.grounded)captureCompleted(this.db,p.conversationId,p.answerId,!!this.client)
+    if(p.status==='completed' && !p.grounded)captureCompleted(this.db,p.conversationId,p.answerId,this.client)
     return true
   }
 

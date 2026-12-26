@@ -133,7 +133,7 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
     await archives.save(filePath,stamp,confirmed)
     return true
   })
-  handle('project', input => store.library.change(input))
+  handle('project', input => store.memory!.changeProject(input))
   handle('memory', input => store.memory!.native(input))
   handle('memoryAdmin', input=>store.memory!.admin(input))
   handle('memoryPaths', input=>pathTips(store.library.db,input.project,input.chat))

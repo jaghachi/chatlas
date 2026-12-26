@@ -29,7 +29,7 @@ export class Participants {
     if (tuning?.instructions) identity.instructions=[tuning.instructions,identity.instructions].filter(Boolean).join('\n\n')
     const o=ownership(this.store.library.db,chat)
     check(o.state!=='trash','restricted')
-    if (identity.memory==='personal' && !o.personal) identity.memory='project'
+    identity.memory=this.store.agentMemory(chat,identity.memory)
     const tools=this.connections.supportsFunctions(route) && this.gateway.model(chat,route,identity.tools,true)
     const authorized=tools ? tools.tools.map(t=>t.name) : []
     return { ...identity,authorized,missing:identity.tools.filter(t=>!authorized.includes(t)),

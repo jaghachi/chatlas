@@ -23,6 +23,7 @@ export const counts=(db:DatabaseSync,version=schemaVersion)=>{
   if(version>=13)current.push('import_history','import_archive','import_groups','import_files','import_blobs','import_chunks','import_mappings')
   if(version>=14)current.push('context_summaries')
   if(version>=15)current.push(...memoryTables)
+  if(version>=16)current.push('memory_layout','memory_provisioner')
   return Object.fromEntries(current.map(table=>[table,Number(db.prepare('SELECT count(*) AS n FROM '+table).get()!.n)]))
 }
 
@@ -97,11 +98,15 @@ const cleanup=`
     DELETE FROM service_rules WHERE owner='ollama-web' OR owner LIKE 'resources/%';
     UPDATE profiles SET credentialRef=NULL, available=0, account=NULL;
     UPDATE memory_connections SET credentialRef=NULL;
+    DELETE FROM memory_provisioner;
     DELETE FROM memory_sync_runs WHERE state IN ('preview','building');
     UPDATE memory_sync_runs SET state='paused' WHERE state='running';
     UPDATE memory_sync_jobs SET state='verify' WHERE state='writing';
-    UPDATE memory_bindings SET data=json_set(data,'$.capture',json('false'),'$.captureSummaries',json('false'),'$.hubEditors',json('false'))
+    UPDATE memory_bindings SET data=json_set(data,'$.capture',json('false'),'$.captureSummaries',json('false'),
+      '$.captureMode','off','$.summaries','off','$.hubEditors',json('false'))
       WHERE scope!='workspace';
+    UPDATE memory_bindings SET data=json_set(data,'$.policy.capture','off','$.policy.summaries',json('false'))
+      WHERE scope='workspace' AND json_type(data,'$.policy')='object';
     UPDATE workspace SET hostId=NULL,currentId=NULL;
     UPDATE owner_state SET mode='quarantine',settings=NULL;
     DELETE FROM hub_clients; DELETE FROM hub_receipts; DELETE FROM debate_owners;
