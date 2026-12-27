@@ -13,7 +13,7 @@ import { importOptions,importTitleQuery,exportOptions,importResource,recoveryQue
 import { recallOptions,memoryEdit,projectEdit,searchInput,confirmRemoval,confirmTrash } from '../../core/library'
 import { transferInput } from '../../core/graph'
 import { replayInput } from '../../core/graph'
-import { builtinProfileId, type Method, type Requests } from '../../core/contracts'
+import { builtinProfileId, localProviderForId, type Method, type Requests } from '../../core/contracts'
 import { z } from 'zod'
 import { mergeRemoval, draftSource, placement, promptKey, uid, titleText, bodyText, geometry, revisionNo, sourceRef, synthesisInput, graphRequest, readRevision, historyQuery, materialRef } from '../../core/graph'
 import { check } from '../../core/errors'
@@ -55,10 +55,11 @@ function comparisonInput(value:unknown) {
 }
 
 function validateModel(value: Record<string, unknown>) {
-  if (value.profileId === 'lmstudio') return check(lmIdentifier(value.model), 'lmChanged')
-  if (value.profileId === 'unsloth') return check(studioModel(value.model), 'studioChanged')
-  check(value.profileId === 'ollama' || uuid(value.profileId), 'profile')
-  check(value.profileId === 'ollama' ? modelName(value.model) : cloudModelName(value.model), 'missing')
+  const provider = localProviderForId(value.profileId)
+  if (provider === 'lmstudio') return check(lmIdentifier(value.model), 'lmChanged')
+  if (provider === 'unsloth') return check(studioModel(value.model), 'studioChanged')
+  check(provider || uuid(value.profileId), 'profile')
+  check(provider === 'ollama' ? modelName(value.model) : cloudModelName(value.model), 'missing')
 }
 
 function validateIds(ids: unknown) {
@@ -74,7 +75,8 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'review': return check(reviewAction.safeParse(value).success)
     case 'runtime': return check(z.enum(['status','choose','recheck','disconnect']).safeParse(value).success)
     case 'authorizeDesktop': return check(z.strictObject({ confirmed:z.literal(true),
-      profileId:z.enum(['ollama','lmstudio']).optional(),model:z.string().min(1).max(512).optional() }).safeParse(value).success)
+      profileId:z.string().refine(id => ['ollama','lmstudio'].includes(localProviderForId(id) ?? '')).optional(),
+      model:z.string().min(1).max(512).optional() }).safeParse(value).success)
     case 'planRefresh': return check(replayInput.safeParse(value).success)
     case 'runRefresh': return check(z.strictObject({ stamp:uid, confirmed:z.literal(true) }).safeParse(value).success)
     case 'cancelRefresh': return check(uid.safeParse(value).success)
@@ -189,7 +191,6 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'profiles':
     case 'protection':
     case 'forgetStudio':
-    case 'studioProgress':
     case 'cancelSignIn':
     case 'manageUsage':
       check(value === undefined)
@@ -221,6 +222,26 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       record(value, ['profileId', 'enablePlan'])
       check((uuid(value.profileId) || (value.profileId === null && !value.enablePlan)) && typeof value.enablePlan === 'boolean')
       break
+    case 'saveLocal':
+      record(value, ['provider','label','port'], ['id','key','authenticated'])
+      check(['ollama','lmstudio','unsloth','compatible'].some(p => p === value.provider) && studioPort(value.port))
+      if ('id' in value) check(localProviderForId(value.id) === value.provider, 'profile')
+      check(typeof value.label === 'string' && value.label.trim() === value.label &&
+        /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._()-]{0,39}$/u.test(value.label) && !/sk-/i.test(value.label), 'localLabel')
+      if ('authenticated' in value) check(value.provider === 'compatible' && typeof value.authenticated === 'boolean')
+      if ('key' in value) {
+        check(typeof value.key === 'string' && !value.label.includes(value.key), 'localKey')
+        if (value.provider === 'unsloth') check(/^sk-unsloth-[\x21-\x7e]{1,1000}$/.test(value.key), 'studioKey')
+        else check(value.provider === 'compatible' && value.authenticated === true &&
+          /^[\x21-\x7e]{1,1024}$/.test(value.key) && !/^sk-unsloth-/i.test(value.key), 'localKey')
+      }
+      break
+    case 'removeLocal':
+      check(builtinProfileId(value), 'profile')
+      break
+    case 'studioProgress':
+      check(value === undefined || localProviderForId(value) === 'unsloth')
+      break
     case 'startStudio':
       check(studioPort(value))
       break
@@ -230,7 +251,8 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
       if ('key' in value) check(typeof value.key === 'string' && /^sk-unsloth-[\x21-\x7e]{1,1000}$/.test(value.key), 'studioKey')
       break
     case 'switchStudio':
-      record(value, ['model', 'active'])
+      record(value, ['model', 'active'], ['id'])
+      if ('id' in value) check(localProviderForId(value.id) === 'unsloth', 'profile')
       check(studioModel(value.model) && (value.active === null || studioModel(value.active)))
       break
     case 'saveKey':

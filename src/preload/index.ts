@@ -104,6 +104,8 @@ const bridge: ChatlasBridge = {
   profiles: operation('profiles'),
   protection: operation('protection'),
   startStudio: operation('startStudio'),
+  saveLocal: operation('saveLocal'),
+  removeLocal: operation('removeLocal'),
   connectStudio: operation('connectStudio'),
   forgetStudio: operation('forgetStudio'),
   switchStudio: operation('switchStudio'),

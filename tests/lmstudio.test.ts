@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import test, { type TestContext } from 'node:test'
 import { configuredRoute } from '../src/core/capabilities'
@@ -56,6 +57,24 @@ const loaded = {
     reasoning: { allowed_options: ['off','on'], default: 'off' } },
   loaded_instances: [instance]
 }
+
+test('Named LM Studio profiles bind the selected port and reject routes for another connection', async t => {
+  const { lm, state } = await fixture(t)
+  state.catalog = { models: [loaded] }
+  const port = Number(new URL(lm.profile().destination).port)
+  const name = 'lmstudio:' + randomUUID()
+  const named = new LMStudio(port, name, 'Studio B')
+  const catalog = await named.catalog()
+  assert.equal(catalog.profile.id, name)
+  assert.equal(catalog.profile.label, 'Studio B')
+  const route = await named.resolve(id)
+  assert.deepEqual(route.profile, catalog.profile)
+  const signal = new AbortController().signal
+  await assert.rejects(lm.stream(route, [], signal).next(), { issue: 'profile' })
+  for await (const _ of named.stream(route, [], signal)) { /* consume */ }
+  assert.equal(state.requests.length, 1)
+  assert.throws(() => new LMStudio(65536), { issue: 'profile' })
+})
 
 test('LM Studio offers only loaded chat instances and checks their identity at dispatch', async t => {
   const { lm, state } = await fixture(t)

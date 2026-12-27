@@ -1,7 +1,7 @@
 import { Agent, request } from 'node:http'
 import { LOCAL } from '../../core/connections'
 import { Fault, check } from '../../core/errors'
-import { object } from '../guards'
+import { object, studioPort } from '../guards'
 import { rejectedRequest } from './localMetadata'
 
 type Endpoint = '/api/tags' | '/api/show' | '/api/ps' | '/api/chat'
@@ -13,26 +13,33 @@ export type Transport = (path: Endpoint, body: object | null, signal: AbortSigna
 // Chat bodies always use fresh sockets. No redirects, cookies or retries.
 const inspections = new Agent({ keepAlive: true, maxSockets: 4, maxFreeSockets: 2, timeout: 1000 })
 
-export const loopback: Transport = (path, body, signal) => new Promise((resolve, reject) => {
-  const payload = body ? JSON.stringify(body) : null
-  const call = request(LOCAL.destination + path, {
-    method: payload ? 'POST' : 'GET',
-    agent: path === '/api/chat' ? false : inspections,
-    signal,
-    headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}
-  }, response => {
-    const status = response.statusCode
-    if (status !== 200) {
-      void rejectedRequest(body, response).then(rejected =>
-        reject(new Fault(rejected ? 'reasoningRejected' : status === 404 ? 'missing' : 'provider')))
-      return
-    }
-    resolve(response)
+export function loopbackFor(destination: string): Transport {
+  const port = Number(destination.split(':').at(-1))
+  check(studioPort(port) && destination === 'http://127.0.0.1:' + port, 'profile')
+  return (path, body, signal) => new Promise((resolve, reject) => {
+    const payload = body ? JSON.stringify(body) : null
+    const call = request({
+      host: '127.0.0.1', port, path,
+      method: payload ? 'POST' : 'GET',
+      agent: path === '/api/chat' ? false : inspections,
+      signal,
+      headers: payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}
+    }, response => {
+      const status = response.statusCode
+      if (status !== 200) {
+        void rejectedRequest(body, response).then(rejected =>
+          reject(new Fault(rejected ? 'reasoningRejected' : status === 404 ? 'missing' : 'provider')))
+        return
+      }
+      resolve(response)
+    })
+    call.setTimeout(path === '/api/chat' ? 300000 : 10000, () => call.destroy(new Fault('disconnected')))
+    call.on('error', () => reject(new Fault('offline')))
+    call.end(payload ?? undefined)
   })
-  call.setTimeout(path === '/api/chat' ? 300000 : 10000, () => call.destroy(new Fault('disconnected')))
-  call.on('error', () => reject(new Fault('offline')))
-  call.end(payload ?? undefined)
-})
+}
+
+export const loopback = loopbackFor(LOCAL.destination)
 
 export function parseObject(line: string): Record<string, unknown> {
   try {

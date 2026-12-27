@@ -4,9 +4,9 @@ import { createHash } from 'node:crypto'
 import { modelBudget, positive } from '../../core/capabilities'
 import type { StreamEvent, StudioConnection } from '../../core/connections'
 import type { ToolRound } from '../../core/toolLoop'
-import type { Capabilities, Catalog, Input, Issue, Profile, Route } from '../../core/contracts'
+import { localProviderForId, type Capabilities, type Catalog, type Input, type Issue, type Profile, type Route } from '../../core/contracts'
 import { check, Fault, publicIssue } from '../../core/errors'
-import { object } from '../guards'
+import { object, studioPort } from '../guards'
 import { booleanField, chatControls, lmIdentifier, localLevels, publicLabel, supportsChat } from './localMetadata'
 import { studioChat, studioJSON } from './studioHttp'
 
@@ -106,11 +106,12 @@ export class LMStudio implements StudioConnection {
   readonly functions=true
   private available = false
 
-  // The process always uses the standard port. Tests bind a free loopback port.
-  constructor(private readonly port = 1234) {}
+  constructor(private readonly port = 1234, private readonly id = 'lmstudio', private readonly label = 'LM Studio') {
+    check(localProviderForId(id) === 'lmstudio' && studioPort(port), 'profile')
+  }
 
   profile(): Profile {
-    return { id: 'lmstudio', provider: 'lmstudio', label: 'LM Studio', destination: 'http://127.0.0.1:' + this.port,
+    return { id: this.id, provider: 'lmstudio', label: this.label, destination: 'http://127.0.0.1:' + this.port,
       authorization: 'none', account: null, usage: 'LM Studio · loopback', available: this.available }
   }
 
@@ -143,7 +144,7 @@ export class LMStudio implements StudioConnection {
   }
 
   async *stream(route: Route, messages: readonly Input[], signal: AbortSignal, tools?:ToolRound, guard?:()=>void): AsyncGenerator<StreamEvent> {
-    check(route.profile.id === 'lmstudio' && route.profile.destination === this.profile().destination, 'profile')
+    check(route.profile.id === this.id && route.profile.destination === this.profile().destination, 'profile')
     const current = await this.resolve(route.model)
     check(current.digest === route.digest, 'lmChanged')
     guard?.()

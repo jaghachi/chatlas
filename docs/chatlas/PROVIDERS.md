@@ -1,5 +1,11 @@
 # Connections, saved identities and model checks
 
+For local inference, open **Settings → Connections → Local Models → Add local provider**. Choose Ollama, LM Studio, Unsloth Studio or a custom OpenAI-compatible server. Each save creates a named connection or edits the selected one. A new connection gets a fresh ID even if a removed profile had the same name and port. Each ID has its own model catalog, defaults and chat selections.
+
+Local requests use `127.0.0.1` and a port from 1024 to 65535. Custom servers use `GET /v1/models` and streaming `POST /v1/chat/completions` for text. The server may forward requests. Custom keys are optional. Unsloth requires its own key. Each key is bound to one profile and port, so changing ports requires entering the key again. Hosted OpenAI accounts and API keys stay under **Manage accounts**.
+
+On upgrade Chatlas keeps saved Studio credentials and recognizes older Ollama and LM Studio connections from previous model discovery, saved replies or hub defaults. It hides the unused Ollama placeholder. Removing a connection keeps past replies readable and leaves sending disabled for that selection until another connection is chosen.
+
 Use **Settings → Connections → Add API profile**. Give each key its own profile and a nonsecret account or project label. For keys sharing an organization, project or team, enter the same quota group. A blank group shares a conservative provider default. Grok separates those groups by selected model. The first active request holds that group. Waiters queue in order and can cancel. A rate response sets a cooldown from Retry-After, with a one-minute fallback. A queued request can wait up to ten minutes. Refreshing a catalog invalidates a request still waiting for that listing, while a response already in progress can finish. Removing or replacing the key stops both. There is no automatic generation retry.
 
 An API profile uses developer billing. It does not import a consumer subscription or website history. A connection can list models without sending a prompt. Refresh the desired profile, choose an available text model, check its context under model settings and review the destination. Missing or stale limits require a fresh catalog or an explicit user limit where allowed. A removed connection leaves old answers readable. Never silently map it to another account.

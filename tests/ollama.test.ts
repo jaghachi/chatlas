@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Ollama, parseOllama } from '../src/main/providers/ollama'
+import { createServer } from 'node:http'
+import { Ollama, OllamaInstance, parseOllama } from '../src/main/providers/ollama'
 import { type Transport } from '../src/main/providers/loopback'
-import { Connections, type StreamEvent } from '../src/core/connections'
+import { Connections, LOCAL, type StreamEvent } from '../src/core/connections'
 import { configuredRoute } from '../src/core/capabilities'
 import { Fault } from '../src/core/errors'
 import { Turns } from '../src/core/turns'
@@ -108,6 +109,44 @@ test('remote alias, incompatible model and implicit model history blocked before
       return chunks(JSON.stringify(path === '/api/tags' ? { models: [valid] } : info))
     })
     await assert.rejects(provider.inspect(valid.name), { issue })
+  }
+})
+
+test('A named Ollama connection sends to its own loopback port and rechecks tool routes', async t => {
+  let digest = valid.digest
+  let chats = 0
+  const server = createServer((req, res) => {
+    req.resume()
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ ...valid, digest }] }))
+    if (req.url === '/api/ps') return res.end('{"models":[]}')
+    if (req.url === '/api/show') return res.end(JSON.stringify({ ...details, capabilities: ['completion', 'tools'] }))
+    if (req.url !== '/api/chat') return res.writeHead(404).end()
+    chats++
+    res.end(token('Hello') + '\n' + end('stop'))
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const profile = { ...LOCAL, id: 'ollama:' + randomUUID(), label: 'Second GPU', destination: 'http://127.0.0.1:' + address.port }
+  const connection = new OllamaInstance(profile)
+  assert.deepEqual((await connection.catalog()).profile, { ...profile, available: true })
+  const selected = await connection.resolve(valid.name)
+  assert.deepEqual(selected.profile, connection.profile())
+  await assert.rejects(collect(connection.stream({ ...selected, profile: LOCAL }, [], signal())), { issue: 'profile' })
+  const tools = [{ name: 'lookup', description: 'Read', inputSchema: { type: 'object' } }]
+  const round = { tools, history: [] }
+  const stop = () => { throw new Fault('changed') }
+  await assert.rejects(collect(connection.stream(selected, [], signal(), round, stop)), { issue: 'changed' })
+  await collect(connection.stream(selected, [], signal(), round))
+  digest = 'a'.repeat(64)
+  await assert.rejects(collect(connection.stream(selected, [], signal(), round)), { issue: 'changed' })
+  assert.equal(chats, 1)
+  for (const destination of ['http://localhost:11434', 'http://127.0.0.1:80', 'http://127.0.0.1:1234/path', 'https://example.com:11434']) {
+    assert.throws(() => new OllamaInstance({ ...profile, destination }), { issue: 'profile' })
   }
 })
 

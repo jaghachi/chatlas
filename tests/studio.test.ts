@@ -22,6 +22,46 @@ async function fixture(t: TestContext) {
   return { store, id, studio, service, connections, turns, config: { port: service.port, key: fixtureKey } }
 }
 
+test('Named Studio connections isolate model switches, replies and stored credentials', async t => {
+  const { store } = temporary(t)
+  const vault = Vault.sessionOnly('')
+  const [a, b] = await Promise.all([studioStub(t), studioStub(t)])
+  const first = new Studio(store, vault)
+  const id = 'unsloth:' + randomUUID()
+  const second = new Studio(store, vault, id)
+  const initial = await first.connect({ port: a.port, key: fixtureKey })
+  const added = await second.connect({ port: b.port, key: fixtureKey, label: 'Studio B' })
+  assert.equal(added.profile.id, id)
+  const ref = store.credentialRef(id)!
+  assert.equal((await vault.get(ref))?.profileId, id)
+  assert.notEqual(ref, store.credentialRef('unsloth'))
+  await assert.rejects(second.connect({ port: a.port }), { issue: 'studioKey' })
+  await second.connect({ port: b.port, label: 'Second GPU' })
+  assert.equal(store.credentialRef(id), ref)
+  assert.equal(new Studio(store, vault, id).profile().label, 'Second GPU')
+  const [alpha, bravo] = added.models as [string, string]
+  const switched = await second.switchModel(bravo, alpha)
+  assert.equal(switched.profile.label, 'Second GPU')
+  assert.equal(switched.profile.id, id)
+  assert.equal((await first.catalog()).studio?.active, initial.studio?.active)
+  assert.deepEqual(a.loads, [])
+  const route = await second.resolve(bravo)
+  assert.deepEqual(route.profile, second.profile())
+  const input = [{ role: 'user' as const, content: 'Hello' }]
+  const signal = new AbortController().signal
+  await assert.rejects(first.stream(route, input, signal).next(), { issue: 'profile' })
+  for await (const _ of second.stream(route, input, signal)) {
+    assert.ok(second.isBusy())
+    assert.ok(!first.isBusy())
+  }
+  assert.ok(!second.isBusy())
+  assert.equal(a.requests.length, 0)
+  assert.equal(b.requests.length, 1)
+  second.forget()
+  assert.ok(!vault.has(ref))
+  assert.equal((await first.catalog()).issue, null)
+})
+
 test('Studio preserves consecutive imported speakers and strips local IDs',async t=>{
   const {studio,config,service,connections}=await fixture(t)
   const model=(await studio.connect(config)).studio!.active!

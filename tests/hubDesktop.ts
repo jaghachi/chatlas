@@ -23,6 +23,8 @@ test('P6-01/02 enrolled desktop detaches while npm hub streams and the same SQLi
   let chat:string
   try {
     const { page,app }=desktopOwner
+    const profileId=await page.getByLabel('Connection',{exact:true}).inputValue()
+    assert.match(profileId,/^ollama:/)
     await page.waitForFunction(()=>document.querySelector<HTMLSelectElement>('[aria-label="Model"]')?.value==='test:1')
     await send(page,'First from desktop')
     await settled(page,2)
@@ -37,7 +39,7 @@ test('P6-01/02 enrolled desktop detaches while npm hub streams and the same SQLi
     await button(page,'Authorize this desktop').click()
     await button(page,'Renew desktop access').waitFor()
     assert.deepEqual(JSON.parse(String(desktopOwner.db.prepare('SELECT settings FROM owner_state').get()?.settings)),
-      { profileId:'ollama',model:'test:1' })
+      { profileId,model:'test:1' })
   } finally { await desktopOwner.close() }
   const source=await Lease.acquire(root)
   const move=await prepare(source,'hub',plan)
@@ -113,6 +115,7 @@ test('P6-02 abrupt foreground host termination during C3 requires review and res
   const { plan }=await storagePlan(t)
   const initial=await Lease.acquire(root)
   const store=initial.open('standalone')
+  store.setAvailability('ollama',true)
   const project=store.library.change({ op:'create',name:'Recover' })
   const chat=store.create(project)
   const note=store.graph.insert(chat,0,{ kind:'note',body:'Controlled field data',title:'Field',sources:[] },

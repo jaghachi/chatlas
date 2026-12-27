@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import './settingsDesktop'
+import './localProfilesDesktop'
 import './importDesktop'
 import './memoryMapDesktop'
 import './memoryProviderDesktop'

@@ -6,7 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { modelBudget, resolveReasoning } from '../../core/capabilities'
 import type { StudioConnection, StreamEvent } from '../../core/connections'
 import type { ToolRound } from '../../core/toolLoop'
-import type { Catalog, Input, Profile, Route } from '../../core/contracts'
+import { localProviderForId, type Catalog, type Input, type Profile, type Route } from '../../core/contracts'
 import { check, Fault, publicIssue } from '../../core/errors'
 import type { Vault } from '../credentials/vault'
 import { studioPort } from '../guards'
@@ -16,9 +16,9 @@ import { startStudio } from './studioLauncher'
 import { studioDownloads, studioStatus, type StudioSession } from './studioModels'
 import { chatControls } from './localMetadata'
 
-function profile(port = 8888, available = false): Profile {
+function profile(id: string, port = 8888, label = 'Unsloth Studio', available = false): Profile {
   return {
-    id: 'unsloth', provider: 'unsloth', label: 'Unsloth Studio', authorization: 'apiKey',
+    id, provider: 'unsloth', label, authorization: 'apiKey',
     destination: 'http://127.0.0.1:' + port, account: null, usage: 'Local', available
   }
 }
@@ -31,30 +31,52 @@ export class Studio implements StudioConnection {
   private labels: Record<string, string> = {}
   private revision = 0
 
-  constructor(private readonly store: SQLiteStore, private readonly vault: Vault) {}
+  constructor(private readonly store: SQLiteStore, private readonly vault: Vault, private readonly id = 'unsloth',
+              private readonly peers?: ReadonlyMap<string, StudioConnection>) {
+    check(localProviderForId(id) === 'unsloth', 'profile')
+  }
+
+  isBusy() {
+    return this.changing || this.replies > 0
+  }
+
+  // Multiple keys can address the same Studio backend. Switching its model
+  // affects every profile on that port, including replies already streaming.
+  private peerBusy(switching: boolean) {
+    if (!this.peers) return false
+    const destination = this.profile().destination
+    for (const peer of this.peers.values()) {
+      if (peer instanceof Studio && peer !== this && (switching ? peer.isBusy() : peer.changing) &&
+          peer.profile().destination === destination) return true
+    }
+    return false
+  }
 
   profile() {
-    const record = this.store.profiles().find(p => p.id === 'unsloth')
-    if (!record) return profile()
+    const record = this.store.profiles().find(p => p.id === this.id)
+    if (!record) return profile(this.id)
     const port = Number(record.destination.split(':').at(-1))
-    const ref = this.store.credentialRef('unsloth')
-    check(record.provider === 'unsloth' && record.destination === profile(port).destination && studioPort(port), 'profile')
-    return profile(port, Boolean(ref && this.vault.has(ref)))
+    const ref = this.store.credentialRef(this.id)
+    const bound = profile(this.id, port, record.label, Boolean(ref && this.vault.has(ref)))
+    check(record.provider === bound.provider && record.authorization === bound.authorization &&
+      record.destination === bound.destination && studioPort(port), 'profile')
+    return bound
   }
 
   private async credentials(port?: number) {
     const revision = this.revision
-    const ref = this.store.credentialRef('unsloth')
+    const ref = this.store.credentialRef(this.id)
     const credential = ref && await this.vault.get(ref)
-    check(revision === this.revision && ref === this.store.credentialRef('unsloth'), 'studioChanged')
-    check(ref && credential && credential.kind === 'studio' && credential.profileId === 'unsloth' &&
-      (port === undefined || port === credential.port) &&
-      this.profile().destination === profile(credential.port).destination, 'studioKey')
-    return { port: credential.port, key: credential.key, ref, revision }
+    check(revision === this.revision && ref === this.store.credentialRef(this.id), 'studioChanged')
+    const bound = this.profile()
+    check(ref && credential && credential.kind === 'studio' && credential.profileId === this.id &&
+      studioPort(credential.port) && (port === undefined || port === credential.port) &&
+      bound.destination === profile(this.id, credential.port).destination, 'studioKey')
+    return { port: credential.port, key: credential.key, ref, revision, profile: bound }
   }
 
   private async exclusive<T>(work: () => Promise<T>) {
-    check(!this.changing && !this.replies, 'studioBusy')
+    check(!this.isBusy(), 'studioBusy')
     this.revision++
     this.changing = true
     try { return await work() }
@@ -65,17 +87,23 @@ export class Studio implements StudioConnection {
     return this.exclusive(() => startStudio(port))
   }
 
-  connect({ port, key }: { port: number; key?: string }) {
+  connect({ port, key, label }: { port: number; key?: string; label?: string }) {
     return this.exclusive(async () => {
-      const session = key ? { port, key, revision: this.revision } : await this.credentials(port)
+      const session = key
+        ? { port, key, ref: undefined, revision: this.revision, profile: profile(this.id, port, label ?? this.profile().label, true) }
+        : await this.credentials(port)
       const result = await this.browse(session)
       if (key) {
-        const old = this.store.credentialRef('unsloth')
+        const old = this.store.credentialRef(this.id)
         const ref = randomUUID()
-        await this.vault.put(ref, { kind: 'studio', profileId: 'unsloth', port, key })
+        await this.vault.put(ref, { kind: 'studio', profileId: this.id, port, key })
         try { this.store.saveProfile(result.profile, ref) }
         catch (error) { this.vault.remove(ref); throw error }
         if (old) this.vault.remove(old)
+      } else if (label !== undefined && label !== result.profile.label) {
+        check(session.ref && session.ref === this.store.credentialRef(this.id), 'studioChanged')
+        result.profile.label = label
+        this.store.saveProfile(result.profile, session.ref)
       }
       this.labels = result.names ?? {}
       return result
@@ -83,17 +111,17 @@ export class Studio implements StudioConnection {
   }
 
   forget() {
-    check(!this.changing && !this.replies, 'studioBusy')
+    check(!this.isBusy(), 'studioBusy')
     this.revision++
-    const ref = this.store.credentialRef('unsloth')
+    const ref = this.store.credentialRef(this.id)
     if (ref) {
       this.vault.remove(ref)
-      this.store.removeKey('unsloth')
+      this.store.removeKey(this.id)
     }
     this.labels = {}
   }
 
-  private async browse(session: StudioSession & { revision: number }): Promise<Catalog> {
+  private async browse(session: StudioSession & { revision: number; profile: Profile }): Promise<Catalog> {
     await studioHealth(session.port)
     check(session.revision === this.revision, 'studioChanged')
     const { models, excluded, malformed } = await studioDownloads(session)
@@ -107,7 +135,7 @@ export class Studio implements StudioConnection {
     const ordered = [...models.values()].sort((a, b) =>
       Number(b.id === active?.id) - Number(a.id === active?.id) || a.label.localeCompare(b.label))
     return {
-      profile: profile(session.port, true), models: ordered.map(m => m.id),
+      profile: session.profile, models: ordered.map(m => m.id),
       names: Object.fromEntries(ordered.map(m => [m.id, m.label])),
       capabilities: Object.fromEntries(ordered.map(m => [m.id, m.id === active?.id ? capabilities :
         { ...chatControls(), reasoning: 'unknown', reasoningSource: 'default' }])),
@@ -157,6 +185,7 @@ export class Studio implements StudioConnection {
 
   switchModel(model: string, expected: string | null) {
     return this.exclusive(async () => {
+      check(!this.peerBusy(true), 'studioBusy')
       const session = await this.credentials()
       await studioHealth(session.port)
       // Re-resolve the opaque ID in a fresh downloaded catalog. No renderer
@@ -198,10 +227,10 @@ export class Studio implements StudioConnection {
     check(session.revision === this.revision, 'studioChanged')
     const { active, loading, capabilities, supported, gate } = await studioStatus(session)
     check(!this.changing && !loading, 'studioBusy')
-    check(session.revision === this.revision && this.store.credentialRef('unsloth') === session.ref && active?.id === model, 'studioChanged')
+    check(session.revision === this.revision && this.store.credentialRef(this.id) === session.ref && active?.id === model, 'studioChanged')
     check(supported, 'unsupported')
     const route: Route = {
-      profile: profile(session.port, true), model, modelLabel: this.labels[model] ?? active.label,
+      profile: session.profile, model, modelLabel: this.labels[model] ?? active.label,
       digest: createHash('sha256').update(JSON.stringify([session.ref, model, capabilities, gate])).digest('hex'),
       capabilities, efforts: capabilities.efforts, ...modelBudget(capabilities, true), overhead: 128
     }
@@ -213,7 +242,8 @@ export class Studio implements StudioConnection {
   }
 
   async *stream(route: Route, messages: readonly Input[], signal: AbortSignal, round?:ToolRound, guard?:()=>void): AsyncGenerator<StreamEvent> {
-    check(!this.changing, 'studioBusy')
+    check(route.profile.id === this.id && route.profile.destination === this.profile().destination, 'profile')
+    check(!this.changing && !this.peerBusy(false), 'studioBusy')
     this.replies++
     try {
       const { route: current, session, identifier, gate } = await this.inspect(route.model)

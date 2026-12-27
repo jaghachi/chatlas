@@ -68,7 +68,7 @@ export function ContextSettings({ org, catalog, model }: Props) {
     {(invalid || (manual !== undefined && !current.context)) && <small className="settings-error" role="alert">
       Enter a whole token count of at least {minimumInput + 1}{ceiling ? ' and at most ' + tokens(ceiling) : ''}, or reset to automatic.
     </small>}
-    <small>Applies to this connection and model in every chat. {id === 'ollama'
+    <small>Applies to this connection and model in every chat. {catalog.profile.provider === 'ollama'
       ? 'Larger windows can increase Ollama memory use.'
       : caps.endpoint === 'responses' ? 'Larger windows only change the Chatlas budget. Responses has no context-size switch and may reject long inputs.'
       : 'This controls the local budget. It cannot increase the server limit.'}</small>
@@ -182,8 +182,8 @@ export function DiscoveryDetails({ org, catalog, model, scope }: Props & { scope
           key === 'advertisedEfforts' && !caps[key] ? null :
             <div className="capability" key={key}><dt>{fields[key]}</dt>
               <dd>{describe(caps[key])}{caps.fallback?.includes(key) && ' · Verified fallback'}</dd></div>)}
-        {!!unavailableLevels?.length && (id === 'lmstudio' || reasoningState(caps) !== 'fixed') && <>
-          <dt>Unavailable levels</dt><dd>{unavailableLevels.join(', ')} · {id === 'lmstudio'
+        {!!unavailableLevels?.length && (catalog.profile.provider === 'lmstudio' || reasoningState(caps) !== 'fixed') && <>
+          <dt>Unavailable levels</dt><dd>{unavailableLevels.join(', ')} · {catalog.profile.provider === 'lmstudio'
             ? 'These native LM Studio options are unverified on Chat Completions.'
             : 'These modes cannot be sent as a fixed reasoning effort on this connection.'}</dd>
         </>}

@@ -16,7 +16,8 @@ import type { SQLiteStore } from '../storage'
 import type { Connections } from '../../core/connections'
 import type { Turns } from '../../core/turns'
 import type { CloudRoutes } from '../providers/developer'
-import type { Studio } from '../providers/studio'
+import type { LocalProfiles } from '../providers/localProfiles'
+import { startStudio } from '../providers/studioLauncher'
 import { check, publicIssue } from '../../core/errors'
 import { trustedFrame, validate } from './validate'
 
@@ -53,7 +54,7 @@ export function installBridge(window:BrowserWindow,trustedURL:string,endpoint:En
 }
 
 export function standalone(window: BrowserWindow, trustedURL: string, store: SQLiteStore,
-                              connections: Connections, cloud: CloudRoutes, turns: Turns, studio: Studio,gateway:ToolGateway,bridge:PairedBridge,desktopVault:Vault,
+                              connections: Connections, cloud: CloudRoutes, turns: Turns, locals: LocalProfiles,gateway:ToolGateway,bridge:PairedBridge,desktopVault:Vault,
                               codex:import('../runtime/codex').CodexRuntime,reviews:import('../reviews').Reviews,
                               router:import('../tools/router').ToolRouter) {
   const archives = new Archives(store)
@@ -92,14 +93,17 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   })
   let authorizing=false
   handle('authorizeDesktop',async({ confirmed,profileId,model })=>{
-    check(confirmed && (!model || (profileId && (profileId==='ollama' ? modelName(model) : lmIdentifier(model)))))
+    const profile = profileId && connections.profiles().find(p => p.id === profileId)
+    check(!profileId || (profile && profile.authorization === 'none' &&
+      (profile.provider === 'ollama' || profile.provider === 'lmstudio')), 'profile')
+    check(confirmed && (!model || (profile && (profile.provider === 'ollama' ? modelName(model) : lmIdentifier(model)))))
     check(!authorizing,'changed')
     authorizing=true
     try {
       const answer=await dialog.showMessageBox(window,{ type:'question',buttons:['Cancel','Authorize this desktop'],
         defaultId:0,cancelId:0,message:'Authorize this desktop as a hub editor for 30 days?',
         detail:'This device can read and edit the whole workspace and use host inference. Owner settings, keys and approvals stay local. '+
-          (profileId ? 'Save the default '+profileId+' '+(model ?? '')+'.' : 'No provider defaults will transfer.') })
+          (profile ? 'Save the default '+profile.label+' '+(model ?? '')+'.' : 'No provider defaults will transfer.') })
       check(!window.isDestroyed() && window.webContents.getURL()===trustedURL,'changed')
       if (answer.response===1) await approve(store,desktopVault,profileId ? { profileId,model }:undefined)
       return await info()
@@ -235,11 +239,29 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
     return filePaths.length ? archives.preview(filePaths,input,app.getAppPath()) : null
   })
   handle('protection', () => cloud.openai.vault.mode)
-  handle('startStudio', port => studio.start(port))
-  handle('connectStudio', async input => store.recordCatalog(await studio.connect(input)))
-  handle('forgetStudio', () => {router.disconnect();return studio.forget()})
-  handle('switchStudio', async ({ model, active }) => store.recordCatalog(await studio.switchModel(model, active)))
-  handle('studioProgress', () => studio.progress())
+  const changedLocal = (id: string) => {
+    router.disconnect()
+    turns.cancelProfile(id)
+  }
+  handle('saveLocal', async input => {
+    const catalog = await locals.save(input)
+    if (input.id) changedLocal(input.id)
+    return catalog
+  })
+  handle('removeLocal', id => {
+    locals.remove(id)
+    changedLocal(id)
+  })
+  handle('startStudio', startStudio)
+  handle('connectStudio', async input => {
+    const old = connections.profiles().find(p => p.id === 'unsloth')
+    const result = await locals.save({ ...input, id: old?.id, label: old?.label ?? 'Unsloth Studio', provider: 'unsloth' }, true)
+    if (old) changedLocal(old.id)
+    return result
+  })
+  handle('forgetStudio', () => {locals.remove('unsloth');changedLocal('unsloth')})
+  handle('switchStudio', async ({ id, model, active }) => store.recordCatalog(await locals.studio(id).switchModel(model, active)))
+  handle('studioProgress', id => locals.studio(id).progress())
   handle('saveKey', async input => {
     router.disconnect()
     const profile = await cloud.saveKey(input)

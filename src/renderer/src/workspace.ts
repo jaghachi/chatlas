@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { type AttemptRef, type Catalog, type Change, type Conversation, type Issue, type ExecutionHost, type Organizer, type Preview,
-  type Profile, type Result, type Snapshot, type TurnRequest, type View, builtinProfileId, isLocal, isOpen } from '../../core/contracts'
+  type Profile, type Result, type Snapshot, type TurnRequest, type View, type LocalInput, builtinProfileId, localProviderForId, isLocal, isOpen } from '../../core/contracts'
 import { Fault, publicIssue } from '../../core/errors'
 import { catalogLifetime, catalogReasoning, excludeModel, rejectReasoning } from '../../core/capabilities'
 import { patchPositions,type Graph, type GraphEdit,type PositionPatch } from '../../core/graph'
@@ -78,21 +78,22 @@ export function useWorkspace() {
   const pending = useRef(new Map<string, symbol>())
   const profileLookup = useRef(0)
   const [refreshingIds, setRefreshingIds] = useState(new Set<string>())
-  const [switching, setSwitching] = useState(false)
+  const [switchingId, setSwitchingId] = useState<string>()
+  const switching = Boolean(switchingId)
   const [loadProgress, setLoadProgress] = useState<number | null>(null)
   useEffect(() => {
-    if (!switching) return
+    if (!switchingId) return
     let active = true
     let timer: number
     const sample = async () => {
-      const result = await api.studioProgress(undefined).catch(() => null)
+      const result = await api.studioProgress(switchingId).catch(() => null)
       if (!active) return
       setLoadProgress(result?.ok ? result.value : null)
       timer = window.setTimeout(sample, 1000)
     }
     timer = window.setTimeout(sample, 500)
     return () => { active = false; clearTimeout(timer) }
-  }, [switching])
+  }, [switchingId])
   const [issue, setIssue] = useState<Issue | null>(null)
   const [working, setWorking] = useState(false)
   const [preview, setPreview] = useState<{ request: TurnRequest; data: Preview } | null>(null)
@@ -117,7 +118,7 @@ export function useWorkspace() {
     setCatalogs(previous => ({ ...previous, [id]: result }))
     // Studio's profile describes its saved credential. An offline cache
     // disables inference without hiding the credential management controls.
-    if (result && !(result.cached && id === 'unsloth')) {
+    if (result && !(result.cached && result.profile.provider === 'unsloth')) {
       setProfiles(previous => previous.map(p => p.id === id ? result.profile : p))
     }
   }, [])
@@ -161,7 +162,7 @@ export function useWorkspace() {
   // fetched only after an explicit action and reused in this window.
   useEffect(() => {
     if (connected && chatId && (prefs.provider || approvedDefault) && builtinProfileId(profileId) && !pending.current.has(profileId) &&
-        (!catalog || profileId === 'unsloth')) void fetchModels(profileId)
+        (!catalog || localProviderForId(profileId) === 'unsloth')) void fetchModels(profileId)
   }, [chatId, profileId, fetchModels,connected,approvedDefault])
 
   function changeProvider(id: string, global = false) {
@@ -176,17 +177,40 @@ export function useWorkspace() {
     if (next && !pending.current.has(next)) void fetchModels(next)
   }
 
-  async function switchStudio(model: string, active: string | null) {
-    setSwitching(true)
+  async function saveLocal(input: LocalInput) {
+    const result = unwrap(await api.saveLocal(input))
+    if (input.id) {
+      selectionRevision.current++
+      closePreview()
+    }
+    acceptCatalog(result.profile.id, result)
+    await loadProfiles()
+    setIssue(null)
+    return result
+  }
+
+  async function removeLocal(id: string) {
+    unwrap(await api.removeLocal(id))
+    selectionRevision.current++
+    closePreview()
+    acceptCatalog(id)
+    // Keep existing chat bindings unavailable until the user chooses another
+    // connection. Silently inheriting a cloud default could send a local chat.
+    await loadProfiles()
+    setIssue(null)
+  }
+
+  async function switchStudio(id: string, model: string, active: string | null) {
+    setSwitchingId(id)
     setLoadProgress(null)
     setIssue(null)
     setPreview(null)
     try {
-      acceptCatalog('unsloth', unwrap(await api.switchStudio({ model, active })))
+      acceptCatalog(id, unwrap(await api.switchStudio({ id, model, active })))
     } catch (error) {
-      await fetchModels('unsloth')
+      await fetchModels(id)
       report(error)
-    } finally { setSwitching(false) }
+    } finally { setSwitchingId(undefined) }
   }
 
   const show = useCallback((result: Snapshot) => {
@@ -399,7 +423,7 @@ export function useWorkspace() {
         const issue=publicIssue(error)
         if(issue.startsWith('memory'))setMemoryFailure({request,issue})
         report(error)
-        if (request.profileId === 'unsloth') void fetchModels('unsloth')
+        if (localProviderForId(request.profileId) === 'unsloth') void fetchModels(request.profileId)
       }
       return false
     } finally {
@@ -446,7 +470,7 @@ export function useWorkspace() {
     organizer, organize, saving, allConversations, removed,
     saveCanvas: (canvas: typeof prefs.canvas) => { if (!save({ canvas })) setIssue('storage') },
     profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, acceptCatalog,
-    fetchModels, refreshingIds, refreshing: refreshingIds.has(profileId), switching, switchStudio, loadProgress,
+    fetchModels, refreshingIds, refreshing: refreshingIds.has(profileId), saveLocal, removeLocal, switching, switchingId, switchStudio, loadProgress,
     refresh: () => { setIssue(null); void fetchModels(profileId) },
     open, select, saveView, preview, closePreview, updatePreview, working, submit, control,memoryFailure,setMemoryFailure }
 }

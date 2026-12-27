@@ -164,7 +164,7 @@ export function useOrganization(workspace: Workspace, path: string[]) {
   return { data, save, saving, model, modelFor, modelAt, pickerScope, settingsScope, reasoning, tuning, tuningFor, promptTuning, get, update, inherited, initial, preferred, budgetIssue,
     inheritedEffort: (scope: string, name: string,provider=profileId) => preferencesBefore(scope, name,provider).effort,
     ready: Boolean(snapshot && !budgetIssue && catalog?.models.includes(model) && catalog.profile.available && workspace.profile?.available &&
-      !workspace.refreshing && (profileId !== 'unsloth' ||
+      !workspace.refreshing && (catalog.profile.provider !== 'unsloth' ||
         (!workspace.switching && !catalog.studio?.loading && catalog.studio?.active === model))),
     scopes: ['global', ...shared, chat?.id ?? '', ...path.slice(-1)] }
 }

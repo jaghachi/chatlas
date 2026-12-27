@@ -51,7 +51,7 @@ export default function Composer({ children, unresolved, recallActive, org, work
   const [controls, setControls] = useState(false)
   const [settings, setSettings] = useState<SettingsPage>()
   const local = isLocal(profile)
-  const studio = profileId === 'unsloth'
+  const studio = profile?.provider === 'unsloth'
   const plan = profile?.authorization === 'oauth' || profileId === 'chatgpt'
   const connectionName = profile ? labelFor(profile) : plan ? 'ChatGPT OAuth' : 'Unavailable connection'
   const modelName = catalog?.names?.[model] ?? (studio && model ? 'Unavailable model' : model)
@@ -72,7 +72,7 @@ export default function Composer({ children, unresolved, recallActive, org, work
   const unavailable = catalog && model && !catalog.models.includes(model)
   const notice = native ? issue : (!workspace.connected ? 'hubUnavailable':hub && (profile?.authorization!=='none' && !profile?.available) ? 'hubLocked':null) ?? issue ?? (catalog?.issue === 'unknownBudget' ? null : catalog?.issue) ??
     (limited ? 'planLimit' : plan && !profile?.available ? 'signIn' :
-      !profile && profiles.length ? 'profile' : studio && !profile?.available ? 'studioKey' :
+      !profile ? 'profile' : studio && !profile.available ? 'studioKey' :
       unavailable ? 'cloudModel' : catalog && (!studio || model === catalog.studio?.active) ? (request.agent ? budgetIssue:org.budgetIssue ?? budgetIssue) : null)
   const signIn = plan && (notice === 'signIn' || notice === 'signInExpired' || notice === 'signInInvalid' ||
     notice === 'signInAccount' || notice === 'signInDenied')
@@ -96,6 +96,7 @@ export default function Composer({ children, unresolved, recallActive, org, work
         : (notice === 'unknownBudget' || notice === 'tuning' || notice === 'reasoningRejected') && catalog ?
           <button onClick={() => setControls(true)}>Configure model</button>
         : signIn ? <button onClick={() => setSettings('settings')}>{profile ? 'Sign in again' : 'Sign in'}</button>
+        : !profile || notice === 'localKey' || (local && notice === 'keyInvalid') ? <button onClick={openSettings}>Connections</button>
         : studio ? <button onClick={openSettings}>Studio settings</button>
         : issue ? <button className="icon" aria-label="Dismiss error" onClick={() => setIssue(null)}><X/></button>
         : manage ? <button onClick={() => setSettings('settings')}>Manage account</button>
@@ -182,7 +183,7 @@ export default function Composer({ children, unresolved, recallActive, org, work
     </div>:<div className="destination">
       <span className={missing ? 'dot' : 'dot online'} />
       <span>{profile?.destination ?? (plan ? 'ChatGPT plan · Sign in required' : 'Choose a connection to send')}</span>
-      {local ? <span className="privacy"><Check size={13}/> {run.external?'Local model · Tool services':profileId === 'lmstudio' ? 'LM Studio server' : 'Local only'}</span>
+      {local ? <span className="privacy"><Check size={13}/> {run.external?'Local model · Tool services':profile?.provider === 'lmstudio' ? 'LM Studio server' : profile?.provider === 'compatible' ? 'Local server' : 'Local only'}</span>
         : profile && <strong className="privacy">{plan && !profile.available ? 'ChatGPT plan' : profile.usage}</strong>}
       {plan && profile && <button className="usage-link" onClick={workspace.manageUsage}>Manage usage</button>}
     </div>}

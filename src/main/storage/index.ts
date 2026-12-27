@@ -548,12 +548,17 @@ export class SQLiteStore implements Repository {
   }
 
   saveProfile(profile: Profile, ref: string | null) {
-    check(profile.id !== 'ollama', 'profile')
-    this.db.prepare(`INSERT INTO profiles (id,label,provider,destination,authorization,usage,account,credentialRef,available)
+    check(profile.id !== 'ollama' || (profile.provider === 'ollama' && isLocal(profile) &&
+      profile.authorization === 'none' && ref === null), 'profile')
+    const result = this.db.prepare(`INSERT INTO profiles (id,label,provider,destination,authorization,usage,account,credentialRef,available)
       VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label,account=excluded.account,
-      destination=excluded.destination,credentialRef=excluded.credentialRef,available=excluded.available`)
+      authorization=excluded.authorization,usage=excluded.usage,
+      destination=excluded.destination,credentialRef=excluded.credentialRef,available=excluded.available
+      WHERE profiles.provider=excluded.provider AND
+        (profiles.authorization=excluded.authorization OR profiles.provider='compatible')`)
       .run(profile.id, profile.label, profile.provider, profile.destination, profile.authorization, profile.usage,
         profile.account, ref, +profile.available)
+    check(result.changes === 1, 'profile')
   }
 
   removeKey(id: string) {

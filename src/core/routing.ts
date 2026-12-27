@@ -13,7 +13,7 @@ export const familyNames:Record<Family,string>={
   maps:'Map search',social:'X search',browser:'Interactive browser',connectors:'Hosted MCP',shell:'Hosted shell',discovery:'Tool discovery'
 }
 export const providers={codex:'Codex',chatgpt:'ChatGPT sign-in',openai:'OpenAI API',claude:'Claude',
-  gemini:'Gemini',grok:'Grok',ollama:'Ollama',lmstudio:'LM Studio',unsloth:'Unsloth Studio'}
+  gemini:'Gemini',grok:'Grok',ollama:'Ollama',lmstudio:'LM Studio',unsloth:'Unsloth Studio',compatible:'OpenAI-compatible'}
 export type ProviderKey=keyof typeof providers
 export function providerKey(p:Profile):ProviderKey{
   return (p.provider==='openai' && p.authorization==='oauth'?'chatgpt':p.provider) as ProviderKey

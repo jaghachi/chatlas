@@ -31,7 +31,7 @@ On first launch, choose a default connection. **ChatGPT OAuth** is preselected. 
 
 | Section | What you can change |
 | --- | --- |
-| **Connections** | Set the default for new conversations and existing chats that follow it. Manage ChatGPT accounts and separate API keys, check Ollama or connect Studio. |
+| **Connections** | Set the default for new conversations and existing chats that follow it. Manage ChatGPT accounts, API keys and named local servers. |
 | **Models** | Pick a connection, refresh its models and choose a preferred model. Check the context window and set instructions, output limit, reasoning effort and sampling options where supported. The composer’s model settings let you override generation defaults for a folder, chat or branch. |
 | **Canvas** | Set node width, automatic height limit, starting zoom, branch spacing and minimap width. Existing manual sizes and saved views take priority. |
 | **Data** | Review projects, import or export selected history, search and manage memory. |
@@ -47,22 +47,34 @@ In **Settings → Models**, expand **Capabilities and discovery details** for th
 
 ## Get started locally
 
-1. Install [Ollama](https://ollama.com/download) and start it on this computer. Chatlas uses `http://127.0.0.1:11434`. The tested server version is **0.40.24**.
+Open **Settings → Connections → Local Models → Add local provider** or use the same dropdown on first launch. Choose a template, name the connection and enter the server’s port. **Test and save** checks the server before saving. Repeat to add another connection, even for the same provider. Only saved connections appear in the pickers.
+
+Use **Check** to refresh the model list, **Edit** to change the name, port or key, and **Remove** to disconnect a profile. Removing a profile keeps the chat history. Chats that used it need a new connection before sending. Changing the port of a keyed profile requires entering the key again.
+
+### Ollama
+
+1. Install [Ollama](https://ollama.com/download) and start it on this computer. The template defaults to `http://127.0.0.1:11434`. The tested server version is **0.40.24**.
 2. If necessary, install a local text model in Ollama before disconnecting from the internet. For example, run `ollama pull qwen2.5:0.5b` once. Check the installed tags with `ollama list`. Chatlas never downloads models.
-3. Open the app, or [run it from source](#run-from-source). Check **Local · Ollama** and select a model. Use **Refresh models** after installing or removing one.
+3. Open the app, or [run it from source](#run-from-source). Add the **Ollama** template, select **Test and save**, then choose the connection and a model. Use **Refresh models** after installing or removing one.
 4. Type a question. **Preview context** shows the ordered messages, model, destination, estimated input and reply allowance. **Send** starts a streamed reply. Press Enter to send or Shift+Enter for a new line.
 
 If Ollama is stopped, you can still browse conversations and edit drafts. Start the service and select **Reconnect**. If a model disappears, choose an installed model explicitly. The app refuses cloud aliases, models without verified text support and models with built-in example conversations. It requires Ollama's explicit `:local` source selector. An older installation that rejects this selector may need an update.
 
 ## Connect to LM Studio
 
-Start the LM Studio server on `127.0.0.1:1234` and load a text model in LM Studio. Chatlas supports the unauthenticated loopback endpoint. Choose **Settings → Connections → Check LM Studio**, then choose the loaded instance in **Models** or the draft picker. If your server requires authentication, Chatlas will show a connection error. To keep processing on this computer, check the model location and disable [LM Link](https://lmstudio.ai/docs/developer/core/lmlink). Refresh after loading or reconfiguring an instance.
+Start the LM Studio server and load a text model. Choose **Add local provider → LM Studio**, check the port (normally `1234`) and select **Test and save**. Choose the loaded instance in **Models** or the draft picker. The LM Studio template uses the unauthenticated loopback endpoint. To keep processing on this computer, check the model location and disable [LM Link](https://lmstudio.ai/docs/developer/core/lmlink). Refresh after loading or reconfiguring an instance.
+
+## Connect another local server
+
+Choose **Add local provider → Custom · OpenAI-compatible** for a trusted server on this computer. Chatlas lists models from `http://127.0.0.1:PORT/v1/models` and streams text replies from `/v1/chat/completions`. Enable **Use API key** for a local bearer token. A local server can forward requests elsewhere. Check its configuration before sending private content. If the server omits the context size, enter a verified **Manual context window** in **Settings → Models**.
+
+For hosted OpenAI connections, use **ChatGPT OAuth & OpenAI keys → Manage accounts**. You can keep multiple accounts and API key profiles alongside your local connections.
 
 ## Connect to Unsloth Studio
 
-1. Install [Unsloth Studio](https://unsloth.ai/docs/basics/api) and download a chat model in Studio. In Chatlas, open **Settings → Connections → Local · Unsloth Studio**.
+1. Install [Unsloth Studio](https://unsloth.ai/docs/basics/api) and download a chat model in Studio. In Chatlas, choose **Add local provider → Unsloth Studio**.
 2. Use the port shown by Studio, normally `8888`. **Start Studio** reuses a responding server or starts the standard user installation on `127.0.0.1`. If Studio is installed elsewhere, launch it yourself and use its actual port. An instance started by Chatlas runs independently with Hugging Face offline mode enabled.
-3. Create a key in Studio’s API settings, paste it into **Studio API key**, and select **Test and save**. Re-enter the key when changing ports. The form accepts Studio keys only. **Remove key** disconnects Chatlas and leaves Studio and your conversations intact.
+3. Create a key in Studio’s API settings, paste it into **Studio API key**, and select **Test and save**. The form accepts Studio keys only. **Remove** disconnects Chatlas and leaves Studio and your conversations intact.
 4. Choose **Local · Unsloth Studio** for a conversation or as your default. Refresh the model list to browse downloaded models. If the preferred model differs from the active one, review the current model and select **Switch to …**. This changes the shared Studio backend and may interrupt other clients. Chatlas blocks switching during its own Studio replies.
 
 Studio handles model discovery, loading and generation. Chatlas uses its loopback API and never scans model directories. Opening a chat never requests a model switch. Before sending, Chatlas verifies the active local model and the context size Studio reports. If Studio omits the window, enter the size you verified in Studio. After an offline, permission or load error, check Studio, refresh models and retry the draft. Chatlas does not retry a prompt on another model.

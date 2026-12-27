@@ -150,8 +150,8 @@ export function runDesktop(provider: Provider) {
     protectWindow(window, dev)
     if (attached) installBridge(window,url,attached)
     else {
-      const { store,connections,cloud,studio,gateway,bridge }=servicesHere!
-      installBridge(window,url,standalone(window,url,store,connections,cloud,turns!,studio,gateway,bridge,desktopVault,codex!,reviews,router!))
+      const { store,connections,cloud,locals,gateway,bridge }=servicesHere!
+      installBridge(window,url,standalone(window,url,store,connections,cloud,turns!,locals,gateway,bridge,desktopVault,codex!,reviews,router!))
     }
     await window.loadURL(url)
   }).catch(startupFailed)

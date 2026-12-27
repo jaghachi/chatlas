@@ -37,8 +37,31 @@
 .settings-content input:focus:invalid { outline-color: var(--danger); }
 .settings-content .settings-error, .first-provider [role=alert] { color: var(--danger); }
 .settings-content .settings-status { color: var(--accent); user-select: text; }
-.studio-settings form { display: grid; gap: 13px; }
-.studio-credentials { display: grid; grid-template-columns: 110px minmax(0,1fr); gap: 14px; }
+.first-provider > .settings-content { overflow: visible; padding: 0; flex: none; }
+.first-provider .local-models { padding: 0 0 6px; }
+.first-provider:has(.local-editor) > .primary { display: none; }
+.local-models { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.local-heading, .local-profile { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px 14px; }
+.settings-content .local-heading select { width: auto; max-width: 100%; font-weight: 500; }
+.local-profile { padding-top: 10px; border-top: var(--line); }
+.local-profile > div:first-child { flex: 1 1 225px; min-width: 0; }
+.local-profile p, .local-editor > small { user-select: text; }
+.local-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 5px; margin-left: auto; }
+.local-actions button:not(.primary) { padding: 5px 9px; }
+.local-actions .local-remove, .local-actions .local-remove:hover:not(:disabled) { color: var(--danger); }
+.local-editor {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px;
+  padding: 15px; background: var(--faint); border: var(--line); border-radius: 11px; scroll-margin: 14px;
+}
+.local-editor strong, .local-profile strong { font-weight: 580; }
+.local-fields { display: flex; flex-wrap: wrap; gap: 10px; }
+.local-fields label:first-child { flex: 2 1 140px; }
+.local-fields label:last-child { flex: 1 1 92px; }
+.local-fields + small { margin-top: -6px; }
+.local-editor .local-auth { display: flex; align-items: center; width: fit-content; cursor: pointer; }
+.settings-content .local-auth input { width: 15px; height: 15px; accent-color: var(--accent); }
+.local-editor .local-actions { margin-left: 0; }
+.local-editor .secondary { margin-right: auto; }
 .settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 15px; }
 .settings-actions .primary { margin-left: auto; }
 .settings-content .model-defaults, .settings-content .canvas-defaults { gap: 16px; }

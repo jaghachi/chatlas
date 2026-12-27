@@ -12,6 +12,8 @@ interface StubRequest {
   truncate: boolean
 }
 
+export let stubActive = false
+
 // Only bind a free loopback port. Never stop or replace a user's Ollama service.
 export function stub(t: TestContext) {
   const sockets=new WeakSet<object>()
@@ -107,7 +109,8 @@ export function stub(t: TestContext) {
   return new Promise<typeof state>((resolve, reject) => {
     server.on('error', reject)
     server.listen(11434, '127.0.0.1', () => {
-      t.after(() => { server.closeAllConnections(); server.close() })
+      stubActive = true
+      t.after(() => { stubActive = false; server.closeAllConnections(); server.close() })
       resolve(state)
     })
   })

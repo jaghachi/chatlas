@@ -70,7 +70,7 @@ export default memo(function ChatNode({ id, data }: NodeProps<CardNode>) {
         <span className="node-number">#{m.ordinal}</span>
         {g && <span className="message-model" title={g.reportedModel && g.reportedModel !== g.model ?
           'Reported model · ' + g.reportedModel : g.label + ' · ' + g.model}>
-          {[g.usage,g.provider !== 'ollama' && (g.account ?? g.label),
+          {[g.provider === 'ollama' ? 'Local' : g.usage,(g.provider !== 'ollama' || g.label !== 'Ollama') && (g.account ?? g.label),
             (!m.imported || g.model!==g.label && g.model!=='Imported') && g.model].filter(Boolean).join(' · ')}
         </span>}
         {m.status !== 'completed' && <span className={open ? 'status writing' : 'status'}>{statusLabels[m.status]}</span>}

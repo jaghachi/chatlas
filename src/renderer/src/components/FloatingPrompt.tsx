@@ -53,7 +53,7 @@ function Editor({id,data}:NodeProps<FloatingNode>) {
     }}
   const controls:Organization={...org,model,tuning,pickerScope:id,settingsScope:id,scopes:[id],
     ready:!!catalog?.profile.available && !!local.profile?.available && !!catalog.models.includes(model) &&
-      !local.refreshing && !budgetIssue && (profileId!=='unsloth'||(!w.switching && !catalog.studio?.loading && catalog.studio?.active===model)),
+      !local.refreshing && !budgetIssue && (catalog.profile.provider!=='unsloth'||(!w.switching && !catalog.studio?.loading && catalog.studio?.active===model)),
     budgetIssue:changed?null:budgetIssue as Organization['budgetIssue'],preferred:()=>model,modelFor:()=>model,inherited:()=>({}),inheritedEffort:()=>undefined,
     get:()=>p.tuning,update:(_,value)=>{
       if(typeof value==='string') choose(profileId,value)

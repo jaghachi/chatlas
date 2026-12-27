@@ -1,4 +1,5 @@
 import { isolatedHome } from './home'
+import { stubActive } from './stub'
 import { _electron, type Page } from 'playwright-core'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { resolve, join } from 'node:path'
@@ -67,7 +68,14 @@ export async function desktop(dir: string, options: { startupNetLog?: string; fi
       })
     } else await page.locator('main').waitFor()
     if (!options.firstRun && await page.locator('.first-provider').count()) {
-      await page.getByRole('radio', { name: 'Local · Ollama' }).check()
+      const ollama = page.getByRole('radio', { name: 'Local · Ollama' })
+      if (stubActive || testEnvironment().model) {
+        if (!await ollama.count()) {
+          await page.getByLabel('Add local provider').selectOption('ollama')
+          await button(page, 'Test and save').click()
+        }
+        await ollama.check()
+      }
       await button(page, 'Set default').click()
       await page.locator('.first-provider').waitFor({ state: 'detached' })
     }

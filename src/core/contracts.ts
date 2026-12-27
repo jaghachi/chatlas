@@ -17,7 +17,24 @@ export type Status = 'pending' | 'streaming' | Terminal
 export const isOpen = (status: Status) => status === 'pending' || status === 'streaming'
 // A Studio key authenticates a loopback server. Billing/consent must be
 // determined by the trusted destination, independently of credential type.
-export const builtinProfileId = (id: unknown) => id === 'ollama' || id === 'unsloth' || id === 'lmstudio'
+export type LocalProvider = 'ollama' | 'lmstudio' | 'unsloth' | 'compatible'
+export interface LocalInput {
+  id?: string
+  provider: LocalProvider
+  label: string
+  port: number
+  key?: string
+  authenticated?: boolean
+}
+
+// Preserve the three original IDs. New IDs identify the protocol for input
+// validation, but only a registered, host-bound adapter can make a request.
+export function localProviderForId(id: unknown): LocalProvider | undefined {
+  if (id === 'ollama' || id === 'unsloth' || id === 'lmstudio') return id
+  if (typeof id !== 'string') return
+  return /^(ollama|lmstudio|unsloth|compatible):[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.exec(id)?.[1] as LocalProvider | undefined
+}
+export const builtinProfileId = (id: unknown) => localProviderForId(id) !== undefined
 
 // Called on adapter-resolved profiles. The profile ID and credential type
 // identify a connection, neither establishes a local destination.
@@ -407,11 +424,13 @@ export type Requests = {
   saveView: { input: { conversationId: string; view: View }; output: void }
   profiles: { input: undefined; output: Profile[] }
   protection: { input: undefined; output: 'protected' | 'session' }
+  saveLocal: { input: LocalInput; output: Catalog }
+  removeLocal: { input: string; output: void }
   startStudio: { input: number; output: 'started' | 'running' }
   connectStudio: { input: { port: number; key?: string }; output: Catalog }
   forgetStudio: { input: undefined; output: void }
-  switchStudio: { input: { model: string; active: string | null }; output: Catalog }
-  studioProgress: { input: undefined; output: number | null }
+  switchStudio: { input: { id?: string; model: string; active: string | null }; output: Catalog }
+  studioProgress: { input: string | undefined; output: number | null }
   saveKey: { input: KeyInput; output: Profile }
   removeKey: { input: string; output: void }
   signIn: { input: { profileId: string | null; enablePlan: boolean }; output: { profile: Profile; welcome: boolean } }
@@ -509,11 +528,11 @@ export const issues = {
   summaryBudget: 'There is too little room for the summary instructions. Choose a model with a larger context or use quick excerpts.',
   summaryIncomplete: 'The model did not finish the summary. Your draft is unchanged. Try a smaller selection or use quick excerpts.',
   unknownBudget: 'Context window unknown. The provider did not supply a usable window. Set one in model settings or refresh models.',
-  lmOffline: 'Start LM Studio’s server on 127.0.0.1:1234. Check authentication settings.',
+  lmOffline: 'Start LM Studio’s server and check the configured port.',
   lmEmpty: 'Load a text model in LM Studio and refresh.',
   lmChanged: 'The LM Studio instance changed. Refresh models and retry.',
   lmError: 'LM Studio rejected the request. Check the model and server configuration.',
-  lmDenied: 'This LM Studio server requires authentication. Chatlas currently supports an unauthenticated loopback server.',
+  lmDenied: 'This LM Studio server requires authentication. Try the custom OpenAI-compatible template with an API key.',
   malformedCatalog: 'The model catalog was incomplete or malformed. Refresh models to retry.',
   expiredCatalog: 'The saved model catalog has expired. Refresh models before sending.',
   reasoningRejected: 'The provider rejected the reasoning setting. Chatlas will use the provider default. Retry when ready or refresh models to check for changes.',
@@ -541,7 +560,9 @@ export const issues = {
   keyRequired: 'Add a key for this profile in Manage connections.',
   keyInvalid: 'The provider rejected the API key. Replace it in Manage connections.',
   keyFormat: 'Enter a valid profile name and API key. Keep the key out of the name.',
-  duplicateLabel: 'Choose a unique name for this API profile.',
+  duplicateLabel: 'Choose a unique name for this connection.',
+  localLabel: 'Use a name of up to 40 characters starting with a letter or number. Keep keys out of the name.',
+  localKey: 'Enter the API key for this local server. Changing the port requires entering the key again.',
   vault: 'Could not access secure credential storage. Check your system keyring and try again.',
   apiDenied: 'This API key lacks permission. Check the project and key permissions.',
   quota: 'The API project has no available quota. Check API billing or project limits.',

@@ -42,7 +42,7 @@ const hostOnly:Method[]=['browser','toolSettings','resultResource','review','exp
   'reviseImport','importTitles','importActivity','recovery','importResource',
   'memory','memoryAdmin','memoryPaths','memoryRecords','memoryBrowse','memoryAction','rebuild','previewRemoval','removeChat','previewTrash','emptyTrash','openSource','toolAdmin','toolCall','toolCard','promptFile',
   'importStyles','exportStyles','saveDeveloper','proposeDebateAction','readDocument','organize','importChats',
-  'protection','startStudio','connectStudio','forgetStudio','switchStudio','studioProgress','saveKey','removeKey',
+  'protection','saveLocal','removeLocal','startStudio','connectStudio','forgetStudio','switchStudio','studioProgress','saveKey','removeKey',
   'signIn','cancelSignIn','signOut','manageUsage']
 
 export class AttachedDesktop {

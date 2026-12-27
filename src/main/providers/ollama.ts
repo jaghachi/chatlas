@@ -1,12 +1,12 @@
 import type { Call,ToolRound } from '../../core/toolLoop'
 import { localCalls,ollamaFunctions } from './functionCalls'
 import { textMessages } from './history'
-import { LOCAL, type Provider, type StreamEvent } from '../../core/connections'
-import type { Capabilities, Catalog, Input, Issue, Route } from '../../core/contracts'
+import { LOCAL, type Provider, type StreamEvent, type StudioConnection } from '../../core/connections'
+import { localProviderForId, type Capabilities, type Catalog, type Input, type Issue, type Profile, type Route } from '../../core/contracts'
 import { freshReasoning, modelBudget, positive } from '../../core/capabilities'
 import { Fault, check, publicIssue } from '../../core/errors'
 import { modelName, object } from '../guards'
-import { loopback, metadata, parseObject, type Transport } from './loopback'
+import { loopback, loopbackFor, metadata, parseObject, type Transport } from './loopback'
 import { chatControls, localLevels, publicLabel, rejectsEffort, supportsChat } from './localMetadata'
 
 function localName(name: unknown): name is string {
@@ -159,7 +159,10 @@ export async function* parseOllama(chunks: AsyncIterable<Uint8Array>, body?: obj
 
 export class Ollama implements Provider {
   readonly functions=true
-  constructor(private readonly transport: Transport = loopback) {}
+  private readonly transport: Transport
+  constructor(transport?: Transport, private readonly connection = LOCAL) {
+    this.transport = transport ?? (connection === LOCAL ? loopback : loopbackFor(connection.destination))
+  }
 
   private async tags() {
     const response = await metadata(this.transport, '/api/tags', null)
@@ -193,7 +196,7 @@ export class Ollama implements Provider {
   async catalog(): Promise<Catalog> {
     const excluded: NonNullable<Catalog['excluded']> = []
     const unavailable = (issue: Issue, returned?: number): Catalog =>
-      ({ profile: { ...LOCAL }, models: [], issue, excluded, returned })
+      ({ profile: { ...this.connection, available: false }, models: [], issue, excluded, returned })
     try {
       const tags = await this.tags()
       const candidates = new Map<string, Tag>()
@@ -229,7 +232,7 @@ export class Ollama implements Provider {
       await Promise.all(Array.from({ length: Math.min(4, candidates.size) }, worker))
       const models = [...candidates.keys()].filter(id => capabilities[id])
       if (!models.length) return unavailable(failure ?? 'missing', tags.length)
-      return { profile: { ...LOCAL, available: true }, models, capabilities, returned: tags.length, excluded,
+      return { profile: { ...this.connection, available: true }, models, capabilities, returned: tags.length, excluded,
         efforts: Object.fromEntries(models.map(id => [id, capabilities[id]!.efforts ?? []])),
         issue: failure ? 'malformedCatalog' : null }
     } catch (error) { return unavailable(publicIssue(error, 'offline')) }
@@ -243,7 +246,7 @@ export class Ollama implements Provider {
   }
 
   async *stream(route: Route, messages: readonly Input[], signal: AbortSignal,round?:ToolRound,guard?:()=>void) {
-    check(route.profile.destination === LOCAL.destination && route.profile.id === LOCAL.id, 'profile')
+    check(route.profile.destination === this.connection.destination && route.profile.id === this.connection.id, 'profile')
     const level = route.tuning?.effort
     const caps = route.capabilities && freshReasoning(route.capabilities, Date.now())
     const sendLevel = level && caps?.reasoning === 'configurable' && caps.efforts?.includes(level) &&
@@ -264,5 +267,58 @@ export class Ollama implements Provider {
     }
     const response = await this.transport('/api/chat', body, signal)
     yield* parseOllama(response, body)
+  }
+}
+
+export class OllamaInstance implements StudioConnection {
+  private readonly bound: Profile
+  private readonly provider: Provider
+
+  constructor(profile: Profile, provider?: Provider) {
+    check(localProviderForId(profile.id) === 'ollama' && profile.provider === 'ollama' &&
+      profile.authorization === 'none' && profile.account === null, 'profile')
+    this.bound = { ...profile }
+    const transport = loopbackFor(this.bound.destination)
+    this.provider = provider ?? new Ollama(transport, this.bound)
+  }
+
+  get functions() { return this.provider.functions === true }
+
+  profile() { return { ...this.bound } }
+
+  async catalog(): Promise<Catalog> {
+    if (this.provider.catalog) {
+      const catalog = await this.provider.catalog()
+      check(catalog.profile.id === this.bound.id && catalog.profile.destination === this.bound.destination &&
+        catalog.profile.provider === 'ollama' && catalog.profile.authorization === 'none', 'profile')
+      this.bound.available = catalog.profile.available
+      return { ...catalog, profile: this.profile() }
+    }
+    try {
+      const models = await this.provider.models()
+      this.bound.available = models.length > 0
+      return { profile: this.profile(), models, issue: models.length ? null : 'missing' }
+    } catch (error) {
+      this.bound.available = false
+      return { profile: this.profile(), models: [], issue: publicIssue(error, 'offline') }
+    }
+  }
+
+  async resolve(model: string): Promise<Route> {
+    check(model, 'missing')
+    const info = await this.provider.inspect(model)
+    return { ...info, profile: { ...this.bound, available: true }, model }
+  }
+
+  async *stream(route: Route, input: readonly Input[], signal: AbortSignal, tools?: ToolRound, guard?: () => void) {
+    check(route.profile.id === this.bound.id && route.profile.destination === this.bound.destination, 'profile')
+    if (tools) {
+      check(this.functions && route.capabilities?.tools, 'toolAccess')
+      const current = await this.provider.inspect(route.model)
+      check(current.digest === route.digest && current.capabilities?.tools, 'changed')
+    }
+    signal.throwIfAborted()
+    guard?.()
+    yield* this.provider.stream(route, input, signal, tools, guard)
   }
 }
