@@ -2,6 +2,13 @@ import type { ContextBudget, ContextInput, Input, Message, TurnRequest, View } f
 import { check } from './errors'
 import { framing } from './capabilities'
 
+export function titleFromPrompt(text = '') {
+  const limit = 64
+  const line = text.trim().replace(/\s+/g, ' ')
+  // Each Unicode code point takes at most two UTF-16 code units.
+  return Array.from(line.slice(0, limit * 2)).slice(0, limit).join('')
+}
+
 // Rows must be in creation order. A strictly earlier parent also proves acyclicity.
 export function indexMessages(messages: readonly Message[], conversationId: string) {
   const byId = new Map<string, Message>()

@@ -1,11 +1,12 @@
-import { createContext, memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState,
-  type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState,
+  type CSSProperties } from 'react'
 import { Background, BackgroundVariant, Handle, MarkerType, Position, ReactFlow,
   type Edge, type Node, type NodeChange, type NodeProps, type ReactFlowInstance } from '@xyflow/react'
 import type { CardSize, Message, Point, View } from '../../../core/contracts'
 import { ancestry } from '../../../core/conversations'
 import type { CanvasDefaults } from '../preferences'
-import ChatNode, { MessageContent, type CardNode, type NodeActions } from './ChatNode'
+import ChatNode, { type CardNode } from './ChatNode'
+import { DraftContent, MaterialContent, MessageContent, type NodeActions } from './canvasContexts'
 import { compactHistory } from './importGroups'
 import type { Selection } from './ContextPicker'
 import { arrangeBranch, draftId, placeMaterial, positionCards, topology, visibleIds, type Size } from './layout'
@@ -15,18 +16,17 @@ import { Timeline } from './Timeline'
 import type { Graph, Landmark } from '../../../core/graph'
 import { fitFrame, frameAround } from '../../../core/frames'
 import { framePorts } from '../../../core/frameLinks'
-import { MaterialContent, MaterialNode, type Material } from './MaterialNode'
+import { MaterialNode, type Material } from './MaterialNode'
 import { CanvasModes } from './CanvasModes'
 import type { Canvas } from './useCanvas'
 import { useCanvasGestures } from './useCanvasGestures'
 import { FloatingPrompt, type FloatingNode } from './FloatingPrompt'
 import { NodeEditor } from './NodeEditor'
-import { ManualWire, wireLabel } from './ManualWire'
+import { ManualWire } from './ManualWire'
+import { wireLabel } from './contextWires'
 import { SelectionToolbar } from './SelectionToolbar'
 import { CanvasTools } from './CanvasTools'
 
-// Keep text, context and the reply target independent of camera navigation.
-export const DraftContent = createContext<ReactNode>(null)
 type DraftNode = Node<CardControls & { fixed: boolean }, 'draft'>
 type CanvasNode = CardNode | DraftNode | Material | FloatingNode
 

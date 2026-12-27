@@ -3,24 +3,10 @@ import { useContext } from 'react'
 import { X, ArrowUpRight, Settings2 } from 'lucide-react'
 import { inputCost, quotePrompt } from '../../../core/conversations'
 import { quotedMaterial, refOf } from '../../../core/graph'
-import { MaterialContent } from './MaterialNode'
+import { MaterialContent } from './canvasContexts'
 import { draftId } from './layout'
-import type { Canvas, Wire } from './useCanvas'
-import { framePorts } from '../../../core/frameLinks'
-
-export function wireLabel(w:Canvas,l:Wire) {
-  const item=w.items.get(l.source)
-  if(l.kind==='reference') return 'Navigation'
-  if(l.kind==='reviewer') return 'Review'
-  const {sourceHandle,targetHandle}=framePorts(l,w.frames)
-  if(sourceHandle) return sourceHandle==='pull'?'Pull input':'Frame output'
-  if(targetHandle) return targetHandle==='publish'?'Set output':'Frame input'
-  if('summary' in l && l.summary==='summary') return 'Summary input'
-  if('ref' in l && l.ref?.instruction) return 'Instruction'
-  if(item && 'kind' in item && ['summary','excerpt'].includes(item.kind)) return item.kind==='summary'?'Reviewed summary':'Excerpt'
-  if(!item && !w.eligible(l.source)) return 'Pending'
-  return 'Full text'
-}
+import type { Wire } from './useCanvas'
+import { wireLabel } from './contextWires'
 
 export function ManualWire(props:EdgeProps) {
   const w=useContext(MaterialContent)!

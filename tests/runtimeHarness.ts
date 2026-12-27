@@ -49,7 +49,7 @@ export async function choose(base:Locator,chooseDirectory=true) {
   await field(base,'Context window').fill('32000')
 }
 export async function review(page:Page,mode:string,base=direct(page)){
-  await base.getByRole('button',{name:'Send',exact:true}).click()
+  await base.getByRole('button',{name:'Preview context',exact:true}).click()
   const dialog=page.getByRole('dialog',{name:'Preview context'})
   await dialog.waitFor()
   assert.match(await dialog.innerText(),new RegExp(mode))

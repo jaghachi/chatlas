@@ -3,7 +3,7 @@ import { ArrowLeft,ArrowRight,ArrowUpRight,Camera,Check,Globe2,Hand,Plus,RotateC
 import { branchAnchor,profileName,type BrowserAction,type BrowserState,type Target } from '../../../core/browser'
 import { issues,type Message } from '../../../core/contracts'
 import { webLink } from '../../../core/results'
-import type { Pick } from './RuntimePicker'
+import type { Pick } from './useRunPicker'
 import { Modal } from './Controls'
 import './BrowserPanel.css'
 

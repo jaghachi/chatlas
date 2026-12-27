@@ -1,12 +1,14 @@
 import { ServiceButton } from './ServiceDialog'
-import { RuntimePicker,RunContext } from './RuntimePicker'
+import { RuntimePicker } from './RuntimePicker'
+import { RunContext } from './useRunPicker'
 import { useCodexCommands } from './CodexCommands'
 import { reasoningState } from '../../../core/capabilities'
 import { AgentContext,UseAgentButton } from './AgentUse'
 import { useContext,useState, type ReactNode, type RefObject } from 'react'
-import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, Eye, KeyRound, LoaderCircle, Pencil, RefreshCw, Server, Settings2, Square, UserRound, X } from 'lucide-react'
+import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, KeyRound, LoaderCircle, Pencil, RefreshCw, Server, Settings2, Square, UserRound, X } from 'lucide-react'
 import { isLocal, issues, type ContextBudget, type Issue, type TurnRequest } from '../../../core/contracts'
-import { ContextMeter, useDraftPlan } from './ContextMeter'
+import { DraftPreview } from './DraftPreview'
+import { useDraftPlan } from './useDraftPlan'
 import { ContextSummaries } from './ContextPicker'
 import type { Workspace } from '../workspace'
 import { Controls } from './Controls'
@@ -106,8 +108,11 @@ export default function Composer({ children, unresolved, recallActive, org, work
       <span>Refresh models to resume with {connectionName}.</span><button onClick={refresh}>Load models</button>
     </div>}
     {!native && studio && catalog?.studio && <StudioSwitch workspace={workspace} catalog={catalog} model={model}/>}
-    {!missing && workspace.snapshot && <ContextMeter draft={draft} recallActive={recallActive} snapshot={workspace.snapshot} request={estimate} projectOnly={!native && agents?.active?.identity.memory==='project'} budget={allowance}
-      disabled={working} review={() => submit('preview')}/>}
+    {workspace.snapshot && <DraftPreview key={request.placement?.id ?? request.targetId ?? request.conversationId}
+      draft={commands.active || unresolved ? undefined : draft} snapshot={workspace.snapshot} request={estimate}
+      recallActive={recallActive} projectOnly={!native && agents?.active?.identity.memory==='project'}
+      budget={missing ? undefined : allowance} missing={missing} working={working}
+      previewBlocked={!!previewBlocked} review={() => submit('preview')}/>}
     <div className="composer">
       {commands.menu}
       {editing && <div className="edit-heading">
@@ -170,11 +175,9 @@ export default function Composer({ children, unresolved, recallActive, org, work
         </button></>}
         {!request.agent && run.preferences.active && <ServiceButton run={run} profile={profile} disabled={working || !!live}
           open={commands.service} show={commands.showService}/>}
-        <button className="context" title="Preview context" aria-label="Preview context"
-          disabled={previewBlocked} onClick={() => submit('preview')}><Eye/><span>Preview context</span></button>
         {live && !live.saveFailed
           ? <button className="send stop" title="Stop" aria-label="Stop" onClick={() => control(live)}><Square size={15} fill="currentColor"/></button>
-          : <button className="send" title={native?'Review Codex run':local ? label : label + ' · ' + connectionName} aria-label={label} disabled={blocked}
+          : <button className="send" title={native ? label + ' · Codex' : local ? label : label + ' · ' + connectionName} aria-label={label} disabled={blocked}
               onClick={() => submit('send')}>{working ? <LoaderCircle className="spin"/> : <ArrowUp size={20} strokeWidth={2.3}/>}</button>}
       </div>
     </div>

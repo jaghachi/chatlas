@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { familyNames } from '../../../core/routing'
 import { mappedFamilies,type Binding,type Candidate,type Effect } from '../../../core/tools'
-import type { Panel } from './ToolAccess'
+import type { Panel } from './toolPanel'
 
 function Publish({ id,tool,apply }:{ id:string;tool:Candidate;apply:Panel['apply'] }) {
   const [name,label]=useState(tool.name)

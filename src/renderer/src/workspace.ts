@@ -397,9 +397,9 @@ export function useWorkspace() {
         void api.decline(data.stamp)
         throw new Fault('changed')
       }
-      // AI summaries always stop for source approval or final review, even
-      // when entered from Send, Enter, Retry or a node shortcut.
-      if (mode === 'preview' || (!reviewed && (hasSummary || data.recall?.review || (remote && data.agent) || data.runtime ||
+      // Chat and Codex use the same review rules for every send shortcut.
+      // Both still bind the request to the owner's single-use preview.
+      if (mode === 'preview' || (!reviewed && (hasSummary || data.recall?.review || (remote && data.agent) ||
         data.route.routing?.choices.some(s=>s.state==='service'||(s.source!=='native' && s.state==='unavailable'))))) {
         setPreview({ request, data })
         return false

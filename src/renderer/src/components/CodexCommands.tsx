@@ -1,5 +1,5 @@
 import { useEffect,useId,useLayoutEffect,useRef,useState,type KeyboardEvent,type RefObject } from 'react'
-import type { Pick } from './RuntimePicker'
+import type { Pick } from './useRunPicker'
 
 type Command={name:string;description:string;act:()=>void;available?:boolean}
 

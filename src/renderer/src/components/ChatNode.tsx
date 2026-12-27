@@ -1,32 +1,16 @@
 import { Discuss } from './Discussion'
 import { ToolActivity } from './ToolActivity'
-import { createContext, memo, useContext } from 'react'
+import { memo, useContext } from 'react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { ChevronDown, ChevronRight, GitBranchPlus, Pencil, RefreshCw, RotateCcw, Sparkle, UserRound } from 'lucide-react'
-import { isOpen, type Message } from '../../../core/contracts'
+import { isOpen } from '../../../core/contracts'
 import { MessageText, statusLabels } from './MessageText'
-import { PinButton, selectable, setChecked, type Selection } from './ContextPicker'
+import { PinButton, selectable, setChecked } from './ContextPicker'
 import { Handles, MoveGrip, type CardControls } from './CardControls'
-import { MaterialContent } from './MaterialNode'
+import { MaterialContent, MessageContent } from './canvasContexts'
 import { NodeTrash } from './NodeTrash'
 import type { MessageGroup } from './importGroups'
 import './ChatNode.css'
-
-export type NodeActions = {
-  busy: boolean
-  edit: (message: Message) => void
-  answer: (id: string) => void
-  focusInput: () => void
-}
-
-// Streamed text and the draft checklist change much more frequently than
-// geometry. Only mounted cards need a fresh copy of these values.
-export const MessageContent = createContext<(NodeActions & {
-  messages: ReadonlyMap<string,Message>
-  path: ReadonlySet<string>
-  selectedId: string | null
-  selection: Selection
-}) | null>(null)
 
 export type CardNode = Node<CardControls & {
   group?:MessageGroup

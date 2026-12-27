@@ -5,7 +5,7 @@ import { Definitions } from './agents'
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, openSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { indexMessages } from '../../core/conversations'
+import { indexMessages, titleFromPrompt } from '../../core/conversations'
 import type { Archive, Catalog, Conversation, Message, Organizer, PlanState, Profile, Route, View } from '../../core/contracts'
 import { isLocal } from '../../core/contracts'
 import { accessDenied, catalogLifetime, catalogReasoning, rejectReasoning, resolveReasoning } from '../../core/capabilities'
@@ -659,7 +659,7 @@ export class SQLiteStore implements Repository {
         view.sizes={...view.sizes,[a.promptId]:{width},[a.answerId]:{width}}
         this.saveView(a.conversationId,view)
       }
-      const title = Array.from(newPrompt?.text.trim().replace(/\s+/g, ' ').slice(0, 128) ?? '').slice(0, 64).join('')
+      const title = titleFromPrompt(newPrompt?.text)
       this.db.prepare(`UPDATE conversations SET nextOrdinal=?, updatedAt=?,
         title=CASE WHEN nextOrdinal=1 THEN ? ELSE title END,
         selectedId=CASE WHEN selectedId IS ? THEN ? ELSE selectedId END WHERE id=?`)

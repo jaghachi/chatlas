@@ -7,7 +7,7 @@ import type { Profile,Route } from '../../../core/contracts'
 import type { RuntimeOverrides } from '../../../core/runtime'
 import type { Workspace } from '../workspace'
 import { Modal } from './Controls'
-import { RunContext,type Pick } from './RuntimePicker'
+import { RunContext,type Pick } from './useRunPicker'
 import './ServiceDialog.css'
 
 export function ToolSelections({route}:{route:Route}){

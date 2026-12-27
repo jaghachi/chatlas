@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState } from 'react'
+import { useContext, useRef, useState } from 'react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { ListChecks, MessageSquarePlus, X } from 'lucide-react'
 import { isLocal, type TurnRequest } from '../../../core/contracts'
@@ -6,19 +6,14 @@ import { inputBudget, minimumInput, modelBudget, validTuning } from '../../../co
 import type { Organization } from '../organization'
 import type { Workspace } from '../workspace'
 import { AgentContext } from './AgentUse'
-import { MaterialContent } from './MaterialNode'
+import { FloatingEnvironment, MaterialContent } from './canvasContexts'
 import { Attachments } from './CanvasDialog'
 import { Handles, type CardControls } from './CardControls'
 import { NodeEditor } from './NodeEditor'
 import { ContextPicker } from './ContextPicker'
-import { useBudget } from './ContextMeter'
+import { useBudget } from './useDraftPlan'
 import Composer from './Composer'
 
-type Environment={
-  org:Organization;openSettings:()=>void
-  send:(turn:TurnRequest,mode:'preview'|'send')=>Promise<void>
-}
-export const FloatingEnvironment=createContext<Environment|null>(null)
 export type FloatingNode = Node<CardControls & { fixed:boolean },'prompt'>
 
 export function FloatingPrompt(props:NodeProps<FloatingNode>) {

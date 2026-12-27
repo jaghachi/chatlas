@@ -8,10 +8,16 @@ import { isOpen, type Change, type Input, type Route, type TurnRequest } from '.
 import { Fault } from '../src/core/errors'
 import { Turns } from '../src/core/turns'
 import { pending, request, route, temporary } from './helpers'
-import { measureContext } from '../src/core/conversations'
+import { measureContext, titleFromPrompt } from '../src/core/conversations'
 
 const text = (value: string): StreamEvent => ({ kind: 'text', text: value })
 const complete: StreamEvent = { kind: 'end', status: 'completed', reportedModel: 'actually-used' }
+
+test('prompt titles collapse whitespace and keep the first 64 Unicode code points', () => {
+  assert.equal(titleFromPrompt(), '')
+  assert.equal(titleFromPrompt('  Plan\n\tmy  trip  '), 'Plan my trip')
+  assert.equal(titleFromPrompt('🌍'.repeat(65)), '🌍'.repeat(64))
+})
 
 function fixture(t: TestContext) {
   const temp = temporary(t)

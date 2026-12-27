@@ -1,14 +1,13 @@
 import { OpenDiscussion } from './Discussion'
 import { AgentReadiness } from './AgentUse'
-import { createContext, memo, useContext } from 'react'
+import { memo, useContext } from 'react'
 import { Cable, ChevronDown, ChevronUp, Info, Scan, Ungroup } from 'lucide-react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { type CardRevision, type CardView, type Landmark } from '../../../core/graph'
 import { Handles, MoveGrip, type CardControls } from './CardControls'
 import { NodeTrash } from './NodeTrash'
-import { usable, type Canvas } from './useCanvas'
-
-export const MaterialContent = createContext<Canvas|null>(null)
+import { usable } from './useCanvas'
+import { MaterialContent } from './canvasContexts'
 
 export type Material = Node<CardControls & {
   card:CardRevision | {id:string;kind:'frame';title:string}; view:CardView; label?:Landmark

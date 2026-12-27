@@ -76,7 +76,7 @@ export async function serviceJourney(t:TestContext,site:{url:string;secret:strin
     await page.locator('.answer-file img').waitFor()
     await snap('tools-result')
     await main.locator('textarea').fill('Use the inherited search choice.')
-    await button(page,'Send').click()
+    await button(page,'Preview context').click()
     await preview.waitFor()
     assert.match(await preview.locator('.service-summary').innerText(),/Web search · Provider global · Disabled/)
     await button(page,'Run Codex').click()

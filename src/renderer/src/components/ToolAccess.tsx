@@ -1,12 +1,8 @@
 import { useState } from 'react'
 import { ancestry } from '../../../core/conversations'
 import { cite } from '../../../core/library'
-import type { Candidate,ToolAdmin,ToolState } from '../../../core/tools'
-import type { LibraryPanel } from './useLibrary'
+import { caller,when,type Panel } from './toolPanel'
 
-export type Panel={ data:ToolState;l:LibraryPanel;apply:(input:ToolAdmin)=>Promise<Candidate[]|undefined> }
-export const when=(value:number)=>new Date(value).toLocaleString()
-export const caller=(data:ToolState,id:string)=>data.clients.find(c=>c.id===id)?.name ?? (id==='model'?'Model turns':id==='owner'?'Desktop owner':'Removed client')
 const hour=3600000
 function Lifetime({ hours,change }:{ hours:number;change:(n:number)=>void }) {
   return <label>Expires in<select aria-label="Expires in" value={hours} onChange={e=>change(Number(e.target.value))}>
