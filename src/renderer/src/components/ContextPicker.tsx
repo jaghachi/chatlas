@@ -1,28 +1,13 @@
-import { createContext, memo, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, memo, useContext, useMemo, useState } from 'react'
 import { Check, ChevronRight, Eye, EyeOff, GitBranch, GitFork, ListChecks, ListCollapse, MessageSquarePlus, Minus, PencilLine, Pin, PinOff, Sparkles, X } from 'lucide-react'
 import type { ContextInput, Message, SummaryMode, TurnRequest } from '../../../core/contracts'
 import { EmptyChat } from './Brand'
 
 // Use the same plan as the meter, including messages shortened automatically.
-export const ContextSummaries = createContext<{ planned?: ReadonlyMap<string, ContextInput>; canRead: boolean }>({ canRead: false })
-
-// Read only while Context is open. Returning from review picks up generated
-// summaries and applied edits even if the underlying messages didn't change.
-function useSavedSummaries(messages: Message[], enabled: boolean) {
-  const token = useMemo(() => Symbol(), [messages, enabled])
-  const [result, setResult] = useState<{ token: symbol; texts?: Map<string, string> }>()
-  useEffect(() => {
-    const chat = messages[0]?.conversationId
-    if (!enabled || !chat) return
-    let current = true
-    window.chatlas.savedSummaries(chat).then(response => {
-      if (current) setResult({ token, texts: response.ok ?
-        new Map(response.value.map(row => [row.messageId, row.text])) : undefined })
-    }, () => { if (current) setResult({ token }) })
-    return () => { current = false }
-  }, [token, messages, enabled])
-  return result?.token === token ? result : undefined
-}
+export const ContextSummaries = createContext<{
+  planned?: ReadonlyMap<string, ContextInput>
+  saved?: ReadonlyMap<string, string> | null
+}>({})
 
 export type SummaryChoice = 'auto' | 'full' | 'summary'
 
@@ -117,7 +102,7 @@ export function contextRows(messages: Message[], selection: Selection) {
 
 export function ContextPicker({ messages, selection }: { messages: Message[]; selection: Selection }) {
   const rows = useMemo(() => contextRows(messages, selection), [messages, selection])
-  const { planned, canRead } = useContext(ContextSummaries)
+  const { planned, saved } = useContext(ContextSummaries)
   const isSummarized = (id: string) => selection.summaries.has(id) || !!planned?.has(id)
   const eligible = messages.filter(m => selectable(m, selection))
   const count = eligible.reduce((n, m) => n + Number(isSummarized(m.id)), 0)
@@ -127,12 +112,11 @@ export function ContextPicker({ messages, selection }: { messages: Message[]; se
   const wholeTree = whole && !selection.currentPath && !selection.summaries.size && !selection.fullText.size
   const custom = !selection.currentPath && !wholeTree && !summarizedTree
   const ai = selection.summaryMode === 'model'
-  const saved = useSavedSummaries(messages, ai && canRead)
   const [expanded, setExpanded] = useState(new Set<string>())
   const summaries = useMemo(() => {
     const list = new Map<string, { text: string; group?: string }>()
     if (ai) {
-      saved?.texts?.forEach((text, id) => list.set(id, { text }))
+      saved?.forEach((text, id) => list.set(id, { text }))
       return list
     }
     if (!planned) return list
@@ -172,7 +156,7 @@ export function ContextPicker({ messages, selection }: { messages: Message[]; se
         onClick={() => setExpanded(showAll ? new Set() : new Set(summaries.keys()))}>
         {showAll ? <EyeOff/> : <Eye/>}{showAll ? 'Hide' : 'Show'} summaries
       </button>}
-      {saved && !saved.texts && <span role="alert">Couldn’t load saved summaries.</span>}
+      {saved === null && <span role="alert">Couldn’t load saved summaries.</span>}
       {selection.promptId && <span>Prompt always sent last</span>}
       <label title="Above 85% of the input budget, shorten older messages unless pinned or explicitly kept in full.">
         <input type="checkbox" checked={selection.auto} disabled={selection.disabled} aria-label="Auto-summarize older messages"
@@ -208,7 +192,7 @@ export function ContextPicker({ messages, selection }: { messages: Message[]; se
             <span><strong>#{m.ordinal} · {name}</strong>
               {fixed ? ' · Prompt' : !available(m) ? ' · Excluded' : pinned ? ' · Pinned' :
                 summarized ? (selection.summaries.has(m.id) ? ' · Summary' : ' · Auto summary') +
-                  (ai && saved?.texts && !summary ? ' pending' : '') :
+                  (ai && saved && !summary ? ' pending' : '') :
                 selection.fullText.has(m.id) ? ' · Full text' : m.generation && ' · ' + m.generation.model}
               <span title={text}>{text || 'No visible text'}</span>
             </span>

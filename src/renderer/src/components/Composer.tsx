@@ -82,7 +82,7 @@ export default function Composer({ children, unresolved, recallActive, org, work
   const label = answering ? (retry ? 'Retry' : 'Answer again') : (editing ? 'Edit and send' : 'Send')
   const estimate = run.request ?? agents?.estimate ?? request
   const allowance = native ? run.budget : budget
-  const draft = useDraftPlan(workspace.snapshot, estimate, missing ? undefined : allowance)
+  const draft = useDraftPlan(workspace.snapshot, estimate, missing ? undefined : allowance, workspace.savedSummaries)
   const composer = <div className="composer-area">
     {hub && <div className="hub-host" role="status"><Server size={14}/>{workspace.connected ? 'Running on '+workspace.host?.label : 'Hub disconnected · draft kept on this device'}</div>}
     {unresolved && <div className="notice" role="alert">Unresolved input · Fill the linked prompt or update or detach the unavailable source.</div>}
@@ -109,7 +109,7 @@ export default function Composer({ children, unresolved, recallActive, org, work
     </div>}
     {!native && studio && catalog?.studio && <StudioSwitch workspace={workspace} catalog={catalog} model={model}/>}
     {workspace.snapshot && <DraftPreview key={request.placement?.id ?? request.targetId ?? request.conversationId}
-      draft={commands.active || unresolved ? undefined : draft} snapshot={workspace.snapshot} request={estimate}
+      draft={commands.active || unresolved ? undefined : draft} snapshot={workspace.snapshot} request={estimate} saved={workspace.savedSummaries}
       recallActive={recallActive} projectOnly={!native && agents?.active?.identity.memory==='project'}
       budget={missing ? undefined : allowance} missing={missing} working={working}
       previewBlocked={!!previewBlocked} review={() => submit('preview')}/>}
@@ -194,7 +194,7 @@ export default function Composer({ children, unresolved, recallActive, org, work
     {settings && <ConnectionsDialog workspace={workspace} initial={settings} close={() => setSettings(undefined)}/>}
   </div>
   return <>
-    <ContextSummaries value={{ planned: draft?.summaries, canRead: workspace.connected && !workspace.preview }}>
+    <ContextSummaries value={{ planned: draft?.summaries, saved: workspace.savedSummaries }}>
       {children}
     </ContextSummaries>
     {composer}

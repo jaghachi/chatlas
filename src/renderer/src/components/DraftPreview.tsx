@@ -26,19 +26,19 @@ type Props = Omit<RecallInputs, 'materials'> & {
 
 // The disclosure follows edits using the same local plan as the meter. Only
 // the full preview or a send should resolve external memory and issue a receipt.
-export function DraftPreview({ snapshot, request, budget, draft, recallActive, projectOnly, missing, working, previewBlocked, review }: Props) {
+export function DraftPreview({ snapshot, request, budget, draft, recallActive, projectOnly, saved, missing, working, previewBlocked, review }: Props) {
   const [open, setOpen] = useState(false)
   const id = useId()
   const materials = useContext(MaterialContent)?.versions ?? snapshot.graph?.materials
-  const { plan: recalled, status } = useRecallEstimate({ snapshot, request, budget, recallActive, projectOnly, materials })
-  const messages = open && draft && withEvidence(draft.plan.messages, recalled)
+  const { plan: recalled, status } = useRecallEstimate({ snapshot, request, budget, recallActive, projectOnly, materials, saved })
+  const messages = open && draft && withEvidence(draft.messages, recalled)
   return <div className="draft-preview">
     <div className="preview-bar">
       <button className="preview-toggle" type="button" aria-expanded={!!messages} aria-controls={id}
         disabled={!draft} onClick={() => setOpen(!open)}><Eye/>Preview<ChevronDown/></button>
       {!missing && <ContextMeter snapshot={snapshot} request={request} budget={budget} draft={draft}
         recalled={recalled} review={review} disabled={working}/>}
-      <button className="preview-full" type="button" title="Open full context preview" aria-label="Preview context"
+      <button className="preview-full" type="button" title="Open full context preview" aria-label={messages ? 'Full preview' : 'Preview context'}
         aria-haspopup="dialog" disabled={previewBlocked} onClick={review}><Maximize2/>{messages && 'Full preview'}</button>
     </div>
     <section id={id} aria-label="Draft preview" hidden={!messages} tabIndex={0}>
@@ -49,7 +49,8 @@ export function DraftPreview({ snapshot, request, budget, draft, recallActive, p
         {recalled?.pending && <p>External memory is retrieved on full preview or send.</p>}
         {messages.map((message, index) => <div key={message.id ?? index}>
           <strong>{label(message, index === messages.length - 1)}{message.pinned && ' · Pinned'}</strong>
-          {message.modelSummary ? <p>Review this summary before sending.</p> :
+          {message.modelSummary && draft.pending.has(message.summaryOf![0]!) ? <p>{saved === null ? 'Saved summaries unavailable.' :
+            saved ? 'Summary pending. Review the source to generate it.' : 'Checking saved summaries…'}</p> :
             message.content ? <pre>{message.content}</pre> : <p>Your message will appear here as you type.</p>}
         </div>)}
       </>}

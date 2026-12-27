@@ -58,7 +58,7 @@ Use **Check** to refresh the model list, **Edit** to change the name, port or ke
 1. Install [Ollama](https://ollama.com/download) and start it on this computer. The template defaults to `http://127.0.0.1:11434`. The tested server version is **0.40.24**.
 2. If necessary, install a local text model in Ollama before disconnecting from the internet. For example, run `ollama pull qwen2.5:0.5b` once. Check the installed tags with `ollama list`. Chatlas never downloads models.
 3. Open the app, or [run it from source](#run-from-source). Add the **Ollama** template, select **Test and save**, then choose the connection and a model. Use **Refresh models** after installing or removing one.
-4. Type a question. **Preview context** shows the ordered messages, model, destination, estimated input and reply allowance. **Send** starts a streamed reply. Press Enter to send or Shift+Enter for a new line.
+4. Type a question. **Send** or Enter starts a streamed reply. Use Shift+Enter for a new line. To check the draft as you type, expand **Preview** above the text box. The expand icon on the right opens **Full preview** for the exact inputs, model, destination and reply allowance.
 
 If Ollama is stopped, you can still browse conversations and edit drafts. Start the service and select **Reconnect**. If a model disappears, choose an installed model explicitly. The app refuses cloud aliases, models without verified text support and models with built-in example conversations. It requires Ollama's explicit `:local` source selector. An older installation that rejects this selector may need an update.
 
@@ -92,7 +92,7 @@ Open **Settings → Connections → Manage accounts**. You can also choose **Add
 
 Choose the connection and model for your **next** reply. Selecting a remote profile looks up available models. That lookup sends no messages and generates no reply. The picker uses account-listed ChatGPT models or API models with evidence of Responses support. It excludes models with explicit streaming or text incompatibilities. ChatGPT plan and API key connections have separate catalogs and limits. Leave secrets out of profile names and chat messages. Chatlas accepts API keys through the connection form and does not read them from the environment.
 
-On a direct connection **Send**, Enter, **Answer again**, **Regenerate** and **Retry** can send immediately. AI summaries, shared evidence requiring consent and remote agent requests pause for review. For a remote connection, OpenAI receives the prompt, selected history and any applicable instructions, including inherited folder instructions and notes. Checked local replies can be shared this way. Use the **Preview context** eye button to inspect the exact request, destination and estimated size. Requests with AI summaries always pause for review.
+On a direct connection **Send**, Enter, **Answer again**, **Regenerate** and **Retry** can send immediately. AI summaries, shared evidence requiring consent, remote agent requests and external tool services pause for review. For a remote connection, OpenAI receives the prompt, selected history and any applicable instructions, including inherited folder instructions and notes. Checked local replies can be shared this way. Use **Full preview** to inspect the exact request, destination and estimated size.
 
 For example, ask a question locally, select the API profile and click **Regenerate** on the local answer. Select the original local answer in the tree, choose the ChatGPT account and type a follow-up. Its preview should contain the original question, local answer and follow-up. Returning to the API reply starts a different path.
 
@@ -106,16 +106,16 @@ The picker starts with your configured Codex model when the CLI lists it. If a m
 
 1. Choose a model and reasoning effort. Chatlas reads the window from the Codex configuration, App Server or the matching model in `codex debug models`. The picker shows the input allowance after headroom. Expand **Native Codex settings** for the catalog maximum and permissions. A manual planning limit can reduce the budget. If all sources omit the window, Chatlas uses a labeled 16,384-token planning cap until you supply a verified value.
 2. Use **Tool services → Codex run** for optional overrides. Select one prompt, a branch, the conversation, or this Chatlas project and local folder. Chatlas keeps overrides in its own storage. It leaves your Codex configuration files unchanged.
-3. Press **Send** and check the folder, model, permissions, tools, plan usage, retained turns and new input. **Run Codex** authorizes dispatch. Codex may keep its own history, run configured hooks and tools, and transmit data to OpenAI or configured services. Its instructions and tool use can consume additional tokens.
+3. Check the folder, model and permissions in the node. **Send** or Enter starts Codex directly. To inspect the context first, expand **Preview** above the text box. **Full preview** shows the retained turns, exact new input, tool choices and plan usage. From there, **Run Codex** starts the run. Shared evidence requiring consent and external tool services still pause for review.
 4. Review requests that Codex sends to the desktop. **Native policy applies by default.** A policy that permits edits or commands without asking may let them run immediately. Choose a more restrictive policy before sending if needed. **Stop** interrupts work. Check partial results and any external effects before trying again. **Disconnect Codex** closes the local connection.
 
-A continuation or fork must match the reviewed inputs, permissions, tool definitions and verified runtime history. A change can require a fresh thread or another review. Reopening a saved answer never dispatches it. Direct chat remains available independently.
+Codex may keep its own history, run configured hooks and tools, and transmit data to OpenAI or configured services. Its instructions and tool use can consume additional tokens. A continuation or fork must match the selected inputs, permissions, tool definitions and verified runtime history. A change can require a fresh thread or another review. Reopening a saved answer never dispatches it. Direct chat remains available independently.
 
 ### Codex commands and Plan mode
 
 Type `/` at the start of a Codex message to see the commands Chatlas supports. Use the arrow keys and **Enter**, or click a command. **Esc** keeps the slash as literal text. Direct chat treats slash commands as text.
 
-Use `/plan Compare two approaches for the import screen` or press **Plan** and enter your task. Check **Plan mode** in the preview before selecting **Run Codex**. Codex can ask questions and return a proposal. Your configured permissions still apply. Plan mode stays on in that composer until you switch it off with `/default` or the **Plan** button. A change of mode starts a fresh Codex thread with the reviewed Chatlas context.
+Use `/plan Compare two approaches for the import screen` or press **Plan** and enter your task. Check that **Plan on** appears in the node and press **Send**. Codex can ask questions and return a proposal. Your configured permissions still apply. Plan mode stays on in that composer until you switch it off with `/default` or the **Plan** button. A change of mode starts a fresh Codex thread with the selected Chatlas context.
 
 | Command | Action |
 | --- | --- |
@@ -223,6 +223,8 @@ The highlighted path determines where a reply goes. The checkboxes determine whi
 
 ### Manage context as a conversation grows
 
+Expand **Preview** in any chat node or floating prompt to see the planned messages in order as you type. It uses the local context estimate, including quick excerpts and saved AI summaries. External memory retrieval waits for **Full preview** or a send.
+
 The meter above the text box updates as you type or change the model, window, reply limit or selected history. Hover for instructions, history, selected context, draft, formatting, provider input limits and reply allowance. Chatlas reuses the provider’s token count for matching history when available. The rest uses UTF-8 bytes plus formatting and safety margins, so it can exceed the provider's count. With **Provider default**, Chatlas reserves reply space for planning and leaves the output parameter unset.
 
 - **Pin** a completed message on a card or in **Context** to include it in full on every branch of this conversation, even after **Clear** or a restart. Unpin it to make it optional again. Pins also go to a newly selected connection.
@@ -239,7 +241,7 @@ Open **Context** in the draft and choose a **Summary type**. Chatlas remembers y
 
 In **Context**, expand **Saved AI summary** under any message that has one, even if it’s unchecked or pinned. When several summaries are available, **Show summaries** expands them together. Reading summaries leaves the selection unchanged and makes no model requests. **Summary pending** means that message still needs a summary.
 
-1. Select **Summarize** or **Summarize tree**, or let the 85% threshold select older messages. Click **Review AI summary** above the text box. The meter shows the estimate before summarization. You can review even with an empty draft.
+1. Select **Summarize** or **Summarize tree**, or let the 85% threshold select older messages. Click **Review AI summary** above the text box. You can review even with an empty draft. The meter counts saved summary text and lists pending summaries separately. Generating a summary or applying edits updates the estimate.
 2. If any summaries are missing or their source text changed, check the sources, destination, instructions and request count. **Generate summary** sends only the listed originals and summary instructions. Each message gets its own request so you can later exclude its neighbors. Long messages can take several requests. Remote requests use your ChatGPT plan or API billing.
 3. Choose **Compare with original messages** to check each result. Use **Edit summaries** and **Apply edits** to correct omissions. The final preview shows the exact text and updated size. **Send** uses that text for the reply. **Back to draft** lets you keep writing.
 

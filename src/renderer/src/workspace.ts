@@ -12,6 +12,24 @@ export function unwrap<T>(result: Result<T>): T {
   return result.value
 }
 
+// Share one editor-scoped read across the picker, preview and meters in all
+// nodes. A completed review may have saved new text without changing history.
+function useSavedSummaries(messages: Snapshot['messages'] | undefined, revision: number) {
+  const token = useMemo(() => Symbol(), [messages, revision])
+  const [result, setResult] = useState<{ token: symbol; texts: Map<string, string> | null }>()
+  useEffect(() => {
+    const chat = messages?.[0]?.conversationId
+    if (!chat) return
+    let current = true
+    window.chatlas.savedSummaries(chat).then(response => {
+      if (current) setResult({ token, texts: response.ok ?
+        new Map(response.value.map(row => [row.messageId, row.text])) : null })
+    }, () => { if (current) setResult({ token, texts: null }) })
+    return () => { current = false }
+  }, [token, messages])
+  return result?.token === token ? result.texts : undefined
+}
+
 // Updates are cumulative, so a slow window can skip batches. Only the original
 // answer accepts them; neither browsing nor choosing a new model redirects text.
 export function applyChange(snapshot: Snapshot, change: Change): Snapshot {
@@ -97,6 +115,9 @@ export function useWorkspace() {
   const [issue, setIssue] = useState<Issue | null>(null)
   const [working, setWorking] = useState(false)
   const [preview, setPreview] = useState<{ request: TurnRequest; data: Preview } | null>(null)
+  const [summaryRevision, setSummaryRevision] = useState(0)
+  const savedSummaries = useSavedSummaries(connected && snapshot?.view.summaryMode === 'model' && !snapshot.live ?
+    snapshot.messages : undefined, summaryRevision)
   const [memoryFailure, setMemoryFailure] = useState<{request:TurnRequest;issue:Issue}>()
   const lock = useRef(false)
   const current = useRef<{ id: string; projectId?: string; navigation: number } | null>(null)
@@ -461,6 +482,7 @@ export function useWorkspace() {
   }
   function updatePreview(data: Preview) {
     setPreview(current => current && current === preview ? { ...current, data } : current)
+    setSummaryRevision(previous => previous + 1)
   }
   const profile = profiles.find(p => p.id === profileId)
   function manageUsage() {
@@ -472,7 +494,7 @@ export function useWorkspace() {
     profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, acceptCatalog,
     fetchModels, refreshingIds, refreshing: refreshingIds.has(profileId), saveLocal, removeLocal, switching, switchingId, switchStudio, loadProgress,
     refresh: () => { setIssue(null); void fetchModels(profileId) },
-    open, select, saveView, preview, closePreview, updatePreview, working, submit, control,memoryFailure,setMemoryFailure }
+    open, select, saveView, preview, closePreview, updatePreview, savedSummaries, working, submit, control,memoryFailure,setMemoryFailure }
 }
 
 export type Workspace = ReturnType<typeof useWorkspace>

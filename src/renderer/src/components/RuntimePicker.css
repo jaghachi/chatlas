@@ -1,5 +1,5 @@
 .draft-node:has(.runtime-picker) .welcome {display:none}
-.draft-node[data-fixed=false]:has(.runtime-picker) {max-height:calc(var(--card-limit) + 204px)}
+.draft-node[data-fixed=false]:has(.runtime-picker) {--runtime-height:204px;max-height:calc(var(--card-limit) + var(--runtime-height))}
 .runtime-picker { margin:10px 16px 4px; padding:10px 12px; border-radius:12px; background:var(--faint);
   color:var(--secondary); font-size:12px; border:var(--line); }
 .run-top { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }

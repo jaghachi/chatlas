@@ -5,8 +5,7 @@ import type { ContextBudget, ContextInput, Message, Preview, Snapshot, TurnReque
 import { useRecorded } from './RecordedMemory'
 import { unassigned, type MemoryMapInfo, type RecallPlan } from '../../../core/library'
 import { inputBudget } from '../../../core/capabilities'
-import { planContext } from '../../../core/contextPlan'
-import { draftContext, useRecallEstimate } from './useDraftPlan'
+import { draftContext, planDraft, useRecallEstimate } from './useDraftPlan'
 import { Modal } from './Controls'
 import { contextRows, projectRows, recallRows, skippedRows, type MapRow } from './memoryDiagram'
 import type { LibraryPanel, MapView } from './useLibrary'
@@ -161,7 +160,8 @@ function Empty({text}:{text:string}) {
 function Draft({info,locate,props}:{info:Scope;locate:Locate;props:Props}) {
   const {snapshot,request,projectOnly,budget,library}=props
   const materials=library.canvas.versions
-  const {plan,status}=useRecallEstimate({snapshot,request,projectOnly,budget,materials,
+  const saved=library.workspace.savedSummaries
+  const {plan,status}=useRecallEstimate({snapshot,request,projectOnly,budget,materials,saved,
     recallActive:(library.info?.activeMemory?.automatic??info.project.recall) ? info.project.revision : undefined})
   const available=!!budget && inputBudget(budget)>0
   const messages=useMemo(()=>{
@@ -169,9 +169,9 @@ function Draft({info,locate,props}:{info:Scope;locate:Locate;props:Props}) {
     try {
       const context=draftContext(snapshot.messages,request,snapshot.view,materials)
       if (!available) return [...context.inputs.slice(0,-1),...context.evidence,context.inputs.at(-1)!]
-      return planContext(context,budget).messages
+      return planDraft(context,budget,saved).messages
     } catch { return }
-  },[snapshot,request,materials,budget,available])
+  },[snapshot,request,materials,budget,available,saved])
   if(snapshot.live)return <Empty text="Wait for the current reply to finish to estimate the next draft."/>
   if(!messages)return <Empty text="Check the main draft’s linked inputs before estimating its context."/>
   if(!available)return <Board info={info} locate={locate} title={messages.at(-1)?.content.trim() || 'Empty branch draft'}

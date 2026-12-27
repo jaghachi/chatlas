@@ -4,6 +4,7 @@ import { buildContext, measureContext } from '../src/core/conversations'
 import { planContext } from '../src/core/contextPlan'
 import type { Message } from '../src/core/contracts'
 import { contextWires } from '../src/renderer/src/components/contextWires'
+import { planDraft } from '../src/renderer/src/components/useDraftPlan'
 import { request } from './helpers'
 
 function line(texts: string[]) {
@@ -29,6 +30,33 @@ test('the live estimate and checked preview share an 85% threshold after reservi
   assert.ok(result.estimate < 4250)
   const full = planContext(buildContext(history, turn, { autoSummary: false }), smaller)
   assert.equal(full.estimate, 4250)
+})
+
+test('the draft counts saved AI text, tracks pending sources and restores full text when summarization is off', () => {
+  const history = line(['Plan. '.repeat(300), 'Details. '.repeat(250), 'Next step?', 'Follow up'])
+  const turn = request('chat', '3', 'Continue')
+  const budget = { context: 4800, reserve: 800, overhead: 50 }
+  const context = buildContext(history, turn, { summaryMode: 'model' })
+  const saved = new Map([['1', 'Short answer'], ['3', 'Unused summary']])
+  const partial = planDraft(context, budget, saved)
+  assert.deepEqual([...partial.pending], ['0'])
+  assert.deepEqual(partial.messages.map(m => m.content), [
+    'Earlier conversation summary\n', 'Earlier conversation summary\nShort answer', 'Next step?', 'Follow up', turn.text
+  ])
+  assert.equal(partial.estimate, measureContext(partial.messages, budget))
+  saved.set('0', 'Plan 📚')
+  const ready = planDraft(context, budget, saved)
+  assert.equal(ready.pending.size, 0)
+  assert.equal(ready.estimate, partial.estimate + Buffer.byteLength('Plan 📚'))
+  saved.set('0', 'Updated plan')
+  const manual = planDraft(buildContext(history, { ...turn, summaryIds: ['0'] },
+    { summaryMode: 'model', autoSummary: false }), budget, saved)
+  assert.equal(manual.messages[0]!.content, 'Branch summary\nUpdated plan')
+  assert.equal(manual.messages[1]!.content, history[1]!.text)
+  assert.equal(manual.estimate, measureContext(manual.messages, budget))
+  const full = planDraft(buildContext(history, turn, { summaryMode: 'model', autoSummary: false }), budget, saved)
+  assert.equal(full.estimate, measureContext(context.inputs, budget))
+  assert.ok(ready.estimate < manual.estimate && manual.estimate < full.estimate)
 })
 
 test('manually restored messages stay verbatim through automatic shortening, including the last fallback', () => {
