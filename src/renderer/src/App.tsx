@@ -238,6 +238,7 @@ function App() {
   if (!snapshot) return <div className="startup" style={styles}>{issue ? issues[issue] : 'Opening your conversations…'}</div>
 
   return <RunContext value={runs}><DiscussionContext value={discussion.actions}><AgentContext value={agents}><ActivityContext value={tools}><div className="workspace" data-theme={theme} style={styles}>
+    <div className="chat-area">
     {sidebar && <Sidebar org={org} library={library} conversations={workspace.allConversations} current={id} open={open} theme={theme} setTheme={setTheme}/>}
     <main>
       <header className="chat-header">
@@ -297,6 +298,7 @@ function App() {
           busy={!!snapshot.live || working || (mainRun.enabled?!mainRun.ready:!org.ready || !!budgetIssue)}/>
       </DraftContent></FloatingEnvironment>
     </main>
+    </div>
     {browser.open && <BrowserPanel chat={id} messages={snapshot.messages} selected={selectedId} run={mainRun} close={browser.close}/>}
     {library.tab && <LibraryDialog library={library} pins={pins} pin={pin}/>}
     <CanvasDialog library={library} canvas={canvas} workspace={workspace} org={org} request={request} root={root}/>

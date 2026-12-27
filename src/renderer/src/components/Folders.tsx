@@ -1,5 +1,5 @@
 import { useEffect,useLayoutEffect,useRef,useState, type DragEvent, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, Ellipsis, FolderClosed, FolderPlus, Import, ListChecks, MessageSquare, Pin, Star } from 'lucide-react'
+import { ChevronDown, ChevronRight, Ellipsis, FolderClosed, FolderPlus, FoldVertical, Import, ListChecks, MessageSquare, Pin, Star, UnfoldVertical } from 'lucide-react'
 import type { Conversation, Filing, Folder } from '../../../core/contracts'
 import { filing, lineage, type Organization } from '../organization'
 import { Modal } from './Controls'
@@ -7,6 +7,7 @@ import { Modal } from './Controls'
 const dragType = 'application/chatlas'
 const empty: Folder = { name: '', parent: '', color: '#6986ba', icon: '', instructions: '', notes: '', isolated: false }
 type Props = {
+  collapseKey: string
   conversations: Conversation[]
   current: string
   open: (id: string) => void
@@ -49,10 +50,26 @@ function ChatRows({items,current,render}:{items:Conversation[];current:string;re
   </div>
 }
 
-export function Folders({ conversations, current, open, org, search, importChats, manageTrash }: Props) {
+function readCollapsed(key: string): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
+    if (Array.isArray(saved)) return saved.filter(id => typeof id === 'string')
+  } catch { /* Start with folders open if the preference is unavailable. */ }
+  return []
+}
+
+export function Folders({ collapseKey, conversations, current, open, org, search, importChats, manageTrash }: Props) {
   const { data, save } = org
   const { folders, chats } = data
-  const [collapsed, fold] = useState<string[]>([])
+  const [collapsed, fold] = useState(() => readCollapsed(collapseKey))
+  const closed = new Set(collapsed)
+  useLayoutEffect(() => {
+    const ids = collapsed.filter(id => Object.hasOwn(folders, id))
+    try {
+      if (ids.length) localStorage.setItem(collapseKey, JSON.stringify(ids))
+      else localStorage.removeItem(collapseKey)
+    } catch { /* Keep the current view if storage is unavailable. */ }
+  }, [collapseKey, collapsed, folders])
   const [edit, setEdit] = useState<{ id: string; folder: Folder }>()
   const [selection, select] = useState<string[]>([])
   const [multi, setMulti] = useState(false)
@@ -64,7 +81,7 @@ export function Folders({ conversations, current, open, org, search, importChats
     if (inTrash) select(ids => ids.filter(id => chats[id]?.state === 'trash'))
   }, [inTrash, chats])
   useEffect(()=>{
-    const reset=()=>{setView('Chats');select([]);fold([]);setMulti(false)}
+    const reset=()=>{setView('Chats');select([]);setMulti(false)}
     window.addEventListener('chatlas:organizer',reset)
     return ()=>window.removeEventListener('chatlas:organizer',reset)
   },[])
@@ -72,6 +89,8 @@ export function Folders({ conversations, current, open, org, search, importChats
   const scope=conversations[0]?.projectId
   const entries = Object.entries(folders).filter(([,f])=>!f.projectId||f.projectId===scope)
     .sort((a,b) => a[1].name.localeCompare(b[1].name))
+  const allCollapsed = entries.every(([id]) => closed.has(id))
+  const folderAction = allCollapsed ? 'Expand all' : 'Collapse all'
   const folderPath = (id: string) => lineage(data, id).map(key => folders[key]!.name).join(' / ')
   const rows = conversations.filter(c => {
     const info = filing(data, c)
@@ -92,7 +111,10 @@ export function Folders({ conversations, current, open, org, search, importChats
       setManage([])
       select([])
       setMulti(false)
-      if (patch.folder) fold(old => old.filter(id => !lineage(data, patch.folder).includes(id)))
+      if (patch.folder) {
+        const path = lineage(data, patch.folder)
+        fold(old => old.filter(id => !path.includes(id)))
+      }
     }
   }
   function drop(folder: string) {
@@ -135,7 +157,7 @@ export function Folders({ conversations, current, open, org, search, importChats
   }
   function tree(parent: string): React.ReactNode {
     return entries.filter(([,f]) => f.parent === parent).map(([id, f]) => {
-      const shut = collapsed.includes(id)
+      const shut = closed.has(id)
       return <div key={id}>
         <div className="file-row" {...drop(id)} draggable onDragStart={e => e.dataTransfer.setData(dragType, id)}>
           <button aria-expanded={!shut} title={folderPath(id)} onClick={() => fold(shut ? collapsed.filter(k => k !== id) : [...collapsed,id])}>
@@ -175,7 +197,16 @@ export function Folders({ conversations, current, open, org, search, importChats
     {multi && <button className="secondary" disabled={!selection.length} onClick={() => setManage(selection)}>Organize selected ({selection.length})</button>}
     <nav key={view}>
       {flat ? chatList(rows) : <>
-        {entries.length > 0 && <><h2>Folders</h2>{tree('')}</>}
+        {entries.length > 0 && <div>
+          <div className="folder-heading">
+            <h2>Folders</h2>
+            <button aria-label={folderAction + ' folders'} title={folderAction + ' folders'}
+              onClick={() => fold(allCollapsed ? [] : entries.map(([id]) => id))}>
+              {allCollapsed ? <UnfoldVertical/> : <FoldVertical/>}{folderAction}
+            </button>
+          </div>
+          {tree('')}
+        </div>}
         <h2 {...drop('')}>Unfiled chats</h2>
         {chatList(grouped.get(''))}
       </>}

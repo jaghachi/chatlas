@@ -64,8 +64,16 @@ header {
   border-bottom: var(--line);
 }
 h2 { font-size: 15px; font-weight: 600; letter-spacing: -.025em; }
+.chat-area { display: flex; flex: 1; min-width: 0; }
 .sidebar, main { display: flex; flex-direction: column; min-width: 0; height: 100%; }
-.sidebar { flex: 0 0 clamp(204px, 17.5vw, 272px); padding: 0 15px; background: var(--sidebar); border-right: var(--line); }
+.sidebar { flex: none; padding: 0 15px; background: var(--sidebar); border-right: var(--line); }
+.sidebar-divider {
+  position: relative; z-index: 10; flex: 0 0 12px; margin-inline: -6px;
+  display: grid; place-items: center; cursor: col-resize; touch-action: none;
+}
+.sidebar-divider::before { content: ''; width: 3px; height: 32px; border-radius: 3px; background: var(--dot); }
+.sidebar-divider:is(:hover, :active, :focus-visible)::before { height: 100%; background: var(--accent); }
+.sidebar-divider:focus-visible { outline: none; background: var(--tint); }
 .brand {
   display: flex;
   align-items: center;
@@ -238,6 +246,10 @@ dialog footer span { margin-right: auto; font-size: 12px; color: var(--muted); }
   width: 100%; padding: 10px; line-height: 1.5; field-sizing: content; min-height: 120px; max-height: 35vh;
   resize: vertical; border: var(--line); border-radius: 8px; outline-color: var(--accent); background: var(--raised);
 }
+@container (width < 700px) {
+  .chat-header { padding-inline: 10px; gap: 2px; }
+  .chat-header .tree-switch { padding-inline: 4px; }
+}
 @container (width < 620px) {
   .context span { display: none; }
   .context { padding: 7px; }
@@ -307,6 +319,12 @@ button.usage-link { font-size: inherit; font-weight: 550; min-height: 0; color: 
 .file-tools button[aria-pressed=true], .effort { color: var(--accent); background: var(--tint); }
 .effort { padding: 4px 8px; font-size: 12px; }
 .sidebar nav h2 { padding: 10px 6px; }
+.folder-heading {
+  position: sticky; top: 0; z-index: 1; background: var(--sidebar);
+  display: flex; align-items: center; justify-content: space-between;
+}
+.sidebar nav .folder-heading button { width: auto; padding: 4px 6px; margin: 0; gap: 4px; font-size: 12px; }
+.folder-heading button > svg { width: 14px; height: 14px; }
 .sidebar nav .file-row button { min-width: 0; padding: 8px 5px; gap: 5px; }
 .sidebar nav .file-row button.icon { width: 24px; opacity: .55; }
 .sidebar nav .chat-rows > .file-row { height: 36px; }

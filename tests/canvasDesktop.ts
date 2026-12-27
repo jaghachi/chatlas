@@ -120,6 +120,64 @@ async function drag(page: Page, locator: Locator, dx: number, dy: number, branch
   await frame(page)
 }
 
+test('the conversation sidebar resizes by drag and keyboard and keeps its width after toggling and reloading', async t => {
+  await stub(t)
+  const dir = temporaryProfile(t)
+  branchFixture(dir)
+  const { app, page, close } = await desktop(dir)
+  try {
+    const sidebar = page.getByRole('complementary', { name: 'Conversations' })
+    const handle = page.getByRole('separator', { name: 'Resize sidebar' })
+    const toggle = button(page, 'Toggle conversations')
+    const main = page.getByRole('main')
+    const width = async () => (await rect(sidebar)).width
+    const start = await width()
+    const mainWidth = (await rect(main)).width
+    await drag(page, handle, 80, 0)
+    const dragged = await width()
+    near(dragged - start, 80, 'sidebar drag')
+    near(mainWidth - (await rect(main)).width, 80, 'workspace adjustment')
+
+    await handle.press('ArrowRight')
+    const wider = await width()
+    near(wider - dragged, 12, 'keyboard resize')
+    await handle.press('Alt+ArrowLeft')
+    const saved = await width()
+    near(wider - saved, 1, 'fine keyboard resize', .1)
+
+    await toggle.click()
+    await handle.waitFor({ state: 'hidden' })
+    await toggle.click()
+    near(await width(), saved, 'sidebar after toggling')
+    await page.reload()
+    await handle.waitFor()
+    near(await width(), saved, 'sidebar after reload')
+
+    await handle.press('End')
+    const max = await width()
+    assert.ok(max > saved)
+    await handle.press('ArrowRight')
+    assert.equal(await width(), max, 'keyboard resize respects the upper bound')
+
+    const draft = page.locator('.draft-node')
+    const draftWidth = (await rect(draft)).width
+    const original = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize())
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(840, 740))
+    await page.waitForFunction(() => window.innerWidth < 850)
+    await frame(page)
+    assert.ok(await width() < max)
+    assert.ok((await rect(main)).width >= 599)
+    assert.ok((await rect(draft)).width > draftWidth / 2, 'window resize keeps the draft readable')
+    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setSize(size[0]!, size[1]!), original)
+    await page.waitForFunction(() => window.innerWidth >= 1100)
+    await frame(page)
+    near(await width(), max, 'a narrow window preserves the preferred width')
+
+    await handle.dblclick()
+    near(await width(), start, 'double-click restores automatic width')
+  } finally { await close() }
+})
+
 test('the original message, a middle reply and a leaf stay where dropped on screen and on reopen', async t => {
   await stub(t)
   const dir = temporaryProfile(t)

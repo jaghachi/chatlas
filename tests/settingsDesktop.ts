@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Requests } from '../src/core/contracts'
@@ -281,6 +282,60 @@ test('legacy model and theme survive restart and Escape closes only the active d
     assert.equal(await page.inputValue('textarea'), 'Keep this draft')
     assert.equal(service.requests.length, 0)
   } finally { await close() }
+})
+
+test('sidebar folders collapse recursively and remember each project’s open folders through restart', async t => {
+  const dir = temporaryProfile(t)
+  const store = new SQLiteStore(join(dir, 'chatvas.sqlite'))
+  const project = store.library.change({ op: 'create', name: 'Orchard' })
+  const other = store.library.change({ op: 'create', name: 'Garden' })
+  try {
+    store.create(other)
+    store.create(project)
+    const parent = randomUUID()
+    const folder = { parent: '', color: '#6986ba', icon: '', instructions: '', notes: '', isolated: false }
+    store.organize({ chats: {}, folders: {
+      [parent]: { ...folder, projectId: project, name: 'Outlines' },
+      [randomUUID()]: { ...folder, projectId: project, name: 'Subtopics', parent },
+      [randomUUID()]: { ...folder, name: 'Ideas' }
+    } })
+  } finally { store.close() }
+
+  await stub(t)
+  const { page, close } = await desktop(dir)
+  try {
+    const outlines = button(page, 'Outlines')
+    const nested = button(page, 'Subtopics')
+    await nested.waitFor()
+    await button(page, 'Collapse all folders').click()
+    assert.equal(await outlines.getAttribute('aria-expanded'), 'false')
+    assert.equal(await nested.count(), 0)
+    assert.equal(await button(page, 'Ideas').getAttribute('aria-expanded'), 'false')
+    await button(page, 'Expand all folders').click()
+    assert.equal(await nested.getAttribute('aria-expanded'), 'true')
+    await button(page, 'Collapse all folders').click()
+    await outlines.click()
+    assert.equal(await nested.getAttribute('aria-expanded'), 'false')
+
+    const toggle = button(page, 'Toggle conversations')
+    await toggle.click()
+    await toggle.click()
+    assert.equal(await nested.getAttribute('aria-expanded'), 'false')
+    const selector = page.getByLabel('Active project')
+    await selector.selectOption(other)
+    await outlines.waitFor({ state: 'hidden' })
+    assert.equal(await button(page, 'Ideas').getAttribute('aria-expanded'), 'true')
+    await selector.selectOption(project)
+    await outlines.waitFor()
+    assert.equal(await button(page, 'Ideas').getAttribute('aria-expanded'), 'false')
+  } finally { await close() }
+
+  const restored = await desktop(dir)
+  try {
+    assert.equal(await button(restored.page, 'Outlines').getAttribute('aria-expanded'), 'true')
+    assert.equal(await button(restored.page, 'Subtopics').getAttribute('aria-expanded'), 'false')
+    assert.equal(await button(restored.page, 'Ideas').getAttribute('aria-expanded'), 'false')
+  } finally { await restored.close() }
 })
 
 test('import, folder context, tags, archive and trash preserve a chat through restart', async t => {
