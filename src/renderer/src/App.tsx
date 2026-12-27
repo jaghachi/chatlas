@@ -82,7 +82,7 @@ function App() {
   const canvas=useCanvas(workspace,scope,inherited,promptId,{profileId,model,tuning:org.promptTuning(profileId,model),
     binding:workspace.catalog?.scope},()=>setTree(true))
   const {selection}=canvas.main
-  const library = useLibrary(workspace,canvas)
+  const library = useLibrary(workspace,canvas,model)
   const tools=useTools(library)
   const discussion=useDiscussion(library)
   const [recalls,setRecalls] = useState<Record<string,RecallOptions>>({})

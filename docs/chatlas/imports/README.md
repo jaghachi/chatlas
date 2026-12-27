@@ -15,6 +15,38 @@ Chatlas recognizes `conversations.json` and numbered parts such as `conversation
 
 A gap in numbering or a mismatch with the manifest produces a warning. Check the source before continuing. Duplicate JSON keys, inconsistent ZIP headers, encrypted entries, unsafe paths, links and failed checksums can stop the scan. An export is read as data. Chatlas never opens its HTML, runs export code or downloads missing files.
 
+## Optional GBrain transfer
+
+Leave **Transfer imported conversations to GBrain** unchecked for an ordinary local import. Chatlas Native and standalone operation require no server. Importing does not switch memory providers or turn on recall, sharing or future capture.
+
+1. In **Options**, choose the message roles to review. User text and visible assistant replies start selected. Replies are quoted as unverified evidence. File bytes, Recovery items, approved Native memories and summaries stay out of this transfer.
+2. Use **Configure GBrain and provisioning** for [connection setup](../MEMORY.md#connect-a-gbrain-source). The wizard accepts a local file containing a single scoped secret on one line. Keep it private. Never select an administrator credential. A separate provisioning service is optional. A new workspace has its own ID and may need separate authorization on that service.
+3. Check **GBrain destinations**. Global conversations use Personal. Folders share their project’s source. To create missing dedicated sources, select the option and explicitly authorize the listed projects in **Review**. Chatlas saves locally first. New assignments start private with future capture off. An existing unassigned connection requires a separate verification and assignment.
+4. After the local import, choose **Prepare transfer preview**. Chatlas checks the destinations and prepares the outgoing records locally. Only messages newly saved as readable text in this import qualify, including newly available transcripts. An unchanged repeat sends nothing. A completed main path takes precedence. For an ambiguous chat, **Inspect paths**, choose a completed reply, then **Rebuild transfer preview**. These choices leave the original branches and permanent main path intact.
+5. Check the counts, exclusions and addresses. Use **Inspect outgoing records** before approving **Start background transfer**. Unresolved projects wait for configuration. Other projects can proceed. A failed assignment never redirects writes to Personal.
+6. Close the wizard to keep using Chatlas. Reopen **Import conversations → Continue GBrain review or transfer** for pending work. Restarting requires a fresh preview for unapproved messages. Approved jobs persist. For an interrupted local import, choose the same files, account and import options, then **Resume and review remaining changes**.
+
+**Verify and inspect** lets you test a connection, review synchronized records, select a page and try a paraphrase. Use **Preview context** to inspect a new root prompt without sending it to a model. This uses the actual recall permissions. Enable recall separately if desired. Use **Search GBrain knowledge** for manual lookup. To transfer other saved history, use **Settings → Memory → Transfer**.
+
+### New Windows computer acceptance checklist
+
+Use a disposable workspace, scoped test credentials and dedicated test sources for the sample. A fresh workspace has a different identity. Check service authorization again when changing workspaces.
+
+1. Install Node.js 24.15.0 or later in the 24.x line with npm. In the repository root, run `npm install` and `npm run dev`. Confirm standalone startup, Chatlas Native and an ordinary local import without GBrain.
+2. Test authentication for an existing Personal source. Apply the preferred GBrain server and Personal connection in Preferences.
+3. If a provisioner is available, authorize the displayed workspace ID and test its separate URL and scoped token. Otherwise verify that missing destinations can wait for manual assignment.
+4. Choose a small, separate sample with Global chats, named projects, folders, an archived chat and a branched conversation. Enable historical transfer.
+5. Review the destination mapping and save locally. Check titles, project and folder membership, branches and the archived chat.
+6. Confirm authorized project sources are dedicated, folders share their owner, existing assignments are unchanged and only Global chats use Personal. Check that new projects have recall and capture off.
+7. Choose a completed path where needed. Inspect outgoing records, approve, and compare submitted and committed counts. Count indexing only when explicitly confirmed.
+8. In **Verify and inspect**, pick a synchronized page, try a paraphrase without distinctive keywords and check the semantic result. Also test **Search GBrain knowledge**.
+9. With a configured model, deliberately allow recall for the test project and permit the preview query. Use **Preview context** to confirm the expected evidence is included.
+10. Separately enable **Project conversational capture** for complete exchanges. Finish a new ordinary exchange and verify only its new messages reach the correct source.
+11. Restart Chatlas and confirm local history, assignments, permissions and approved work persist. Unlock session-only credentials if prompted.
+12. Repeat the sample with the same alias and destinations. Verify zero duplicate chats or writes.
+13. With the NAS unavailable, confirm a new local import still succeeds. Restore connectivity and retry any unresolved destination or upload.
+14. After the sample passes, verify the intended workspace and source grants before importing the full archive.
+
 ## Organize projects
 
 | Choice | Where the chats go |

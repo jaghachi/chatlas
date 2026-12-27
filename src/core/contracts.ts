@@ -344,7 +344,7 @@ export type Requests = {
   cancelRefresh: { input: string; output: void }
   recoverRefresh: { input: string; output: Graph }
   transfer: { input: TransferInput; output: { conversationId:string;source:SourceRef } }
-  applyImport: { input: { stamp:string;confirmed:true }; output: ImportProgress }
+  applyImport: { input: import('./archives').ApplyImport; output: ImportProgress }
   reviseImport:{input:{stamp:string;options:ImportOptions};output:ImportPreview}
   importTitles:{input:import('./archives').ImportTitleQuery;output:import('./archives').ImportTitleHit[]}
   importActivity:{input:string|undefined;output:import('./archives').ImportActivity|null}
@@ -359,9 +359,11 @@ export type Requests = {
   project: { input: ProjectEdit; output: string }
   memory: { input: MemoryEdit; output: Memory|null }
   memoryAdmin:{input:import('./memory').MemoryAdmin;output:import('./memory').MemorySettings}
+  importMemory:{input:import('./importMemory').ImportMemoryAction;output:import('./importMemory').ImportReview|null}
+  memoryCredential:{input:import('./memory').MemoryCredential;output:import('./memory').MemorySettings|null}
   memoryBrowse:{input:import('./memory').MemoryBrowse;output:import('./memory').Knowledge}
   memoryAction:{input:import('./memory').MemoryAction;output:import('./memory').MemoryResult}
-  memoryPaths:{input:{project:string;chat:string};output:import('./memory').PathTip[]}
+  memoryPaths:{input:{project:string;chat:string;offset?:number};output:import('./memory').PathTip[]}
   memoryRecords:{input:import('./memory').RecordQuery;output:import('./memory').TransferPage}
   search: { input: SearchInput; output: SearchResult }
   rebuild: { input: undefined; output: boolean }
@@ -479,6 +481,7 @@ export const issues = {
   provisionDenied:'The provisioning service refused this workspace or token. Check the service grant.',
   provisionConflict:'The service reports a conflicting source or owner. Review the server mapping before retrying.',
   provisionUnavailable:'The provisioning service is unavailable or busy. Retry later. Existing assignments are unchanged.',
+  provisionStopped:'Provisioning stopped. Completed assignments remain. Retry to recover a request the service may have received.',
   provisionResponse:'The service response did not match this workspace, project, GBrain server or provisioning contract.',
   comparison:'Both agents need identical authorized evidence. Align their memory scope or reduce the selected context.',
   identity:'A saved identity, revision or model is unresolved. Review the selection and choose a replacement.',

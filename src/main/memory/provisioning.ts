@@ -14,7 +14,7 @@ import { workspaceId } from '../storage/memorySync'
 // This endpoint belongs to a separately deployed owner service. Never pass a
 // GBrain credential to it or accept an MCP address chosen by its response.
 type Profile={id:string;base:string;endpoint:string;credentialRef:string;automatic:number}
-type Install=(value:ConnectionInput,secret:string,guard:()=>void)=>Promise<void>
+type Install=(value:ConnectionInput,secret:string,guard:()=>void,fromImport:boolean)=>Promise<void>
 type Action<K extends MemoryAdmin['op']>=Extract<MemoryAdmin,{op:K}>
 const binding=(p:Profile,workspace:string)=>fingerprint(['provisioner',workspace,p.id,p.base,p.endpoint])
 const token=z.string().regex(/^[\x21-\x7e]{1,8192}$/)
@@ -138,20 +138,21 @@ export class ProjectProvisioning{
     if(policyModel(memoryConfig(this.db)).nodes.get(project)?.provider!=='gbrain')return
     await this.one(p,project)
   }
-  async provision(id:string,projects:string[]){
+  async provision(id:string,projects:string[],importGuard?:()=>void,signal?:AbortSignal){
     const p=this.profile()
     check(p && id===p.id && projects.length && this.server()===p.endpoint,'changed')
     for(const project of projects){
       check(!this.closed&&this.profile()?.id===id,'changed')
-      await this.one(p,project)
+      await this.one(p,project,importGuard,signal)
     }
   }
-  private async one(p:Profile,project:string){
+  private async one(p:Profile,project:string,importGuard?:()=>void,signal?:AbortSignal){
     check(project!==unassigned&&!this.running.has(project),'memoryScope')
     const ctrl=new AbortController()
     const workspace=workspaceId(this.db)
     const guard=()=>{
       check(!this.closed&&!ctrl.signal.aborted&&this.profile()?.id===p.id,'changed')
+      importGuard?.()
       const config=memoryConfig(this.db),node=policyModel(config).nodes.get(project)
       check(this.server(config)===p.endpoint&&node?.provider==='gbrain'&&!node.binding.connection&&
         !config.connections.some(c=>c.owner===project),'memoryScope')
@@ -163,7 +164,7 @@ export class ProjectProvisioning{
       const secret=await this.vault.get(p.credentialRef)
       check(secret?.kind==='memory'&&secret.profileId===p.id&&secret.binding===binding(p,workspace),'memoryLocked')
       guard()
-      const result=await request(p,workspace,secret.key,ctrl.signal,project)
+      const result=await request(p,workspace,secret.key,signal?AbortSignal.any([signal,ctrl.signal]):ctrl.signal,project)
       guard()
       const parsed=z.strictObject({version:z.literal(1),workspace_id:z.literal(workspace),project_id:z.literal(project),
         mcp_endpoint:z.literal(p.endpoint),source_id:sourceName,federated:z.literal(false),credential}).safeParse(result)
@@ -173,9 +174,9 @@ export class ProjectProvisioning{
       check(key!==secret.key && sourceId!==secret.key && sourceId!==key &&
         (c.type!=='oauth'||c.client_id!==key&&c.client_id!==secret.key),'provisionResponse')
       await this.install({owner:project,endpoint:p.endpoint,sourceId,name:'Project · '+sourceId,auth:c.type,
-        clientId:c.type==='oauth'?c.client_id:''},key,guard)
+        clientId:c.type==='oauth'?c.client_id:''},key,guard,!!importGuard)
     }catch(e){
-      const issue=publicIssue(e,'provisionUnavailable')
+      const issue=signal?.aborted?'provisionStopped':publicIssue(e,'provisionUnavailable')
       if(!this.closed&&this.profile()?.id===p.id)this.errors.set(project,issue)
       throw new Fault(issue)
     }finally{this.running.delete(project)}

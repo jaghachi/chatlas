@@ -13,11 +13,22 @@ import { MemoryTransfer } from './MemoryTransfer'
 import './MemorySettings.css'
 
 export type Admin=(action:MemoryAdmin,done?:(result:Configuration)=>void)=>Promise<boolean>
-export interface MemoryProps {config:Configuration;admin:Admin;busy:boolean;projects:Project[]}
+export interface MemoryProps {config:Configuration;admin:Admin;busy:boolean;projects:Project[];integrated?:boolean}
 type Props=MemoryProps
 const labels=(c:ConnectionInfo)=>c.name+' · '+c.sourceId
 
-function Grant({config,admin,busy,projects,connection:c}:Props & {connection:ConnectionInfo}){
+export function SemanticFields({slug,expect,question,ask,busy,run}:{
+  slug:string;expect:(s:string)=>void;question:string;ask:(s:string)=>void;busy:boolean;run:()=>void
+}){
+  return <div className="memory-form">
+    <p>Use a known page and a paraphrase with no distinctive words in common. This sends the question to this connection only. A pass requires vector search to rank the page first and keyword search to miss it.</p>
+    <label>Expected page slug<input value={slug} maxLength={1024} onChange={e=>expect(e.target.value)}/></label>
+    <label>Paraphrased question<input value={question} maxLength={1000} onChange={e=>ask(e.target.value)}/></label>
+    <button disabled={busy||!slug.trim()||!question.trim()} onClick={run}>Run read-only check</button>
+  </div>
+}
+
+function Grant({config,admin,busy,projects,connection:c,integrated}:Props & {connection:ConnectionInfo}){
   const [secret,write]=useState('')
   const [question,ask]=useState(''),[slug,expect]=useState('')
   const name=projects.find(p=>p.id===c.owner)?.name??'Personal'
@@ -36,15 +47,11 @@ function Grant({config,admin,busy,projects,connection:c}:Props & {connection:Con
       <p>Enabled reflects server configuration. Only a successful check verifies a feature. Maintenance runs on GBrain.</p>
     </details>}
     {c.state==='ready' && <details><summary>Verify semantic retrieval</summary>
-      <div className="memory-form"><p>Use a known page and a paraphrase with no distinctive words in common. This sends the question to this connection only. A pass requires vector search to rank the page first and keyword search to miss it.</p>
-        <label>Expected page slug<input value={slug} maxLength={1024} onChange={e=>expect(e.target.value)}/></label>
-        <label>Paraphrased question<input value={question} maxLength={1000} onChange={e=>ask(e.target.value)}/></label>
-        <button disabled={busy||!slug.trim()||!question.trim()} onClick={()=>void admin({op:'diagnose',id:c.id,slug,question,confirmed:true})}>Run read-only check</button>
-      </div></details>}
+      <SemanticFields {...{slug,expect,question,ask,busy}} run={()=>void admin({op:'diagnose',id:c.id,slug,question,confirmed:true})}/></details>}
     <details open={c.state==='locked'}><summary>Manage access</summary>
       <div className="memory-form">
-        <label>New {c.auth==='oauth'?'client secret':'token'}<input type="password" autoComplete="off" value={secret} maxLength={8192} onChange={e=>write(e.target.value)}/></label>
-        <button disabled={!secret.trim()||busy} onClick={()=>{write('');void admin({op:'unlock',id:c.id,secret,confirmed:true})}}>Check and unlock</button>
+        {!integrated&&<label>New {c.auth==='oauth'?'client secret':'token'}<input type="password" autoComplete="off" value={secret} maxLength={8192} onChange={e=>write(e.target.value)}/></label>}
+        <button disabled={!integrated&&!secret.trim()||busy} onClick={()=>{write('');void admin({op:'unlock',id:c.id,secret,confirmed:true})}}>{integrated?'Choose secret file and unlock':'Check and unlock'}</button>
         <p>Locking clears the secret and keeps source history. Only unused connections can be removed. Revoke grants on GBrain separately.</p>
         <button disabled={busy||c.state!=='locked'||config.defaults.policy?.server===c.id||config.defaults.policy?.personal===c.id||Object.values(config.bindings).some(b=>b.connection===c.id||b.personal===c.id||b.shared.includes(c.id))}
           onClick={()=>void admin({op:'remove',id:c.id,confirmed:true})}>Remove unused connection</button>
@@ -53,7 +60,7 @@ function Grant({config,admin,busy,projects,connection:c}:Props & {connection:Con
 }
 
 function Connections(props:Props & {project:string}) {
-  const {busy,config,admin,project,projects}=props
+  const {busy,config,admin,project,projects,integrated}=props
   const servers=config.connections.filter((c,i,all)=>all.findIndex(other=>other.endpoint===c.endpoint)===i)
   const preferred=config.connections.find(c=>c.id===config.defaults.policy?.server)??servers[0]
   const initial:ConnectionInput={owner:project===unassigned?'personal':project,name:'',endpoint:preferred?.endpoint??'',sourceId:'',auth:preferred?.auth??'oauth',clientId:''}
@@ -61,6 +68,7 @@ function Connections(props:Props & {project:string}) {
   const [c,edit]=useState(initial),[secret,write]=useState('')
   const [show,toggle]=useState(!config.connections.some(c=>c.owner===initial.owner))
   return <section className="memory-form">
+    <p className="mp-note" hidden={!integrated}>Choose a local file containing only the scoped bearer token, OAuth client secret or provisioning token on one line. Chatlas reads it privately on this device. Never select an administrator credential or your conversation export.</p>
     <div className="settings-row"><h3>GBrain connections</h3><button onClick={()=>toggle(!show)}>{show?'Cancel':<><Plus/>Add connection</>}</button></div>
     {show && <form className="memory-form" onSubmit={async e=>{
       e.preventDefault()
@@ -83,12 +91,12 @@ function Connections(props:Props & {project:string}) {
         <label>Authentication<select value={c.auth} onChange={e=>{write('');edit({...c,auth:e.target.value as ConnectionInput['auth'],clientId:''})}}>
           <option value="oauth">OAuth client credentials</option><option value="bearer">Scoped bearer token</option></select></label>
         {c.auth==='oauth' && <label>Client ID<input required maxLength={512} value={c.clientId} onChange={e=>edit({...c,clientId:e.target.value})}/></label>}
-        <label>{c.auth==='oauth'?'Client secret':'Bearer token'}<input required type="password" autoComplete="off" maxLength={8192} value={secret} onChange={e=>write(e.target.value)}/></label>
+        {!integrated&&<label>{c.auth==='oauth'?'Client secret':'Bearer token'}<input required type="password" autoComplete="off" maxLength={8192} value={secret} onChange={e=>write(e.target.value)}/></label>}
       </div>
       <label className="check"><input type="checkbox" checked={multi} onChange={()=>allowMulti(!multi)}/>Allow a grant with multiple named read sources</label>
       {multi && <p>Chatlas checks the full read list, then queries only permitted sources. Writes always target this connection’s own source. Use a single-source grant for an isolated project.</p>}
       <p>{config.vault==='protected'?'Your device protects the secret.':'Secrets are available only for this session.'} Connecting checks authentication and capabilities. Conversation history stays here until you authorize a transfer.</p>
-      <button className="primary" disabled={busy||!secret.trim()}>Test and save connection</button>
+      <button className="primary" disabled={busy||!integrated&&!secret.trim()}>{integrated?'Choose secret file and test connection':'Test and save connection'}</button>
     </form>}
     <Provisioning {...props} key={config.provisioning?.id??'new'}/>
     <details className="mp-note"><summary>Set up a dedicated project source manually</summary>
@@ -100,10 +108,11 @@ function Connections(props:Props & {project:string}) {
   </section>
 }
 
-export function MemorySettings({library:l}:{library:LibraryPanel}){
-  const [tab,select]=useState<'Preferences'|'Connections'|'Memory Map'|'Transfer'>('Preferences')
+export type MemoryTarget={tab:'Preferences'|'Connections'|'Transfer';project:string}
+export function MemorySettings({library:l,target}:{library:LibraryPanel;target?:MemoryTarget}){
+  const [tab,select]=useState<'Preferences'|'Connections'|'Memory Map'|'Transfer'>(target?.tab??'Preferences')
   const [config,update]=useState<Configuration>()
-  const [choice,choose]=useState(l.active)
+  const [choice,choose]=useState(target?.project??l.active)
   const [busy,working]=useState(false),[error,fail]=useState(''),[notice,tell]=useState('')
   const serial=useRef(0)
   const panel=useRef<HTMLDivElement>(null)
@@ -116,8 +125,12 @@ export function MemorySettings({library:l}:{library:LibraryPanel}){
     const seq=poll||stop?serial.current:++serial.current
     if(!poll&&!stop&&!layout){working(true);fail('');tell('')}
     try {
-      const response=unwrap(await window.chatlas.memoryAdmin(action))
-      if(seq!==serial.current)return false
+      let response:Configuration|null
+      if(target&&'secret' in action){
+        const {secret:_,...input}=action
+        response=unwrap(await window.chatlas.memoryCredential(input))
+      }else response=unwrap(await window.chatlas.memoryAdmin(action))
+      if(!response||seq!==serial.current)return false
       update(response)
       done?.(response)
       if(!poll&&!stop&&!layout){
@@ -143,7 +156,7 @@ export function MemorySettings({library:l}:{library:LibraryPanel}){
     return ()=>clearInterval(timer)
   },[watch])
   if(hub)return <section><h3>Workspace memory</h3><p>Manage connections, transfers and grants on the workspace owner. Hub editors need explicit permission for external recall.</p></section>
-  const props=config && {config,admin,busy,projects}
+  const props=config && {config,admin,busy,projects,integrated:!!target}
   return <div className="memory-settings" aria-label="Memory settings" ref={panel}>
     <div className="memory-toolbar">
       <div className="settings-actions">{(['Preferences','Connections','Memory Map','Transfer'] as const).map(name=>

@@ -14,19 +14,23 @@ import { shareable } from '../storage/memoryLineage'
 import { unassigned } from '../../core/library'
 import { MemorySync } from './sync'
 import { HistoryMigration,syncRuns } from './migration'
+import { ImportMemory } from './importMemory'
 import type { Mutation } from './provider'
 import { NativeMemory } from './native'
 
 export class MemoryService extends MemoryAccess {
   readonly sync:MemorySync
   readonly history:HistoryMigration
+  readonly imports:ImportMemory
   constructor(store:SQLiteStore,vault:Vault,automatic=true) {
     super(store,new MemorySettingsStore(store.library.db,vault,run=>store.atomic(run)))
     this.sync=new MemorySync(store,this.settings,automatic)
     this.history=new HistoryMigration(store)
+    this.imports=new ImportMemory(this.db,this.settings,this.history,()=>this.clearHandles())
     store.memory=this
   }
   close(){
+    this.imports.close()
     this.clearHandles()
     this.history.cancel()
     this.sync.close()

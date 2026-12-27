@@ -215,4 +215,17 @@ export function migrate(db: DatabaseSync, target = schemaVersion) {
     ) STRICT;
     PRAGMA user_version=16;
   `)
+  if (target >= 17 && version < 17) db.exec(`
+    CREATE TABLE import_operations (
+      id TEXT PRIMARY KEY, batch TEXT NOT NULL, state TEXT NOT NULL,
+      startedAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+      result TEXT NOT NULL CHECK(json_valid(result)),
+      memoryOptions TEXT CHECK(memoryOptions IS NULL OR json_valid(memoryOptions))
+    ) STRICT;
+    CREATE INDEX unfinished_imports ON import_operations(state,batch,updatedAt);
+    ALTER TABLE import_history ADD COLUMN textImportId TEXT REFERENCES import_operations(id);
+    ALTER TABLE import_history ADD COLUMN transferBlock TEXT CHECK(transferBlock IN ('unfinished','restored'));
+    CREATE INDEX import_text ON import_history(textImportId,messageId) WHERE textImportId IS NOT NULL;
+    PRAGMA user_version=17;
+  `)
 }

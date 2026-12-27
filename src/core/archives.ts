@@ -42,6 +42,7 @@ export type ImportTitleQuery=z.infer<typeof importTitleQuery>
 export type ImportTitleHit={key:string;titles:string[];total:number}
 export const importTitlePageSize=12
 export const importOptions = z.strictObject({ alias:bodyText(100),projectId:uid,restore:z.boolean(),linkLegacy:z.boolean(),
+  resume:uid.optional(),
   reader:z.enum(['chatgpt','mapping']).optional(),
   folder:z.boolean().optional(),content:z.array(z.enum(contentTypes)).min(1).max(contentTypes.length)
     .refine(a=>new Set(a).size===a.length).optional(),
@@ -50,6 +51,12 @@ export const importOptions = z.strictObject({ alias:bodyText(100),projectId:uid,
   useSuggestedNames:z.boolean().optional(),
   groups:z.array(routingSchema).max(10000).optional(),mapping:mappingSchema.optional() })
 export type ImportOptions = z.infer<typeof importOptions>
+// Deliberately separate from reader options, source matching and archive fingerprints.
+export const importMemoryOptions=z.strictObject({
+  users:z.boolean(),assistants:z.boolean(),unambiguous:z.boolean(),provision:z.boolean()
+})
+export type ImportMemoryOptions=z.infer<typeof importMemoryOptions>
+export const initialImportMemory:ImportMemoryOptions={users:true,assistants:true,unambiguous:true,provision:false}
 export type ImportReport = { added:number; updated:number; skipped:number; omitted:number }
 export type FileState='available'|'missing'|'skipped'|'unverified'
 export type ImportedFile={ id:string; name:string; kind:FileKind; size:number; state:FileState; mime?:string }
@@ -75,6 +82,7 @@ export function estimateTypes(preview:ImportPreview,choices:GroupChoice[]) {
 }
 export type ImportActivity={phase:'scan'|'prepare'|'files'|'ready'; processed:number;total?:number;bytes:number}
 export type ImportPreview = {
+  resume?:{id:string;processed:number;added:number;updated:number;projects?:string[]}
   stamp:string; batch:string; conversations:number; fresh:number; duplicate:number; changed:number; unsupported:number
   uncertain:number; blocked:number; legacy:number; portable:boolean
   sample:{ title:string; items:{ role:string; parent:number|null; text:string; reason?:string }[] }[]
@@ -86,7 +94,12 @@ export type ImportPreview = {
   recovery:number; unlinked:number; files:number; unavailable:number; unverified:number; enrichments:number
   destinations:{name:string;projectId:string;folder?:string;count:number;chat:string;create?:'folder'|'project'}[]
 }
-export interface ImportProgress extends ImportReport { processed:number; total:number; batch:string; done:boolean }
+export interface ImportProgress extends ImportReport { operation:string;processed:number; total:number; batch:string; done:boolean }
+export const provisionApproval=z.strictObject({profile:uid,stamp:z.hash('sha256'),confirmed:z.literal(true)})
+export type ProvisionApproval=z.infer<typeof provisionApproval>
+export const applyImport=z.strictObject({stamp:uid,confirmed:z.literal(true),memory:importMemoryOptions.optional(),
+  provision:provisionApproval.optional()})
+export type ApplyImport=z.infer<typeof applyImport>
 export const exportOptions = z.strictObject({ projectId:uid, chats:z.array(uid).min(1).max(10000),
   materials:z.boolean(),memory:z.boolean() })
 export type ExportOptions = z.infer<typeof exportOptions>

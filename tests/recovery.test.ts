@@ -11,7 +11,7 @@ import { accept, activate, prepare, recover } from '../src/hub/handoff'
 import { persistResults,resultResource } from '../src/main/storage/results'
 import { Archives } from '../src/main/storage/archives'
 import { fileAccess,readChunks } from '../src/main/storage/importFiles'
-import { contentTypes } from '../src/core/archives'
+import { contentTypes,initialImportMemory } from '../src/core/archives'
 import { checksum,counts,history,snapshot } from '../src/hub/snapshot'
 import { deletionLedger,reserve,restore } from '../src/hub/restore'
 import { localLease,localOwner,sample,storagePlan,temporaryRoot } from './hubFixture'
@@ -291,7 +291,8 @@ test('Snapshots restore imported history, folders, Recovery links, attachment by
   const api=new Archives(store)
   const preview=await api.preview([dir],{projectId,alias:'Trial',linkLegacy:false,restore:false,
     content:contentTypes,organization:'folders'})
-  assert.equal(api.apply(preview.stamp,true).added,1)
+  const imported=api.apply(preview.stamp,true,8,{...initialImportMemory,provision:true})
+  assert.equal(imported.added,1)
   const chat=store.list().conversations.find(c=>c.title==='Weather record')!.id
   const summary={key:'d'.repeat(64),messageId:store.read(chat).messages[1]!.id,text:'Owner correction'}
   store.saveSummaries(chat,[summary])
@@ -304,12 +305,18 @@ test('Snapshots restore imported history, folders, Recovery links, attachment by
   const report=await restore(target,join(plan.destination,receipt.file),receipt.digest,identity)
   assert.equal(report.counts.import_blobs,1)
   assert.equal(report.counts.import_archive,1)
+  assert.equal(report.counts.import_operations,1)
   assert.equal(report.counts.context_summaries,1)
   assert.equal(readFileSync(target.file).includes(marker),false)
   assert.equal(store.forClient(client).readSummaries(chat,[summary.key]).get(summary.key),marker)
   activate(target,'standalone',workspace,true,{isolated:'I isolated the missing owner '+workspace})
   const restored=target.open('standalone')
   const {conversation,messages}=restored.read(chat)
+  assert.equal(db.prepare('SELECT state FROM import_operations WHERE id=?').get(imported.operation)?.state,'review')
+  const copy=restored.library.db.prepare('SELECT state,memoryOptions FROM import_operations WHERE id=?').get(imported.operation)
+  assert.equal(copy?.state,'closed')
+  assert.equal(copy?.memoryOptions,null)
+  assert.equal(restored.library.db.prepare('SELECT count(*) n FROM import_history WHERE textImportId=?').get(imported.operation)!.n,2)
   assert.equal(restored.readSummaries(chat,[summary.key]).get(summary.key),summary.text)
   assert.deepEqual(messages,store.read(chat).messages)
   assert.equal(conversation.selectedId,messages[1]!.id)
@@ -357,11 +364,13 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
   const header=JSON.parse(clear.subarray(0,split).toString())
   const source=join(temporaryRoot(t),archiveFile)
   writeFileSync(source,clear.subarray(split+1))
-  for(const schema of [15,14,13,12,11,10]){
+  for(const schema of [16,15,14,13,12,11,10]){
     let before
     {
       using legacy=new DatabaseSync(source)
-      legacy.exec(schema===15?
+      legacy.exec(schema===16?
+        `DROP INDEX import_text; ALTER TABLE import_history DROP COLUMN textImportId;
+        ALTER TABLE import_history DROP COLUMN transferBlock; DROP TABLE import_operations; PRAGMA user_version=16`:schema===15?
         'DROP TABLE memory_provisioner; DROP TABLE memory_layout; ALTER TABLE memory_connections DROP COLUMN readSources; PRAGMA user_version=15':schema===14?
         `DROP TABLE memory_sync_jobs; DROP TABLE memory_sync_runs; DROP TABLE memory_projections;
         DROP TABLE memory_bindings; DROP TABLE memory_connections; DROP TABLE memory_withdrawals;

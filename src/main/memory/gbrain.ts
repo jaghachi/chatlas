@@ -378,7 +378,7 @@ export class GBrainMemory implements ExternalProvider {
 }
 
 const outcome=z.object({id:z.string().optional(),slug:optional,source_id:optional,status:optional,
-  superseded_fact_id:optional,expired:z.boolean().optional(),revision:optional,embedding_state:optional,
+  superseded_fact_id:optional,expired:z.boolean().optional(),revision:optional,embedding_state:optional,index_state:optional,
   skipped:optional,inserted:z.number().optional(),held:z.boolean().optional()})
 function receipt(r:McpResult,w:Write,source:string):Receipt{
   const row=outcome.extend({request_id:optional,state:optional,retry_after_ms:z.number().nullish(),
@@ -404,7 +404,7 @@ function receipt(r:McpResult,w:Write,source:string):Receipt{
   }
   if(value.status==='created_or_updated'){
     check(value.slug && revision && (w.op==='receipt'||w.op==='page' && w.slug===value.slug),'memoryConflict')
-    return {state:'saved',id:value.slug,revision,index:value.embedding_state??undefined}
+    return {state:'saved',id:value.slug,revision,index:value.embedding_state??undefined,indexed:value.index_state==='indexed'}
   }
   check(value.id && ['inserted','duplicate','superseded'].includes(value.status??''),'memoryConflict')
   if(w.op==='remember' && w.replaces)check(value.status==='superseded' && value.superseded_fact_id===w.replaces,'memoryConflict')

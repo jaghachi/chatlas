@@ -4,11 +4,11 @@ import type { Issue } from '../../core/contracts'
 import type { MemoryResult } from '../../core/memory'
 import type { SQLiteStore } from '../storage'
 import { fingerprint } from '../storage/library'
-import { activeChat, hiddenEvidence, loadPayload, projection, queueWithdrawal, replacingSummary, suppress, validSources, wasWithdrawn, withdrawProjection,
+import { activeChat, hiddenEvidence, importConflict, loadPayload, projection, queueWithdrawal, replacingSummary, suppress, validSources, wasWithdrawn, withdrawProjection,
   type Job, type Meta, type Projection, type SourceKind } from '../storage/memorySync'
 import type { Mutation, Receipt } from './provider'
 import type { MemorySettingsStore } from './settings'
-import { bindings,liveBinding } from '../storage/memoryScope'
+import { bindings,importAuthority,liveBinding } from '../storage/memoryScope'
 import type { GBrainMemory } from './gbrain'
 
 interface Manual {
@@ -19,7 +19,7 @@ interface Manual {
 const keyOf=(job:Pick<Job,'connection'|'localId'>)=>job.connection+'/'+job.localId
 const sourceKey=(j:Job)=>({chat:j.chat,project:j.project,localId:j.localId,kind:j.kind as SourceKind})
 const statusOf=(r:Receipt)=>r.state==='duplicate'?'duplicate':r.state==='review'?'review':
-  r.state==='skipped'?'skipped':r.state==='withdrawn'?'withdrawn':r.index==='embedded'?'indexed':'committed'
+  r.state==='skipped'?'skipped':r.state==='withdrawn'?'withdrawn':r.indexed?'indexed':r.index==='embedded'?'embedded':'committed'
 
 // One worker per workspace lease. A lease change can leave an ambiguous HTTP
 // outcome. Reconcile the original request ID before considering another write.
@@ -43,6 +43,15 @@ export class MemorySync {
   private permitted(job:Job){
     if(this.closed || !this.settings.ready(job.connection))return false
     const meta:Meta=JSON.parse(job.metadata)
+    if(meta.importId){
+      if(!job.run||job.kind!=='message')return false
+      const run=this.db.prepare(`SELECT state,policy FROM memory_sync_runs WHERE id=? AND project=? AND connection=?
+        AND json_extract(summary,'$.importId')=?`).get(job.run,job.project,job.connection,meta.importId)
+      const authority=importAuthority(this.db,job.project,job.connection)
+      // Pausing/cancelling stops writes. A previously sent request may still
+      // need its receipt checked on the original, still-authorized source.
+      return !!run&&!!authority&&(job.state==='verify'||run.state==='running'&&run.policy===authority)
+    }
     if(!liveBinding(this.db,job.project,job.connection) && !(job.kind==='withdraw'&&meta.privacy))return false
     if(meta.automatic && job.state!=='verify'){
       const {rule}=bindings(this.db,job.project)
@@ -60,6 +69,12 @@ export class MemorySync {
   async tick(){
     if(this.closed)return
     const jobs:Promise<unknown>[]=[]
+    for(const run of this.db.prepare(`SELECT id,project,connection,policy FROM memory_sync_runs
+      WHERE state='running' AND json_extract(summary,'$.importId') IS NOT NULL`).all()){
+      const connection=String(run.connection)
+      if(!this.settings.ready(connection)||run.policy!==importAuthority(this.db,String(run.project),connection))
+        this.db.prepare("UPDATE memory_sync_runs SET state='paused' WHERE id=?").run(run.id!)
+    }
     if(!this.db.prepare("SELECT 1 FROM memory_sync_jobs WHERE state IN ('pending','verify') AND nextAt<=? LIMIT 1").get(Date.now())){
       this.finishRuns()
       this.schedule()
@@ -167,6 +182,9 @@ export class MemorySync {
     }finally{this.running.delete(key)}
   }
   private command(j:Job,meta:Meta):Mutation|undefined {
+    if(meta.importId&&(!this.db.prepare(`SELECT 1 FROM import_history WHERE textImportId=? AND messageId=?
+      AND transferBlock IS NULL`).get(meta.importId,j.localId)||projection(this.db,j.connection,j.localId)||
+      importConflict(this.db,j.connection,j.chat,j.localId,j.id)))return
     if(j.kind==='withdraw'){
       check(meta.remoteId,'storage')
       if(meta.incoming && (!activeChat(this.db,j.chat,j.project) ||
@@ -233,6 +251,10 @@ export class MemorySync {
     const state=this.job(j.id)?.state
     if(state==='cancelled'||state==='skipped')return
     const issue=publicIssue(error,'memoryUnavailable')
+    if(!sent&&j.run&&this.db.prepare("SELECT 1 FROM memory_sync_runs WHERE id=? AND state='cancelled'").get(j.run)){
+      this.set(j.id,'cancelled')
+      return
+    }
     if(sent)this.db.prepare("UPDATE memory_sync_jobs SET metadata=json_set(metadata,'$.uncertain',1) WHERE id=?").run(j.id)
     if(issue==='memoryReceiptMissing'){
       // Retry reproducible writes only, with the same payload and request ID.
@@ -275,7 +297,7 @@ export class MemorySync {
           const owned=+(result.state!=='duplicate')
           const record:Projection={connection:j.connection,localId:j.localId,chat:j.chat,project:j.project,kind:j.kind,
             remoteId:id,revision:result.revision??'',hash:j.hash,remoteHash:meta.outboundHash??j.hash,owned,
-            transferred:+!!meta.transfer,state:'active',metadata:JSON.stringify({...meta,index:result.index})}
+            transferred:+!!meta.transfer,state:'active',metadata:JSON.stringify({...meta,index:result.index,indexed:result.indexed})}
           db.prepare(`INSERT OR REPLACE INTO memory_projections(connection,localId,chat,project,kind,remoteId,revision,hash,
             remoteHash,owned,transferred,state,metadata) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(record.connection,record.localId,
             record.chat,record.project,record.kind,record.remoteId,record.revision,record.hash,record.remoteHash,record.owned,

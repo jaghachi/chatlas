@@ -5,9 +5,12 @@ import { unassigned } from '../../core/library'
 import type { HistoryScope, MemoryAdmin, PathTip, RecordQuery, SyncRun, SyncSummary, TransferPage } from '../../core/memory'
 import { check } from '../../core/errors'
 import type { SQLiteStore } from '../storage'
-import { activeChat, enqueue, hiddenEvidence, loadPayload, projection, unavailable, type Job, type Projection, type SourceKind } from '../storage/memorySync'
+import { activeChat, enqueue, importConflict, hiddenEvidence, loadPayload, projection, unavailable, type Job, type Projection, type SourceKind } from '../storage/memorySync'
 import { fingerprint } from '../storage/library'
-import { bindings,liveBinding } from '../storage/memoryScope'
+import { bindings,liveBinding,importAuthority } from '../storage/memoryScope'
+import type { ImportMemoryOptions } from '../../core/archives'
+import { importChats,importMembers } from '../storage/importScope'
+import { hiddenMessage } from '../storage/memoryLineage'
 
 const counts=(db:DatabaseSync,run:string)=>Object.fromEntries(db.prepare(
   'SELECT state,count(*) AS n FROM memory_sync_jobs WHERE run=? GROUP BY state').all(run).map(r=>[String(r.state),Number(r.n)]))
@@ -15,12 +18,23 @@ function policy(db:DatabaseSync,project:string){
   const {rule,version}=bindings(db,project)
   return fingerprint([version,rule.connection,db.prepare('SELECT revision FROM projects WHERE id=?').get(project)])
 }
-export function syncRuns(db:DatabaseSync):SyncRun[]{
-  return db.prepare(`SELECT * FROM memory_sync_runs WHERE state NOT IN ('building','complete','cancelled') OR id IN
-    (SELECT id FROM memory_sync_runs WHERE state IN ('complete','cancelled') ORDER BY createdAt DESC LIMIT 50)
-    ORDER BY createdAt DESC`).all()
+export function syncRuns(db:DatabaseSync,operation?:string):SyncRun[]{
+  const rows=operation?db.prepare(`SELECT * FROM memory_sync_runs WHERE state!='building'
+    AND json_extract(summary,'$.importId')=? ORDER BY createdAt DESC`).all(operation):
+    db.prepare(`SELECT * FROM memory_sync_runs WHERE
+      (state!='preview' OR json_extract(summary,'$.importId') IS NULL) AND
+      (state NOT IN ('building','complete','cancelled') OR id IN
+      (SELECT id FROM memory_sync_runs WHERE state IN ('complete','cancelled') ORDER BY createdAt DESC LIMIT 50))
+      ORDER BY createdAt DESC`).all()
+  return rows
     .map(r=>({id:String(r.id),project:String(r.project),connection:String(r.connection),createdAt:Number(r.createdAt),
-      summary:JSON.parse(String(r.summary)),state:String(r.state),counts:counts(db,String(r.id))}))
+      summary:JSON.parse(String(r.summary)),state:String(r.state),counts:counts(db,String(r.id)),
+      ...(operation&&r.state!=='preview'&&{
+        submitted:Number(db.prepare("SELECT count(*) n FROM memory_sync_jobs WHERE run=? AND json_extract(metadata,'$.outboundHash') IS NOT NULL")
+          .get(r.id!)!.n),
+        problems:db.prepare('SELECT issue,count(*) count FROM memory_sync_jobs WHERE run=? AND issue IS NOT NULL GROUP BY issue')
+          .all(r.id!) as unknown as SyncRun['problems']
+      })}))
 }
 
 interface Node {id:string;parentId:string|null;role:string;status:string;ordinal:number}
@@ -43,11 +57,59 @@ function tree(db:DatabaseSync,chat:string){
   }
   return {nodes,leaves,byId,path}
 }
-export function pathTips(db:DatabaseSync,project:string,chat:string):PathTip[] {
+// Evaluate the whole tree before intersecting it with this import's delta.
+// An older parent may establish ancestry without itself becoming an upload.
+export function importPath(db:DatabaseSync,operation:string,project:string,chat:string,options:ImportMemoryOptions,choice?:string){
+  const record=activeChat(db,chat,project)
+  if(!record)return
+  const t=tree(db,chat),members=importMembers(db,operation,chat)
+  const main=record.classified&&record.mainId?String(record.mainId):undefined
+  const leaf=options.unambiguous&&t.leaves.length===1?t.leaves[0]:undefined
+  const tip=main??choice??(leaf?.role==='assistant'?leaf.id:undefined)
+  const path=tip&&!unavailable(db,tip)&&!hiddenMessage(db,chat,tip)&&t.byId.get(tip)?.role==='assistant'?t.path(tip):new Set<string>()
+  if(path.size&&db.prepare(`SELECT 1 FROM import_history h JOIN messages m ON m.id=h.messageId
+    WHERE m.conversationId=? AND h.transferBlock='unfinished'
+    AND m.id IN (SELECT value FROM json_each(?))`).get(chat,JSON.stringify([...path])))path.clear()
+  const allowed=(id:string)=>members.has(id)&&!members.get(id)&&path.has(id)&&
+    (t.byId.get(id)?.role==='assistant'?options.assistants:t.byId.get(id)?.role==='user'&&options.users)
+  return {members,main,tip,path,allowed,proposed:!!(!main&&!choice&&path.size)}
+}
+
+export async function eligibleImport(db:DatabaseSync,operation:string,project:string,options:ImportMemoryOptions,
+  choices:Map<string,string>,guard:()=>void){
+  let after=''
+  for(;;){
+    guard()
+    const rows=importChats(db,operation,project,after)
+    if(!rows.length)return
+    for(const row of rows){
+      const chat=after=String(row.id)
+      const matches=()=>{
+        const entry=importPath(db,operation,project,chat,options,choices.get(chat))
+        if(!entry)return false
+        for(const localId of entry.members.keys()){
+          if(entry.allowed(localId)&&!importConflict(db,null,chat,localId)&&
+            loadPayload(db,{project,chat,localId,kind:'message'},{format:2},entry.path))return true
+        }
+        return false
+      }
+      if(matches())return matches
+    }
+    await idle()
+  }
+}
+
+interface ImportSelection {
+  operation:string;review:string;options:ImportMemoryOptions;choices:Map<string,string>
+  paths:Map<string,string>;signal:AbortSignal
+}
+export function pathTips(db:DatabaseSync,project:string,chat:string,offset=0):PathTip[] {
   check(activeChat(db,chat,project),'restricted')
   const t=tree(db,chat)
   const text=db.prepare('SELECT substr(text,1,180) AS text FROM messages WHERE id=?')
-  return t.nodes.filter(n=>n.role==='assistant' && n.status==='completed' && !unavailable(db,n.id)).reverse().slice(0,500)
+  const unfinished=db.prepare("SELECT 1 FROM import_history WHERE messageId=? AND transferBlock='unfinished'")
+  return t.nodes.filter(n=>n.role==='assistant' && n.status==='completed' && !unavailable(db,n.id)&&
+    !hiddenMessage(db,chat,n.id)&&!unfinished.get(n.id)).reverse().slice(offset,offset+50)
     .map(n=>({id:n.id,ordinal:n.ordinal,excerpt:String(text.get(n.id)?.text??''),messages:t.path(n.id).size}))
 }
 
@@ -96,7 +158,7 @@ export class HistoryMigration {
         ...(valid && {payload:JSON.stringify(data.mutation,null,2)})}
     })}
   }
-  async analyze(scope:HistoryScope,inBatch=false){
+  async analyze(scope:HistoryScope,inBatch=false,selection?:ImportSelection){
     const db=this.db
     const {project}=scope
     const connection=bindings(db,project).rule.connection
@@ -104,20 +166,25 @@ export class HistoryMigration {
     check(!this.scanning && (inBatch||!this.batch),'busy')
     const id=randomUUID(),version=policy(db,project)
     const summary:SyncSummary={selected:0,eligible:0,messages:0,memories:0,summaries:0,bytes:0,unchanged:0,skipped:{},ambiguous:[],proposed:0}
+    if(selection)Object.assign(summary,{importId:selection.operation,review:selection.review,users:0,assistants:0})
     const skip=(reason:string)=>{summary.skipped[reason]=(summary.skipped[reason]??0)+1}
     const filter=scope.chats.length?JSON.stringify([...new Set(scope.chats)]):null
     const page=db.prepare(`SELECT id FROM conversations WHERE projectId=? AND id>? AND
       (? IS NULL OR id IN (SELECT value FROM json_each(?))) ORDER BY id LIMIT 40`)
     const controller=new AbortController()
     this.scanning={project,scanned:0,controller}
+    const abort=()=>controller.abort()
+    selection?.signal.addEventListener('abort',abort,{once:true})
     let after=''
     try{
-      db.prepare("DELETE FROM memory_sync_runs WHERE project=? AND state IN ('preview','building')").run(project)
-      db.prepare("INSERT INTO memory_sync_runs VALUES (?,?,?,'building',?,?,?)").run(id,project,connection,Date.now(),version,'{}')
+      if(!selection)db.prepare(`DELETE FROM memory_sync_runs WHERE project=? AND state IN ('preview','building')
+        AND json_extract(summary,'$.importId') IS NULL`).run(project)
+      db.prepare("INSERT INTO memory_sync_runs VALUES (?,?,?,'building',?,?,?)")
+        .run(id,project,connection,Date.now(),version,JSON.stringify(summary))
       for(;;){
         check(!controller.signal.aborted,'memoryCancelled')
         check(version===policy(db,project),'changed')
-        const rows=page.all(project,after,filter,filter)
+        const rows=selection?importChats(db,selection.operation,project,after):page.all(project,after,filter,filter)
         if(!rows.length)break
         for(const row of rows){
           check(!controller.signal.aborted,'memoryCancelled')
@@ -126,28 +193,44 @@ export class HistoryMigration {
           this.scanning.scanned=++summary.selected
           const record=activeChat(db,chat,project)
           if(!record){skip('Archived or trashed');continue}
-          const t=tree(db,chat)
-          const main=record.classified && record.mainId ? String(record.mainId):undefined
-          let tip=main||scope.paths[chat]
-          if(!tip && scope.unambiguous && t.leaves.length===1 && t.leaves[0]!.role==='assistant'){
-            tip=t.leaves[0]!.id
-            summary.proposed++
-          }
-          const path=tip && !unavailable(db,tip) && t.byId.get(tip)?.role==='assistant'?t.path(tip):new Set<string>()
-          if((scope.messages||scope.summaries) && !path.size){
-            summary.ambiguous.push(chat)
-            skip('Needs a completed path')
-          }
           const jobs:{localId:string;kind:SourceKind;personal?:boolean}[]=[]
-          if(scope.messages)for(const localId of path){
-            if(t.byId.get(localId)?.role==='assistant'&&!scope.assistants){skip('Assistant evidence off');continue}
-            jobs.push({localId,kind:'message'})
+          let main:string|undefined,tip:string|undefined,path:Set<string>
+          if(selection){
+            const {operation,options,choices,paths}=selection
+            const entry=importPath(db,operation,project,chat,options,choices.get(chat))!
+            main=entry.main;tip=entry.tip;path=entry.path
+            if(!main&&(!path.size||choices.has(chat)))paths.set(chat,project)
+            if(entry.proposed)summary.proposed++
+            if(!path.size){skip(main?'Incomplete main path':'Needs a completed path');continue}
+            for(const [localId,blocked] of entry.members){
+              if(blocked){skip(blocked==='restored'?'Restored after deletion':'Unfinished reply');continue}
+              if(!path.has(localId)){skip('Outside chosen path');continue}
+              if(!entry.allowed(localId)){skip('Role excluded');continue}
+              jobs.push({localId,kind:'message'})
+            }
+          }else{
+            const t=tree(db,chat)
+            main=record.classified && record.mainId ? String(record.mainId):undefined
+            tip=main||scope.paths[chat]
+            if(!tip && scope.unambiguous && t.leaves.length===1 && t.leaves[0]!.role==='assistant'){
+              tip=t.leaves[0]!.id
+              summary.proposed++
+            }
+            path=tip && !unavailable(db,tip) && t.byId.get(tip)?.role==='assistant'?t.path(tip):new Set<string>()
+            if((scope.messages||scope.summaries) && !path.size){
+              summary.ambiguous.push(chat)
+              skip('Needs a completed path')
+            }
+            if(scope.messages)for(const localId of path){
+              if(t.byId.get(localId)?.role==='assistant'&&!scope.assistants){skip('Assistant evidence off');continue}
+              jobs.push({localId,kind:'message'})
+            }
           }
-          if(scope.summaries && path.size)for(const card of db.prepare(`SELECT s.id FROM search_items s JOIN card_revisions c
+          if(!selection && scope.summaries && path.size)for(const card of db.prepare(`SELECT s.id FROM search_items s JOIN card_revisions c
             ON c.cardId=s.id AND c.revision=s.revision AND c.conversationId=s.conversationId
             WHERE s.conversationId=? AND s.kind='material' AND json_extract(c.data,'$.kind')='summary'`).all(chat))
             jobs.push({localId:String(card.id),kind:'summary'})
-          if(scope.memories)for(const m of db.prepare("SELECT id,scope FROM memory WHERE conversationId=? AND status='accepted'").all(chat)){
+          if(!selection && scope.memories)for(const m of db.prepare("SELECT id,scope FROM memory WHERE conversationId=? AND status='accepted'").all(chat)){
             if(m.scope==='personal' && project!==unassigned){skip('Personal memories require a separate Personal transfer');continue}
             jobs.push({localId:String(m.id),kind:'memory',personal:m.scope==='personal'})
           }
@@ -158,11 +241,26 @@ export class HistoryMigration {
                 const prior=item.kind!=='memory'?projection(db,connection,item.localId):undefined
                 const format=!prior||JSON.parse(prior.metadata).format===2?2:undefined
                 const payload=loadPayload(db,{chat,project,...item},item.kind==='memory'?{transfer:true,personal:item.personal}:
-                  {approvedTip:main?undefined:tip,format},path)
+                  {approvedTip:main?undefined:tip,format,...(selection&&{importId:selection.operation})},path)
                 if(!payload){skip('Unavailable, restricted or unsupported');continue}
                 if((scope.since!==undefined && (payload.date===undefined || payload.date<scope.since))||
                   (scope.until!==undefined && (payload.date===undefined || payload.date>scope.until))){skip('Outside dates or undated');continue}
-                if(!enqueue(db,connection,payload,id)){summary.unchanged++;continue}
+                const conflict=selection&&importConflict(db,connection,chat,item.localId)
+                if(conflict){skip(conflict);continue}
+                if(selection&&prior){
+                  if(prior.state==='active'&&prior.hash===payload.hash)summary.unchanged++
+                  else skip('Existing synchronization record')
+                  continue
+                }
+                if(!enqueue(db,connection,payload,id)){
+                  if(selection)skip('Already queued or restricted')
+                  else summary.unchanged++
+                  continue
+                }
+                if(selection){
+                  if(payload.meta.message?.role==='assistant')summary.assistants!++
+                  else summary.users!++
+                }
                 summary[item.kind==='message'?'messages':item.kind==='summary'?'summaries':'memories']++
                 summary.bytes+=payload.bytes
                 eligible=true
@@ -175,10 +273,13 @@ export class HistoryMigration {
         }
         await idle()
       }
+      check(!controller.signal.aborted,'memoryCancelled')
       check(version===policy(db,project),'changed')
       db.prepare("UPDATE memory_sync_runs SET state='preview',summary=? WHERE id=?").run(JSON.stringify(summary),id)
-      return syncRuns(db).find(r=>r.id===id)!
+      return {id,project,connection,createdAt:Number(db.prepare('SELECT createdAt FROM memory_sync_runs WHERE id=?').get(id)!.createdAt),
+        state:'preview',summary,counts:counts(db,id)} as SyncRun
     }finally{
+      selection?.signal.removeEventListener('abort',abort)
       this.scanning=undefined
       if(db.isOpen)db.prepare("DELETE FROM memory_sync_runs WHERE id=? AND state='building'").run(id)
     }
@@ -187,15 +288,22 @@ export class HistoryMigration {
   change({id,action}:Extract<MemoryAdmin,{op:'run'}>){
     this.changeRuns([id],action)
   }
-  changeRuns(ids:string[],action:Extract<MemoryAdmin,{op:'run'}>['action']){
+  changeRuns(ids:string[],action:Extract<MemoryAdmin,{op:'run'}>['action'],approval?:{operation:string;review:string}){
     check(ids.length,'invalid')
     this.store.atomic(db=>{
       for(const id of ids){
       const row=db.prepare('SELECT * FROM memory_sync_runs WHERE id=?').get(id)
       check(row,'changed')
       const state=String(row.state)
+      const summary:SyncSummary=JSON.parse(String(row.summary))
+      if(action==='start'&&(summary.importId||approval)){
+        check(approval&&summary.importId===approval.operation&&summary.review===approval.review&&
+          bindings(db,String(row.project)).rule.connection===row.connection,'memoryScope')
+      }
       if(action==='cancel'){
-        db.prepare("UPDATE memory_sync_jobs SET state='cancelled' WHERE run=? AND state IN ('preview','pending','failed','conflict')").run(id)
+        if(summary.importId)db.prepare(`UPDATE memory_sync_jobs SET state='verify',nextAt=0 WHERE run=?
+          AND state IN ('failed','conflict') AND json_extract(metadata,'$.uncertain')`).run(id)
+        db.prepare("UPDATE memory_sync_jobs SET state='cancelled',issue=NULL WHERE run=? AND state IN ('preview','pending','failed','conflict')").run(id)
         db.prepare("UPDATE memory_sync_runs SET state='cancelled' WHERE id=?").run(id)
         continue
       }
@@ -213,6 +321,12 @@ export class HistoryMigration {
         db.prepare(`UPDATE memory_sync_jobs SET state=CASE WHEN json_extract(metadata,'$.uncertain')
           THEN 'verify' ELSE 'pending' END,nextAt=0,attempts=0,issue=NULL WHERE run=? AND state='failed'`).run(id)
       }else check(state==='paused','changed')
+      if(summary.importId){
+        const authority=importAuthority(db,String(row.project),String(row.connection))
+        check(authority,'memoryScope')
+        check(action!=='retry'||state!=='paused','changed')
+        db.prepare('UPDATE memory_sync_runs SET policy=? WHERE id=?').run(authority,id)
+      }
       db.prepare("UPDATE memory_sync_runs SET state='running' WHERE id=?").run(id)
       }
     })

@@ -1,5 +1,6 @@
 import { browserAction } from '../../core/browser'
-import { memoryAction,memoryAdmin,memoryBrowse,memoryRecords,pathInput } from '../../core/memory'
+import { importMemoryAction } from '../../core/importMemory'
+import { memoryAction,memoryAdmin,memoryBrowse,memoryCredential,memoryRecords,pathInput } from '../../core/memory'
 import { resultAction } from '../../core/results'
 import { settingsAction,nodeSettings } from '../../core/routing'
 import { reviewAction } from '../../core/reviews'
@@ -9,7 +10,7 @@ import { targetSettings,tuningInput,versionRef,definitionChange,findDefinitions,
 import { exportStyles,importStyles } from '../../core/prompts'
 import { agentUse } from '../../core/agents'
 import { toolAdmin,toolQuery,manualCall,toolCard } from '../../core/tools'
-import { importOptions,importTitleQuery,exportOptions,importResource,recoveryQuery } from '../../core/archives'
+import { applyImport,importOptions,importTitleQuery,exportOptions,importResource,recoveryQuery } from '../../core/archives'
 import { recallOptions,memoryEdit,projectEdit,searchInput,confirmRemoval,confirmTrash } from '../../core/library'
 import { transferInput } from '../../core/graph'
 import { replayInput } from '../../core/graph'
@@ -82,7 +83,7 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'cancelRefresh': return check(uid.safeParse(value).success)
     case 'recoverRefresh': return check(uid.safeParse(value).success)
     case 'transfer': return check(transferInput.safeParse(value).success)
-    case 'applyImport': return check(z.strictObject({ stamp:uid,confirmed:z.literal(true) }).safeParse(value).success)
+    case 'applyImport': return check(applyImport.safeParse(value).success)
     case 'reviseImport': return check(z.strictObject({stamp:uid,options:importOptions}).safeParse(value).success)
     case 'importTitles':return check(importTitleQuery.safeParse(value).success)
     case 'importActivity':return check(value===undefined||uuid(value))
@@ -97,6 +98,8 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'project': return check(projectEdit.safeParse(value).success)
     case 'memory': return check(memoryEdit.safeParse(value).success)
     case 'memoryAdmin': return check(memoryAdmin.safeParse(value).success)
+    case 'importMemory': return check(importMemoryAction.safeParse(value).success)
+    case 'memoryCredential': return check(memoryCredential.safeParse(value).success)
     case 'memoryBrowse': return check(memoryBrowse.safeParse(value).success)
     case 'memoryAction': return check(memoryAction.safeParse(value).success)
     case 'memoryPaths': return check(pathInput.safeParse(value).success)

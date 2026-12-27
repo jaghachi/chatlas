@@ -47,7 +47,7 @@ export class ImportRoutes {
     item.count++
     this.groups.set(item.key,item)
   }
-  plan(db:DatabaseSync,namespace:string,preview:ImportPreview) {
+  plan(db:DatabaseSync,namespace:string,preview:ImportPreview,resumedGroups?:Set<string>) {
     const choices=new Map(this.options.groups?.map(c=>[c.key,c]))
     check(choices.size===(this.options.groups?.length??0)&&[...choices.keys()].every(k=>this.groups.has(k)),'staleImport')
     const projectNames=new Set(this.projects.map(p=>p.name.toLowerCase()))
@@ -66,7 +66,8 @@ export class ImportRoutes {
       this.options.reviewDefault??'folders':this.options.organization
     for(const item of groups.sort((a,b)=>priority(a)-priority(b))) {
       const existing=saved.get(namespace,item.key)
-      const choice=choices.get(item.key)
+      const requested=choices.get(item.key)
+      const choice=existing&&resumedGroups?.has(item.key)&&requested?.action!=='skip'?undefined:requested
       const previous=existing?.folderId?'existingFolder':existing?.mode==='unfiled'?'unfiled':'existingProject'
       const action=choice?.action??(existing?previous:method==='folders'?'folder':method==='projects'?'project':'unfiled')
       const target=choice?.target??(existing?String(existing.folderId??existing.projectId):undefined)
@@ -129,7 +130,7 @@ export class ImportRoutes {
   }
   route(group:string) {return this.routes.get(group)??this.home}
   destination(plan:Plan,preview:ImportPreview) {
-    if(plan.blocked||(!plan.nodes.length&&!plan.rejected.length&&!plan.enrich.length&&!plan.files.length&&
+    if(plan.blocked||(!plan.nodes.length&&!plan.rejected.length&&!plan.enrich.length&&!plan.completed.length&&!plan.files.length&&
       (plan.existing||!preview.portable)))return
     if(plan.existing)preview.updatedChats++
     else preview.newChats++

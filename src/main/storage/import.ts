@@ -14,7 +14,8 @@ type Incoming = Candidate & { id:string; parentId:string|null; role:Role }
 export type Plan = {
   chat:Omit<Collection,'nodes'|'conflicts'>; source:string; namespace:string; existing:boolean; id:string; ordinal:number; nodes:Incoming[]
   rejected:Candidate[]; map:Map<string,string>; selected:string|null; blocked:boolean; restore:boolean; projectId:string
-  files:{message:string;ref:FileRef;previous?:string}[]; enrich:{id:string;kind:MessageKind;text:string}[]
+  files:{message:string;ref:FileRef;previous?:string}[]; enrich:{id:string;kind:MessageKind;text:string;unfinished?:boolean}[]
+  completed:string[]
 }
 export function emptyPreview(stamp:string,batch:string):ImportPreview {
   return {stamp,batch,conversations:0,fresh:0,duplicate:0,changed:0,unsupported:0,uncertain:0,blocked:0,
@@ -38,7 +39,7 @@ function selectedNode(node:Candidate,types:Set<ContentType>,portable:boolean) {
   const kind:MessageKind=files.some(f=>f.state!=='skipped')?'attachment':'omitted'
   return {...node,kind,text:'',files}
 }
-type Known={id:string;role:Role;fingerprint:string;parentId:string|null;text:string;kind:MessageKind}
+type Known={id:string;role:Role;fingerprint:string;parentId:string|null;text:string;kind:MessageKind;unfinished:boolean}
 type Link={id:string;visible:string|null}
 export function planChat(db:DatabaseSync,chat:Collection,options:ImportOptions,preview:ImportPreview,format='chatgpt'):Plan {
   const namespace=namespaceOf(format,options.alias)
@@ -52,18 +53,19 @@ export function planChat(db:DatabaseSync,chat:Collection,options:ImportOptions,p
   const blocked=!!((deleted&&!options.restore)||(prior&&(prior.projectId!==options.projectId||ownership(db,id).state==='trash')))
   const {nodes,conflicts,...header}=chat
   const result:Plan={chat:header,source,namespace,existing:!!prior,id,ordinal:Number(prior?.nextOrdinal??1),nodes:[],
-    rejected:[],map:new Map(),selected:null,blocked,restore:options.restore,projectId:options.projectId,files:[],enrich:[]}
+    rejected:[],map:new Map(),selected:null,blocked,restore:options.restore,projectId:options.projectId,files:[],enrich:[],completed:[]}
   preview.conversations++
   if(chat.archived)preview.archivedChats++
   if(blocked){preview.blocked++;return result}
   if(chat.uncertain)preview.uncertain++
   const types=new Set(preview.portable?contentTypes:options.content??defaultTypes)
   const known=new Map<string,Known>()
-  if(prior)for(const row of db.prepare(`SELECT n.source,n.messageId,m.role,m.parentId,m.text,i.fingerprint,h.kind FROM imported_nodes n
+  if(prior)for(const row of db.prepare(`SELECT n.source,n.messageId,m.role,m.parentId,m.text,i.fingerprint,h.kind,h.transferBlock FROM imported_nodes n
     JOIN messages m ON m.id=n.messageId LEFT JOIN import_meta i ON i.messageId=m.id
     LEFT JOIN import_history h ON h.messageId=m.id WHERE n.conversationId=?`).all(id)) {
     known.set(String(row.source),{id:String(row.messageId),role:row.role as Role,fingerprint:String(row.fingerprint??''),
-      kind:(row.kind??'text') as MessageKind,text:String(row.text),parentId:row.parentId?String(row.parentId):null})
+      kind:(row.kind??'text') as MessageKind,text:String(row.text),parentId:row.parentId?String(row.parentId):null,
+      unfinished:row.transferBlock==='unfinished'})
     result.map.set(String(row.source),String(row.messageId))
   }
   const oldFiles=new Map(db.prepare(`SELECT f.messageId,f.source,f.state FROM import_files f JOIN messages m ON m.id=f.messageId
@@ -124,8 +126,9 @@ export function planChat(db:DatabaseSync,chat:Collection,options:ImportOptions,p
         const messageId=old?.id??randomUUID()
         let kind=n.kind
         if(old) {
+          if(old.unfinished&&n.unfinished===false)result.completed.push(messageId)
           if((old.kind==='omitted'&&kind!=='omitted')||(old.kind==='attachment'&&n.text)) {
-            result.enrich.push({id:messageId,kind,text:n.text})
+            result.enrich.push({id:messageId,kind,text:n.text,unfinished:n.unfinished})
             preview.enrichments++
           } else { kind=old.kind; if(kind!=='omitted')preview.duplicate++ }
         } else {
@@ -166,22 +169,25 @@ export function planChat(db:DatabaseSync,chat:Collection,options:ImportOptions,p
   return result
 }
 
-export function applyPlan(db:DatabaseSync,plan:Plan,allowEmpty=false,batch='') :ImportReport {
+export function applyPlan(db:DatabaseSync,plan:Plan,allowEmpty=false,batch='',operation?:string) :ImportReport {
   const {id,chat,source,existing,nodes,rejected,selected,projectId}=plan
   const result={added:0,updated:0,skipped:0,omitted:rejected.length}
-  if(plan.blocked||(!nodes.length&&!rejected.length&&!plan.enrich.length&&!plan.files.length&&(!allowEmpty||existing))) {
+  if(plan.blocked||(!nodes.length&&!rejected.length&&!plan.enrich.length&&!plan.completed.length&&!plan.files.length&&(!allowEmpty||existing))) {
     result.skipped++
     return result
   }
   const current=db.prepare('SELECT id,nextOrdinal,projectId FROM conversations WHERE source=?').get(source)
   check(existing?current?.id===id&&current.nextOrdinal===plan.ordinal&&current.projectId===projectId&&
     ownership(db,id).state!=='trash':!current,'staleImport')
-  if(plan.restore)db.prepare('DELETE FROM erased_sources WHERE fingerprint=?').run(fingerprint(source))
-  else check(!db.prepare('SELECT 1 FROM erased_sources WHERE fingerprint=?').get(fingerprint(source)),'staleImport')
+  const restored=plan.restore&&!!db.prepare('DELETE FROM erased_sources WHERE fingerprint=?').run(fingerprint(source)).changes
+  if(!plan.restore)check(!db.prepare('SELECT 1 FROM erased_sources WHERE fingerprint=?').get(fingerprint(source)),'staleImport')
   const now=Date.now(),at=chat.at||now
   if(!existing)db.prepare(`INSERT INTO conversations(id,title,createdAt,updatedAt,source,importedArchive,importedProject,classified,projectId)
     VALUES (?,?,?,?,?,?,?,0,?)`).run(id,chat.title,at,chat.updated||at,source,Number(chat.archived),chat.project||null,projectId)
-  const mark=db.prepare('INSERT INTO import_history(messageId,provider,speaker,sourceParent,kind) VALUES (?,?,?,?,?)')
+  const mark=db.prepare(`INSERT INTO import_history(messageId,provider,speaker,sourceParent,kind,textImportId,transferBlock)
+    VALUES (?,?,?,?,?,?,?)`)
+  const membership=(n:{kind:MessageKind;text:string})=>
+    operation && n.text.trim() && (n.kind==='text'||n.kind==='transcripts')?operation:null
   const insert=db.prepare("INSERT INTO messages VALUES (?,?,?,?,?,?,'completed',?,?)")
   const link=db.prepare('INSERT INTO imported_nodes VALUES (?,?,?,?)')
   const meta=db.prepare('INSERT INTO import_meta VALUES (?,?,?,?,?)')
@@ -200,16 +206,23 @@ export function applyPlan(db:DatabaseSync,plan:Plan,allowEmpty=false,batch='') :
     ?'https://chatgpt.com/c/'+chat.key:null
   for(const n of nodes) {
     const instant=n.at||at
-    mark.run(n.id,chat.provider,n.speaker,n.parent||null,n.kind)
+    mark.run(n.id,chat.provider,n.speaker,n.parent||null,n.kind,membership(n),restored?'restored':n.unfinished?'unfinished':null)
     insert.run(n.id,id,n.parentId,n.role,n.text,order++,instant,n.updated||instant)
     link.run(id,n.key,n.id,n.role==='assistant'?n.model||'Imported':null)
     meta.run(n.id,Number(!n.at),n.fingerprint,plan.namespace,external)
     if(existing&&n.kind!=='omitted')reconnect(n.id,n.key,n.fingerprint,n.text)
   }
+  // A later export can confirm an identical answer completed. Preserve the
+  // original message and import membership, including any deletion block.
+  for(const message of plan.completed)
+    check(db.prepare("UPDATE import_history SET transferBlock=NULL WHERE messageId=? AND transferBlock='unfinished'")
+      .run(message).changes,'staleImport')
   for(const e of plan.enrich) {
     check(!db.prepare('SELECT 1 FROM restricted_items WHERE id=?').get(e.id),'restricted')
     if(e.text)check(db.prepare("UPDATE messages SET text=? WHERE id=? AND conversationId=? AND text=''").run(e.text,e.id,id).changes,'staleImport')
-    check(db.prepare("UPDATE import_history SET kind=? WHERE messageId=? AND kind IN ('omitted','attachment')").run(e.kind,e.id).changes,'staleImport')
+    check(db.prepare(`UPDATE import_history SET kind=?,textImportId=coalesce(textImportId,?),
+      transferBlock=coalesce(transferBlock,?) WHERE messageId=? AND kind IN ('omitted','attachment')`)
+      .run(e.kind,membership(e),e.unfinished?'unfinished':null,e.id).changes,'staleImport')
     if(e.text) {
       const n=db.prepare('SELECT n.source,i.fingerprint FROM imported_nodes n JOIN import_meta i ON i.messageId=n.messageId WHERE n.messageId=?').get(e.id)
       if(n)reconnect(e.id,String(n.source),String(n.fingerprint),e.text)

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { rename,unlink,writeFile } from 'node:fs/promises'
 import { check,Fault } from '../../core/errors'
-import { exportOptions,importOptions,type ExportOptions,type ExportPreview,type ImportOptions,type ImportPreview,type ImportTitleQuery,
+import { exportOptions,importOptions,importMemoryOptions,type ImportMemoryOptions,type ExportOptions,type ExportPreview,type ImportOptions,type ImportPreview,type ImportTitleQuery,
   type ImportActivity,type ImportProgress,type Unsupported,type RecoveryPage,type RecoveryQuery,recoveryQuery } from '../../core/archives'
 import { emptyPreview,applyPlan } from './import'
 import { ImportStage } from './importStage'
@@ -9,10 +9,14 @@ import { ImportRoutes } from './importRoutes'
 import { checkCapacity,freeBytes,scan,sourceStamp } from './scan'
 import { projectExport,restorePortable } from './portable'
 import type { SQLiteStore } from './index'
+import type { ProvisionApproval } from '../../core/archives'
+import { importTargets } from '../../core/importMemory'
+import type { ImportMemory } from '../memory/importMemory'
 
 type Staged=Awaited<ReturnType<typeof scan>>&{
   stage:ImportStage; progress:ImportProgress; stamp:string; expiry:NodeJS.Timeout; routes:ImportRoutes
   ready:boolean; files:string[]; root:string; mapping?:ImportPreview['mapping']; options:ImportOptions
+  destinations:ReturnType<typeof importTargets>; grant?:ReturnType<ImportMemory['authorize']>
 }
 type Saving = { options:ExportOptions; stamp:string; digest:string; expires:number; policy:string[] }
 
@@ -53,7 +57,9 @@ export class Archives {
       const result=await scan(this.store.library.db,stage,files,root,options,preview,routes,controller,step=>{this.step=step},this.free)
       const expiry=setTimeout(()=>this.discardStage(),900000).unref()
       this.staged={...result,stage,stamp,expiry,routes,files,root,options,ready:preview.ready,mapping:preview.mapping,
-        progress:{added:0,updated:0,skipped:result.invalid,omitted:0,batch:preview.batch,processed:0,total:result.total,done:false}}
+        destinations:structuredClone(importTargets(preview)),
+        progress:{operation:options.resume??randomUUID(),added:0,updated:0,skipped:result.invalid,omitted:0,
+          batch:preview.batch,processed:0,total:result.total,done:false}}
       return preview
     } catch(e) {
       stage.close()
@@ -63,7 +69,7 @@ export class Archives {
       throw new Fault('importFailed')
     } finally {this.reader=undefined}
   }
-  apply(stamp:string,confirmed:true,limit=8):ImportProgress {
+  apply(stamp:string,confirmed:true,limit=8,memory?:ImportMemoryOptions,provision?:ProvisionApproval):ImportProgress {
     const staged=this.staged
     check(staged&&confirmed===true&&staged.stamp===stamp&&staged.ready,'staleImport')
     const {progress,stage,portable,routes,media,options}=staged
@@ -71,11 +77,32 @@ export class Archives {
       checkCapacity(this.store.library.db,staged.requiredBytes,this.free)
       try {check(staged.source===sourceStamp(staged.files),'staleImport')}
       catch {throw new Fault('staleImport')}
+      staged.grant=undefined
+      if(memory?.provision&&(memory.users||memory.assistants)&&provision){
+        try{staged.grant=this.store.memory?.imports.authorize(staged.destinations,provision)}
+        catch{/* Local import remains independent of optional provisioning. */}
+      }
     }
-    const end=Math.min(progress.processed+limit,progress.total)
+    const end=Math.min((progress.processed||staged.start)+limit,progress.total)
     const next={...progress}
     const updated=this.store.atomic(db=>{
       const organizer=routes.begin(db)
+      const previous=db.prepare("SELECT result FROM import_operations WHERE id=? AND batch=? AND state='applying'").get(next.operation,next.batch)
+      if(progress.processed||options.resume){
+        check(previous,'staleImport')
+        const saved:ImportProgress=JSON.parse(String(previous.result))
+        check(saved.processed===(progress.processed||staged.start)&&saved.total===next.total,'staleImport')
+        Object.assign(next,saved)
+      }else{
+        db.prepare("UPDATE import_operations SET state='closed',memoryOptions=NULL WHERE batch=? AND state='applying'").run(next.batch)
+        db.prepare(`INSERT INTO import_operations(id,batch,state,startedAt,updatedAt,result)
+          VALUES (?,?,'applying',?,?,'{}')`).run(next.operation,next.batch,Date.now(),Date.now())
+      }
+      if(!progress.processed){
+        const prefs=memory&&importMemoryOptions.parse(memory)
+        db.prepare('UPDATE import_operations SET memoryOptions=? WHERE id=?')
+          .run(prefs&&(prefs.users||prefs.assistants)?JSON.stringify({options:prefs}):null,next.operation)
+      }
       if(!next.processed&&staged.mapping&&options.mapping?.save)
         db.prepare('INSERT OR REPLACE INTO import_mappings VALUES(?,?)').run(staged.mapping.signature,
           JSON.stringify({...options.mapping,confirmOrder:false}))
@@ -88,7 +115,7 @@ export class Archives {
         const files=plan.files.reduce((a,x)=>a+(x.ref.state==='available'?x.ref.size:0),0)
         if(rows&&(rows+size>300||bytes+files>8*1024**2))break
         routes.assign(db,organizer,plan)
-        const counts=applyPlan(db,plan,!!portable,next.batch)
+        const counts=applyPlan(db,plan,!!portable,next.batch,next.operation)
         if(!plan.blocked) {
           media.persist(db,stage,plan)
           if(portable)restorePortable(this.store,db,plan,portable.chats[next.processed]!)
@@ -99,11 +126,17 @@ export class Archives {
         rows+=size
         bytes+=files
       }
+      next.done=next.processed===progress.total
+      db.prepare(`UPDATE import_operations SET result=?,updatedAt=?,state=CASE WHEN ?=0 THEN 'applying'
+        WHEN memoryOptions IS NULL OR NOT EXISTS(SELECT 1 FROM import_history WHERE textImportId=?) THEN 'closed'
+        ELSE 'review' END WHERE id=?`).run(JSON.stringify(next),Date.now(),+next.done,next.operation,next.operation)
       return routes.save(db,organizer)
     })
     routes.committed(this.store.library.db,updated)
-    next.done=next.processed===progress.total
-    if(next.done)this.discardStage()
+    if(next.done){
+      this.discardStage()
+      if(staged.grant)void this.store.memory?.imports.provision(next.operation,staged.grant)
+    }
     else {
       staged.progress=next
       staged.expiry.refresh()

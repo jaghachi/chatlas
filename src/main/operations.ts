@@ -39,7 +39,7 @@ export class Operations {
     check(handler,'restricted')
     validate(method,input)
     const value=await handler(input)
-    if (['project','memory','memoryAction','removeChat','emptyTrash','graph','organize','saveCard','readDocument'].includes(method) ||
+    if (['project','memory','memoryAction','memoryCredential','removeChat','emptyTrash','graph','organize','saveCard','readDocument'].includes(method) ||
       method==='memoryAdmin' && ['defaults','bind','link','withdraw','lock','unlock','provision'].includes((input as Requests['memoryAdmin']['input']).op)) {
       this.gateway.revalidate()
       this.turns.revalidateSources()

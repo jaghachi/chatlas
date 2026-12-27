@@ -7,10 +7,11 @@ import type { Canvas } from './useCanvas'
 export type DataTab = 'Projects'|'Search'|'Memory'|'Import'|'Export'|'Archive'|'Trash'|'Delete'
 export type MapView = { tab:'Project'|'Draft'|'Reply'|'Preview'|'Knowledge'; answer?:string }
 type Location = Citation | (Pick<Citation,'id'|'conversationId'> & {kind?:never})
-export function useLibrary(w:Workspace,c:Canvas) {
+export function useLibrary(w:Workspace,c:Canvas,model:string) {
   const [info,setInfo] = useState<LibraryInfo>()
   const [tab,setTab] = useState<DataTab>()
   const [map,showMap] = useState<MapView>()
+  const [knowledge,requestKnowledge]=useState<string>()
   const [source,target] = useState<Citation>()
   const [pending,navigate] = useState<Location>()
   const chat = w.snapshot?.conversation.id
@@ -51,11 +52,21 @@ export function useLibrary(w:Workspace,c:Canvas) {
     navigate(ref)
     if (chat!==ref.conversationId) void w.open(ref.conversationId)
   }
+  useEffect(()=>{
+    if(knowledge&&chat===knowledge&&info?.active===active){
+      requestKnowledge(undefined)
+      open('Memory')
+    }
+  },[knowledge,chat,info?.active,active])
+  function searchKnowledge(id:string){
+    requestKnowledge(id)
+    if(id!==chat){close();void w.open(id)}
+  }
   async function switchProject(id:string) {
     const selected = w.conversations.find(chat => chat.projectId===id && !filing(w.organizer,chat).state)
     close()
     await w.open(selected?.id, id)
   }
-  return { active,info,refresh,reload,open,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
+  return { active,info,model,searchKnowledge,refresh,reload,open,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
 }
 export type LibraryPanel = ReturnType<typeof useLibrary>

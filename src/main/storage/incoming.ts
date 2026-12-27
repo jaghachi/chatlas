@@ -10,7 +10,7 @@ const keyFor=(s:string)=>s.length<=512?s:'long-'+fingerprint(s)
 export type MessageKind='text'|'transcripts'|'attachment'|'omitted'
 export type Candidate = { key:string; parent:string; role?:Role; text:string; model:string; at:number; updated:number;
   kind:MessageKind; speaker:string; files:FileRef[]; children?:string[]; skip?:'root'|'internal'|'empty'
-  reason?:string; fingerprint:string }
+  reason?:string; fingerprint:string;unfinished?:boolean }
 export type Collection = { key:string; title:string; at:number; updated:number; project:string; archived:boolean;
   provider:string; group:string; evidence:ImportGroup['evidence']; starred:boolean; pinned:number
   selected:string; nodes:Map<string,Candidate>; conflicts:Candidate[]; uncertain:boolean }
@@ -46,6 +46,8 @@ function candidate(key:string,raw:unknown,defaultModel:string,chat:string,info:S
     !object(raw)||!Object.hasOwn(node,'parent')||(node.parent!==null&&!parent)?'Unknown parent':undefined
   const speaker=(info.external||info.portable?clean(meta.sourceSpeaker):'').slice(0,120)||role||''
   return {key,parent,role,text,model,at,updated:time(msg?.update_time),speaker,files,kind,skip,reason,
+    ...(role==='assistant'&&typeof msg?.status==='string'&&
+      {unfinished:!['finished_successfully','completed','complete','success'].includes(msg.status)}),
     ...(Array.isArray(node.children)&&{children:node.children.map(c=>keyFor(clean(c))).filter(Boolean)}),
     fingerprint:fingerprint([parent,role,text.normalize('NFC').replaceAll('\r\n','\n'),model,reason])}
 }
@@ -88,6 +90,8 @@ export function collect(rows:unknown[],chats:Collections,offset=0,info:SourceInf
         old.reason='Conflicting shard'
       } else {
         old.at||=n.at
+        // An omitted status is not evidence an earlier partial reply finished.
+        if(n.unfinished!==undefined&&!old.unfinished)old.unfinished=n.unfinished
         if(n.children)old.children=[...new Set([...(old.children??[]),...n.children])]
         const known=new Set(old.files.map(f=>f.key))
         old.files.push(...n.files.filter(f=>!known.has(f.key)))

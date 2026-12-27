@@ -8,7 +8,7 @@ Upgrades preserve existing providers, source assignments, credential references,
 
 1. Open **Settings → Memory → Connections**. If the existing Personal connection already lists the correct source, use **Test connection**. For a new connection choose **Add connection** if necessary. Set **Source owner** to **Personal**, enter a local label, your HTTPS MCP endpoint ending in `/mcp`, and the existing non-federated Personal source ID. No named project is required.
 2. Choose **Scoped bearer token** and enter the source credential, or use **OAuth client credentials**. Choose **Test and save connection**. This checks identity and grant metadata. Expand **Available capabilities** to check the server. **Verify semantic retrieval** sends a question about an existing page and checks the result against a keyword control.
-3. In **Preferences**, set **Default memory provider** to **GBrain**, choose the **Personal memory connection** and confirm the preferred server. Enable **Automatic recall**. In **Query and evidence review**, choose what may leave Chatlas on preview or submission.
+3. In **Preferences**, set **Default memory provider** to **GBrain**, choose the **Personal memory connection** and confirm the preferred server. Enable **Automatic recall** only if you want it. Historical transfer works with recall off. In **Query and evidence review**, choose what may leave Chatlas on preview or submission.
 4. Choose the sharing and capture settings below, review the projected changes and select **Apply defaults**. You can start using Global conversations immediately with only the Personal source configured.
 5. Assign each named project its own non-federated source. Use the [optional provisioning service](#nas-provisioning-api-contract), or have the GBrain host operator create the source and issue a scoped grant. To assign manually, use **Add connection → Reuse server**, select the project as source owner and save its ID and credential. In **Preferences → Configure a source**, select that project, assign **Project GBrain connection** and select **Apply project settings**. An unassigned project source stays pending. A project name can match the Personal source name without sharing its identity.
 
@@ -30,8 +30,8 @@ Provisioning is optional. In GBrain v0.60.886.0 managed persistence mode, a sepa
 
 1. Apply a preferred GBrain server and Personal connection in **Preferences**. Copy the **Workspace ID** from **Connections → Project source provisioning**. The operator authorizes this workspace for the exact configured MCP URL.
 2. In **Connect provisioning service**, enter its HTTPS base URL and separate provisioning token. **Automatically provision new GBrain projects** is opt-in. **Test and save provisioning** only checks capabilities and saves the token to the vault.
-3. For existing or interrupted assignments, choose pending projects and **Provision selected**. The same operation safely retries a lost response. Only new eligible named projects are requested automatically. Connecting, restoring a backup, importing history and editing permissions never trigger a bulk assignment or transfer.
-4. A verified assignment inherits the project's current rules. Until verification succeeds, that project has no usable external destination. **Disconnect provisioning and clear token** leaves every assigned source intact. Revoke service access on the NAS separately.
+3. For existing or interrupted assignments, choose pending projects and **Provision selected**. The same operation safely retries a lost response. Automatic creation applies to ordinary new projects. The [conversation importer](imports/README.md#optional-gbrain-transfer) requires separate authorization for its listed destinations. Connecting, restoring a backup or editing permissions never starts an import transfer.
+4. An ordinary assignment inherits the project's current rules. The importer creates private assignments with future capture off and preserves project recall permissions. Until verification succeeds, a missing destination stays pending. **Disconnect provisioning and clear token** leaves every assigned source intact. Revoke service access on the NAS separately.
 
 ### Common requirements
 
@@ -150,11 +150,14 @@ In **Preferences → Conversational capture**, choose **Disabled**, **User promp
 | --- | --- |
 | Approve a fact, preference or decision | The approved text, category and stable provenance identifiers. Corrections use the original fact ID. |
 | Enable future capture for a project | New eligible prompts after successful main-path completion. Complete exchanges also sends the corresponding visible assistant answer. Reviewed summaries are a separate option. |
+| Approve a transfer in the import wizard | Newly imported eligible messages on the reviewed paths. An incremental update excludes older messages. |
 | Start an archive transfer | Only the eligible records shown in the saved preview, including any separately selected assistant evidence or transfers of accepted Native memories. |
 
 Chatlas sends each eligible message in full on a separate quoted page with `facts_backstop: false`. Stable workspace, owner, conversation, message, parent and exchange IDs link the records. The local archive retains the branch tree, available model and provider, timestamps and revisions. GBrain handles chunking, embeddings and indexing. Search and model inputs use bounded excerpts. Use **View prompt**, **View reply** or **Open source** where available. Assistant suggestions stay unverified and excluded from fact extraction. Approved memories require a separate action.
 
 Automatic capture excludes speculative branches, retries, interrupted generations, imported prompts, debate output, tool payloads, hidden answers, draft-dependent responses and unapproved summaries. Replies containing evidence from another owner or unverifiable external dependencies stay local. Reuse of a Chatlas-owned message in the same source requires the page revision to remain current. Per-message context compression stays local. Chatlas filters common secrets and hidden reasoning tags. Avoid entering secrets in a conversation eligible for capture. Other clients and downstream processing remain subject to the GBrain operator's controls.
+
+**Committed** confirms server acceptance. **Embedded** reports an embedding acknowledgment. **Indexed** requires explicit index confirmation from GBrain. A missing confirmation leaves indexing unknown. The separate semantic check uses a known page and a keyword control. **Preview context** shows which evidence a particular request would actually include.
 
 **Settings → Memory → Transfer** reads existing Chatlas data directly. No export is required.
 
@@ -185,7 +188,7 @@ The workspace owner resolves memory separately from inference providers and cust
 
 **Supported** means the operation is advertised. **Enabled** means the applicable schema, authority or configuration was detected. **Verified** means the check succeeded. **Unknown** means the server supplied insufficient evidence. **Unavailable** signals a disabled or missing requirement. **Degraded** signals a reported fallback. A successful handshake alone proves no vector capability. GBrain handles embeddings, indexing, hybrid retrieval, graph operations, consolidation and maintenance. Chatlas does not run privileged maintenance commands.
 
-For hub credentials, offline handoff and backup restrictions, read [Hub and recovery](HUB.md#desktop-boundaries-and-schema-16). Back up and restore GBrain independently.
+For hub credentials, offline handoff and backup restrictions, read [Hub and recovery](HUB.md#desktop-boundaries-and-schema-17). Back up and restore GBrain independently.
 
 ## Verification
 

@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { defaults, memoryBinding, memoryDefaults, type MemoryBinding } from '../../core/memory'
 import { unassigned, type Project } from '../../core/library'
 import { policyModel } from '../../core/memoryPolicy'
+import { fingerprint } from './library'
 
 export function grantSources(row:{readSources?:unknown;sourceId:unknown}) {
   const sources:string[]=JSON.parse(String(row.readSources??'[]'))
@@ -43,6 +44,13 @@ export function bindings(db:DatabaseSync,project:string,projectOnly=false,editor
 export function liveBinding(db:DatabaseSync,project:string,connection:string) {
   const config=bindings(db,project)
   return config.provider==='gbrain' && (config.rule.connection===connection || config.rule.personal===connection)
+}
+// Historical import is authorized only for the owning source. A permitted
+// Personal read, a shared project or a new default cannot substitute for it.
+export function importAuthority(db:DatabaseSync,project:string,connection:string){
+  const {provider,rule,version,node}=bindings(db,project)
+  if(provider==='gbrain'&&rule.connection===connection)
+    return fingerprint([project,connection,version,node.project.recall,node.project.personal])
 }
 export function allowedSources(db:DatabaseSync,project:string,projectOnly=false,editor=false){
   return bindings(db,project,projectOnly,editor).ids

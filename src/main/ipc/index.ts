@@ -2,7 +2,7 @@ import { resultResource } from '../storage/results'
 import { pathTips } from '../memory/migration'
 import { fileAccess,readChunks,saveImportedFile } from '../storage/importFiles'
 import { canPreviewFile } from '../../core/archives'
-import { writeFile } from 'node:fs/promises'
+import { open,writeFile } from 'node:fs/promises'
 import { DebateCoordinator } from '../debate'
 import { PromptFiles } from '../storage/prompts'
 import { Participants } from '../participants'
@@ -109,7 +109,7 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
       return await info()
     } finally { authorizing=false }
   })
-  handle('applyImport', ({ stamp,confirmed }) => archives.apply(stamp,confirmed))
+  handle('applyImport', ({ stamp,confirmed,memory,provision }) => archives.apply(stamp,confirmed,8,memory,provision))
   handle('reviseImport',({stamp,options})=>archives.revise(stamp,options))
   handle('importTitles',query=>archives.titles(query))
   handle('importActivity',stamp=>archives.activity(stamp))
@@ -140,7 +140,33 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   handle('project', input => store.memory!.changeProject(input))
   handle('memory', input => store.memory!.native(input))
   handle('memoryAdmin', input=>store.memory!.admin(input))
-  handle('memoryPaths', input=>pathTips(store.library.db,input.project,input.chat))
+  handle('importMemory', input=>store.memory!.imports.handle(input))
+  store.memory!.imports.onAssignment=()=>{gateway.revalidate();turns.revalidateSources()}
+  handle('memoryCredential',async action=>{
+    const memory=store.memory!
+    const endpoint=action.op==='connect'?action.connection.endpoint:action.op==='provisioner'?action.base:
+      memory.settings.connection(action.id).endpoint
+    const url=new URL(endpoint)
+    check(!url.username&&!url.password&&!url.search&&!url.hash,'memoryEndpoint')
+    const kind=action.op==='provisioner'?'provisioning token':'scoped GBrain secret'
+    const selected=await dialog.showOpenDialog(window,{properties:['openFile'],
+      title:'Choose a single-line '+kind+' for '+url.origin,buttonLabel:'Use scoped credential'})
+    if(selected.canceled||selected.filePaths.length!==1)return null
+    check(!window.isDestroyed()&&window.webContents.getURL()===trustedURL,'changed')
+    const file=await open(selected.filePaths[0]!,'r')
+    let secret:string
+    try{
+      const stat=await file.stat()
+      check(stat.isFile()&&stat.size>0&&stat.size<=8194,'memoryLocked')
+      const data=Buffer.alloc(8195)
+      const {bytesRead}=await file.read(data)
+      check(bytesRead===stat.size,'memoryLocked')
+      secret=data.toString('utf8',0,bytesRead).replace(/\r?\n$/,'')
+      check(/^[!-~]{1,8192}$/.test(secret),'memoryLocked')
+    }finally{await file.close()}
+    return memory.admin({...action,secret})
+  })
+  handle('memoryPaths', input=>pathTips(store.library.db,input.project,input.chat,input.offset))
   handle('memoryRecords', input=>store.memory!.history.records(input))
   handle('memoryBrowse', input=>store.memory!.browse(input))
   handle('memoryAction', input=>store.memory!.action(input))

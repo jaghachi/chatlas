@@ -73,6 +73,12 @@ const historyScope=z.strictObject({
   (v.since===undefined||v.until===undefined||v.until>=v.since))
 export type HistoryScope=z.infer<typeof historyScope>
 const consent=z.literal(true)
+export const memoryCredential=z.discriminatedUnion('op',[
+  z.strictObject({op:z.literal('connect'),connection:connectionInput,confirmed:consent,multi:z.boolean().optional()}),
+  z.strictObject({op:z.literal('provisioner'),base:bodyText(2048),server:uid,automatic:z.boolean(),confirmed:consent}),
+  z.strictObject({op:z.literal('unlock'),id:uid,confirmed:consent})
+])
+export type MemoryCredential=z.infer<typeof memoryCredential>
 const secret=bodyText(8192).refine(s=>!/[\r\n]/.test(s))
 export const memoryAdmin=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('status')}),
@@ -108,9 +114,11 @@ export type MemoryAdmin=z.infer<typeof memoryAdmin>
 export interface SyncSummary {
   selected:number; eligible:number; messages:number; memories:number; summaries:number; bytes:number
   unchanged:number; skipped:Record<string,number>; ambiguous:string[]; proposed:number
+  importId?:string; review?:string; users?:number; assistants?:number
 }
 export interface SyncRun {
   id:string;connection:string;project:string;state:string;createdAt:number;summary:SyncSummary;counts:Record<string,number>
+  submitted?:number;problems?:{issue:Issue;count:number}[]
 }
 export interface MemorySettings {
   defaults:MemoryDefaults;bindings:Record<string,MemoryBinding>;connections:ConnectionInfo[]
@@ -126,9 +134,9 @@ export interface MemorySettings {
   preview?:SyncRun
   analyzing?:{project:string;scanned:number}
 }
-export const pathInput=z.strictObject({project:uid,chat:uid})
+export const pathInput=z.strictObject({project:uid,chat:uid,offset:z.int().nonnegative().optional()})
 export interface PathTip {id:string;ordinal:number;excerpt:string;messages:number}
-export const memoryRecords=z.strictObject({project:uid,run:uid.optional(),offset:z.int().min(0).max(100000000)})
+export const memoryRecords=z.strictObject({project:uid,run:uid.optional(),offset:z.int().nonnegative()})
 export type RecordQuery=z.infer<typeof memoryRecords>
 export interface TransferRecord {
   id:string;connection:string;chat:string;kind:string;state:string;payload?:string;remoteId?:string;canWithdraw?:boolean

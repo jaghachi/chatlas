@@ -4,6 +4,7 @@ import { check, Fault, publicIssue } from '../../core/errors'
 import { inherited, memoryBinding, memoryDefaults, type ActiveMemory, type ConnectionInfo,
   type ConnectionInput, type MemoryBinding, type MemoryConnection, type MemoryDefaults } from '../../core/memory'
 import { personalNode,policyModel,reconcileSelection } from '../../core/memoryPolicy'
+import { importBinding } from '../../core/importMemory'
 import { unassigned } from '../../core/library'
 import type { Vault } from '../credentials/vault'
 import { fingerprint } from '../storage/library'
@@ -27,8 +28,8 @@ export class MemorySettingsStore {
   private active=new Set<AbortController>()
   readonly provisioning:ProjectProvisioning
   constructor(readonly db:DatabaseSync,private vault:Vault,private atomic:<T>(run:()=>T)=>T) {
-    this.provisioning=new ProjectProvisioning(db,vault,(value,secret,guard)=>
-      this.connect(value,secret,undefined,false,false,guard))
+    this.provisioning=new ProjectProvisioning(db,vault,(value,secret,guard,fromImport)=>
+      this.connect(value,secret,undefined,false,false,guard,fromImport))
   }
   private project(id:string) {
     check(id!==unassigned && this.db.prepare('SELECT 1 FROM projects WHERE id=?').get(id),'project')
@@ -201,7 +202,7 @@ export class MemorySettingsStore {
     this.abort()
     for(const id of this.temporaryRefs.keys())this.clearTemporary(id)
   }
-  async connect(value:ConnectionInput,secret:string,previous?:Saved,temporary=false,multi=false,assign?:()=>void) {
+  async connect(value:ConnectionInput,secret:string,previous?:Saved,temporary=false,multi=false,assign?:()=>void,fromImport=false) {
     check(!this.closing,'memoryLocked')
     if(value.owner!=='personal')this.project(value.owner)
     const url=endpoint(value.endpoint)
@@ -238,8 +239,9 @@ export class MemorySettingsStore {
           this.db.prepare('INSERT INTO memory_connections VALUES (?,?,?,?,?,?,?,?,?,?)')
             .run(conn.id,conn.name,conn.endpoint,conn.sourceId,conn.owner,conn.auth,conn.clientId,ref,principal,readSources)
           if(assign){
-            const old=memoryConfig(this.db).bindings[conn.owner]
-            this.save(conn.owner,{...inherited,mode:'inherit',captureMode:'inherit',summaries:'inherit',...old,connection:conn.id})
+            const config=memoryConfig(this.db),old=config.bindings[conn.owner]
+            this.save(conn.owner,fromImport?importBinding(old,conn.id,policyModel(config).nodes.get(conn.owner)?.mode==='isolated'):
+              {...inherited,mode:'inherit',captureMode:'inherit',summaries:'inherit',...old,connection:conn.id})
           }
         }
         this.bump()

@@ -4,7 +4,7 @@ import {issues} from '../../../core/contracts'
 import {policyModel} from '../../../core/memoryPolicy'
 import type {MemoryProps} from './MemorySettings'
 
-export function Provisioning({config,admin,busy,projects}:MemoryProps){
+export function Provisioning({config,admin,busy,projects,integrated}:MemoryProps){
   const {provisioning:profile,connections,defaults}=config
   const serverId=defaults.policy?.server??defaults.policy?.personal
   const server=defaults.provider==='gbrain'&&connections.find(c=>c.id===serverId)
@@ -36,14 +36,14 @@ export function Provisioning({config,admin,busy,projects}:MemoryProps){
       }}>
         <p>GBrain · {server.endpoint}</p>
         <label>Provisioning base URL<input type="url" required value={base} maxLength={2048} onChange={e=>{edit(e.target.value);write('')}}/></label>
-        <label>Provisioning token<input type="password" autoComplete="off" required maxLength={8192} value={secret} onChange={e=>write(e.target.value)}/></label>
+        {!integrated&&<label>Provisioning token<input type="password" autoComplete="off" required maxLength={8192} value={secret} onChange={e=>write(e.target.value)}/></label>}
         <p>Use the service token only. Keep the GBrain owner credential on the host. {config.vault==='protected'?'Your device protects this token.':'Tokens last for this session only.'}</p>
         <label className="check"><input type="checkbox" checked={automatic} onChange={()=>enable(!automatic)}/>Automatically provision new GBrain projects</label>
-        <p>New projects inherit the workspace sharing and future capture settings once the grant is verified. Existing projects and history require separate approval.</p>
-        <button disabled={busy||!secret.trim()||!base.trim()} className="primary">Test and save provisioning</button>
+        <p>Projects created outside the importer inherit the workspace sharing and capture settings. Imports require separate approval and start new assignments privately with capture off.</p>
+        <button disabled={busy||!integrated&&!secret.trim()||!base.trim()} className="primary">{integrated?'Choose token file and test provisioning':'Test and save provisioning'}</button>
       </form>
     </details>}
-    {profile?.active&&profile.unlocked&&!!pending.length&&<>
+    {!integrated&&profile?.active&&profile.unlocked&&!!pending.length&&<>
       <strong>Pending assignments</strong>
       <p>The service will create or recover a single-source grant for each selection. Chatlas verifies ownership before applying the project’s current sharing and capture rules.</p>
       <div className="memory-checks">{pending.map(p=>{

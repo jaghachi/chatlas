@@ -7,6 +7,10 @@ import { unwrap, type Workspace } from '../workspace'
 import type { LibraryPanel } from './useLibrary'
 import { bytes,ContentPicker,count,ImportCounts,MappingEditor,number,ProjectPicker,TemplateExamples } from './ImportChoices'
 import './Imports.css'
+import {ImportProposal,ImportMemoryReview,ContinueImport} from './ImportReview'
+import type {ImportMemoryOptions,ProvisionApproval} from '../../../core/archives'
+import {ImportMemoryChoices} from './ImportMemoryOptions'
+import {MemorySettings,type MemoryTarget} from './MemorySettings'
 
 type Step='source'|'reader'|'map'|'choose'|'review'|'done'
 function PreviewDetails({plan}:{plan:ImportPreview}) {
@@ -57,6 +61,9 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
   const [options,set]=useState<ImportOptions>({alias:'Local account',projectId:l.active,restore:false,linkLegacy:false,content:contentTypes})
   const [step,move]=useState<Step>('source')
   const [preview,show]=useState<ImportPreview>()
+  const [approval,authorize]=useState<ProvisionApproval>()
+  const [memory,chooseMemory]=useState<ImportMemoryOptions>()
+  const [settings,configure]=useState<MemoryTarget>()
   const [progress,update]=useState<ImportProgress>()
   const [activity,monitor]=useState<ImportActivity|null>(null)
   const [busy,setBusy]=useState(false)
@@ -89,12 +96,25 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
   }
   async function reset() {
     token.current++
+    chooseMemory(undefined);authorize(undefined)
     const stopped=busy&&step==='review'
     await api.discardArchive(undefined)
     if(progress||stopped)await refresh()
     setBusy(false);show(undefined);update(undefined);monitor(null);move('source')
     report(stopped?'Import stopped. Completed batches stay in your library. Choose the same source and account to resume.':'')
-    patch({mapping:undefined,reader:undefined,organization:undefined,reviewDefault:undefined,groups:undefined,content:contentTypes,restore:false,linkLegacy:false})
+    patch({resume:undefined,mapping:undefined,reader:undefined,organization:undefined,reviewDefault:undefined,groups:undefined,content:contentTypes,restore:false,linkLegacy:false})
+  }
+  async function resume(){
+    if(!preview?.resume)return
+    const resume=preview.resume.id
+    authorize(undefined)
+    setBusy(true)
+    try{
+      const next=unwrap(await api.reviseImport({stamp:preview.stamp,options:{...options,resume}}))
+      patch({resume})
+      show(next)
+    }catch(e){await reset();report(issues[publicIssue(e)])}
+    finally{setBusy(false)}
   }
   async function run() {
     const generation=++token.current
@@ -103,7 +123,7 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
     try {
       if(step==='review'&&preview) {
         while(generation===token.current) {
-          const result=unwrap(await api.applyImport({stamp:preview.stamp,confirmed:true}))
+          const result=unwrap(await api.applyImport({stamp:preview.stamp,confirmed:true,memory,provision:approval}))
           if(generation!==token.current)return
           update(result)
           processed=result.processed
@@ -151,7 +171,7 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
         if(processed)await refresh()
         if(generation!==token.current)return
         show(undefined);update(undefined);move('source')
-        patch({mapping:undefined,reader:undefined,groups:undefined,organization:undefined,reviewDefault:undefined,linkLegacy:false,restore:false})
+        patch({resume:undefined,mapping:undefined,reader:undefined,groups:undefined,organization:undefined,reviewDefault:undefined,linkLegacy:false,restore:false})
       }
     } finally {if(generation===token.current)setBusy(false)}
   }
@@ -159,6 +179,9 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
     activity?.phase==='prepare'?'Checking reply links':'Reading your export'
   const processed=step==='review'?progress?.processed:activity?.processed
   const total=step==='review'?progress?.total:activity?.total
+  if(settings)return <><div className="work-body import-settings">
+    <MemorySettings library={l} target={settings}/>
+  </div><footer className="import-footer"><button className="primary" onClick={()=>configure(undefined)}>Return to import</button></footer></>
   return <><div ref={body} className="work-body import-wizard">
     <div className="import-steps" aria-label="Import steps">{(['source','choose','review','done'] as Step[]).map((s,i)=>
       <span key={s} aria-current={s===step||((step==='map'||step==='reader')&&s==='choose')?'step':undefined}>
@@ -173,6 +196,7 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
     </section>:step==='source'?<>
       <div><h2>Bring your conversations into Chatlas</h2>
         <p>Preview a ChatGPT export, a Chatlas archive or another JSON history. Large ZIPs don’t need splitting.</p></div>
+      <ContinueImport open={state=>{update(state.progress);chooseMemory(state.options);move('done')}}/>
       <div className="import-options">
         <button aria-pressed={!options.folder} onClick={()=>patch({folder:false})}><FileArchive/>
           <span><strong>ZIP or JSON files</strong>Choose one archive or all its JSON parts.</span></button>
@@ -193,21 +217,30 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
           I verified this account owns matching legacy chats</label>
       </details>
       <p className="import-local"><ShieldCheck/> Files stay on this device. Nothing is saved to the library until you apply the import.</p>
-    </>:preview&&<>
-      {done&&progress?<section className="import-section">
+    </>:done&&progress?<><section className="import-section">
         <div className="import-heading"><h2><CheckCircle2/> Import complete</h2><span>Receipt {progress.batch.slice(0,12)}</span></div>
         <p>{count(progress.added,'chat')} added · {number(progress.updated)} updated · {number(progress.skipped)} skipped.</p>
-        <p>{count(preview.archivedChats,'chat')} marked archived in the source. {count(progress.omitted,'individual message')} in Recovery.</p>
+        {preview&&<><p>{count(preview.archivedChats,'chat')} marked archived in the source. {count(progress.omitted,'individual message')} in Recovery.</p>
         <p>{count(preview.readable,'new readable message')} · {count(preview.files,'verified file')} · {count(preview.unavailable,'missing reference')} · {number(preview.unverified)} unverified.</p>
         {preview.destinations.map(d=><button className="import-jump" key={d.folder??d.projectId} onClick={()=>{
           const target=l.workspace.conversations.find(c=>c.id===d.chat&&c.projectId===d.projectId&&(!d.folder||filing[c.id]?.folder===d.folder))
           if(target){l.close();void l.workspace.open(target.id)}
           else void l.switchProject(d.projectId)
-        }}>{d.name} · {count(d.count,'chat')}<ChevronRight/></button>)}
-      </section>:<>
+        }}>{d.name} · {count(d.count,'chat')}<ChevronRight/></button>)}</>}
+      </section>
+        {memory&&(memory.users||memory.assistants)&&<ImportMemoryReview operation={progress.operation} configure={configure}
+          library={l} finish={()=>chooseMemory(undefined)}/>}
+      </>:preview&&<>
         <div className="import-heading"><h2>{step==='review'?'Review import':preview.provider}</h2>
           <span>{preview.parts} {preview.parts===1?'part':'parts'} · {destination}</span></div>
         {preview.warnings.map(s=><p role="alert" key={s}>{s}</p>)}
+        {step==='review'&&preview.resume&&<section className="import-section">
+          <h3>{options.resume?'Resuming import':'Matching unfinished import'}</h3>
+          <p>{number(preview.resume.processed)} conversations processed earlier. {options.resume?
+            'The review below covers remaining local changes. Transfer review will include both parts.':
+            'Resume to include earlier saved messages in this review. Applying a fresh import covers only new messages.'}</p>
+          {!options.resume&&<button onClick={()=>void resume()}>Resume and review remaining changes</button>}
+        </section>}
         {preview.problems?.length?<section className="import-section" role="alert">
           <h3>Check the template before importing</h3>
           <p>Correct these fields and choose the file again. The numbers count from the first item.</p>
@@ -226,7 +259,10 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
           <ProjectPicker stamp={preview.stamp} groups={groups} options={options} projects={projects} folders={folders} patch={patch}/>
           <ContentPicker plan={preview} selected={options.content??[]} choices={options.groups??[]} change={content=>patch({content})}/>
         </>:<PreviewDetails plan={preview}/>}
-      </>}
+        {(step==='choose'||step==='review'&&preview.portable)&&<ImportMemoryChoices value={memory}
+          change={value=>{authorize(undefined);chooseMemory(value)}} configure={configure} project={options.projectId}/>}
+        {step==='review'&&memory&&(memory.users||memory.assistants)&&<ImportProposal key={preview.stamp}
+          preview={preview} automatic={memory.provision} approval={approval} authorize={authorize}/>}
     </>}
     {error&&<p role="alert">{error}</p>}
   </div><footer className="import-footer">
@@ -234,12 +270,12 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
       {!!progress?.omitted&&<button onClick={()=>l.open('Archive')}>Open Recovery</button>}
       <button className="primary" onClick={l.close}>Done</button></>:<>
       {(busy||preview)&&<button onClick={()=>void reset()}>{busy?'Cancel import':'Start over'}</button>}
-      {!busy&&step==='review'&&!preview?.portable&&<button onClick={()=>move('choose')}>Change choices</button>}
+      {!busy&&step==='review'&&!preview?.portable&&<button onClick={()=>{authorize(undefined);patch({resume:undefined});move('choose')}}>Change choices</button>}
       <button className="primary" disabled={busy||!!preview?.problems?.length||!options.alias.trim()||
         (step==='reader'&&!options.reader)||(step==='map'&&!options.mapping?.provider.trim())||
         (step==='choose'&&(!options.content?.length||!!needsChoice))||(step==='review'&&!preview?.ready)} onClick={()=>void run()}>
         {busy?status+'…':step==='source'?options.folder?'Choose folder and preview':'Choose files and preview':
-          step==='reader'?'Use this format':step==='map'?'Check mapping':step==='choose'?'Review import':'Apply import'}</button>
+          step==='reader'?'Use this format':step==='map'?'Check mapping':step==='choose'?'Review import':approval?'Apply import and provision':'Apply import'}</button>
     </>}
   </footer></>
 }

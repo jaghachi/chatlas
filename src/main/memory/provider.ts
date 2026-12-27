@@ -32,5 +32,5 @@ export type Mutation =
   | {op:'extract';slug:string;text:string}
   | {op:'receipt'}
 export type Write=Mutation & {requestId:string}
-export type Receipt=MemoryResult & {revision?:string;retryMs?:number;superseded?:string;index?:string}
+export type Receipt=MemoryResult & {revision?:string;retryMs?:number;superseded?:string;index?:string;indexed?:boolean}
 export type ExternalProvider=MemoryProvider<ExternalSource,Write,Receipt,Knowledge>

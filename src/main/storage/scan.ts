@@ -10,6 +10,7 @@ import { object } from '../guards'
 import { readExport } from './exportFile'
 import { collect,namespaceOf,planChat } from './import'
 import { ImportFiles } from './importFiles'
+import { importProjects } from './importScope'
 import type { ImportRoutes } from './importRoutes'
 import type { ImportStage } from './importStage'
 import { fingerprint } from './library'
@@ -141,12 +142,27 @@ export async function scan(db:DatabaseSync,stage:ImportStage,files:string[],root
     routes.add(chat)
     hash.update(JSON.stringify([chat.key,chat.group,chat.selected,chat.archived,chat.starred,chat.pinned,chat.title,chat.at,chat.updated,
       [...chat.nodes].map(([key,n])=>[key,n.fingerprint,n.speaker,n.kind,n.at,n.children,n.files.map(f=>[f.key,f.size,f.state,f.kind])]),
-      chat.conflicts.map(n=>n.fingerprint)]))
+      chat.conflicts.map(n=>n.fingerprint),...[...chat.nodes.values()].filter(n=>n.unfinished!==undefined).map(n=>[n.key,n.unfinished])]))
     if(i%32===0){activity({phase:'prepare',processed:i,total:2*total,bytes:0});await setImmediate()}
   }
-  routes.plan(db,namespaceOf(format,options.alias),preview)
+  preview.batch=hash.update(JSON.stringify(portable?fingerprint(portable):null)).digest('hex')
+  const active=db.prepare(`SELECT id,result FROM import_operations WHERE batch=? AND state='applying'
+    ORDER BY updatedAt DESC LIMIT 1`).get(preview.batch)
+  let start=0
+  const resumedGroups=new Set<string>()
+  if(active){
+    const {processed,added,updated}=JSON.parse(String(active.result))
+    if(processed>0&&processed<total)preview.resume={id:String(active.id),processed,added,updated}
+  }
+  if(options.resume){
+    check(preview.resume?.id===options.resume,'staleImport')
+    start=preview.resume.processed
+    preview.resume.projects=importProjects(db,options.resume).filter(g=>g.active).map(g=>g.project)
+    for(let i=0;i<start;i++)resumedGroups.add(stage.collection(i).group)
+  }
+  routes.plan(db,namespaceOf(format,options.alias),preview,resumedGroups)
   const pendingFiles:number[]=[]
-  for(let i=0;i<total;i++) {
+  for(let i=start;i<total;i++) {
     check(!signal.aborted,'importFailed')
     const chat=stage.collection(i)
     const target=routes.route(chat.group)
@@ -164,7 +180,7 @@ export async function scan(db:DatabaseSync,stage:ImportStage,files:string[],root
       for(const n of chat.nodes.values())for(const ref of n.files)media.note(ref,preview)
       // A retry of a formerly unverified file is only an update if its state
       // actually changes. Wait for the file signatures before counting it.
-      if(plan.existing&&plan.files.length&&!plan.nodes.length&&!plan.enrich.length&&!plan.rejected.length)
+      if(plan.existing&&plan.files.length&&!plan.nodes.length&&!plan.enrich.length&&!plan.rejected.length&&!plan.completed.length)
         pendingFiles.push(i)
       else routes.destination(plan,preview)
       media.request(plan,preview)
@@ -186,13 +202,12 @@ export async function scan(db:DatabaseSync,stage:ImportStage,files:string[],root
     media.changes(plan)
     routes.destination(plan,preview)
   }
-  preview.skippedChats=total+invalid-preview.newChats-preview.updatedChats
+  preview.skippedChats=total-start+invalid-preview.newChats-preview.updatedChats
   preview.availableBytes=checkCapacity(db,preview.bytes,free)
   preview.stagedBytes=stage.diskUsage()
   if(file&&lstatSync(file).size+preview.bytes>8*1024**3)
     preview.warnings.push('This workspace may exceed the separate 8 GiB recovery snapshot limit.')
   check(!signal.aborted&&source===sourceStamp(files),'staleImport')
-  preview.batch=hash.update(JSON.stringify(portable?fingerprint(portable):null)).digest('hex')
   activity({phase:'ready',processed:total,total,bytes:preview.bytes})
-  return {portable,media,total,invalid,source,requiredBytes:preview.bytes}
+  return {portable,media,total,invalid,source,start,requiredBytes:preview.bytes}
 }

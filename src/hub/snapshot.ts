@@ -24,6 +24,7 @@ export const counts=(db:DatabaseSync,version=schemaVersion)=>{
   if(version>=14)current.push('context_summaries')
   if(version>=15)current.push(...memoryTables)
   if(version>=16)current.push('memory_layout','memory_provisioner')
+  if(version>=17)current.push('import_operations')
   return Object.fromEntries(current.map(table=>[table,Number(db.prepare('SELECT count(*) AS n FROM '+table).get()!.n)]))
 }
 
@@ -99,6 +100,7 @@ const cleanup=`
     UPDATE profiles SET credentialRef=NULL, available=0, account=NULL;
     UPDATE memory_connections SET credentialRef=NULL;
     DELETE FROM memory_provisioner;
+    UPDATE import_operations SET state='closed',memoryOptions=NULL;
     DELETE FROM memory_sync_runs WHERE state IN ('preview','building');
     UPDATE memory_sync_runs SET state='paused' WHERE state='running';
     UPDATE memory_sync_jobs SET state='verify' WHERE state='writing';

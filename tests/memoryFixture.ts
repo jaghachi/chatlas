@@ -49,7 +49,8 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
     return record
   }
   const state={offline:false,federated:false,omit:'',malformed:'',delay:undefined as undefined|Promise<void>,
-    drop:'',beforeWrite:false,requests:0,wrongAuth:0,hidden:false,foreignEdge:false,redirect:false,delayOp:'recall'}
+    drop:'',beforeWrite:false,requests:0,wrongAuth:0,hidden:false,foreignEdge:false,redirect:false,delayOp:'recall',
+    embedding:'queued',index:undefined as string|undefined,semanticPage:''}
   const server=createServer(async(req,res)=>{
     state.requests++
     if(state.offline){res.writeHead(503).end();return}
@@ -110,6 +111,11 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
     if(name==='get_page')return visible.has(a.slug)?result({slug:a.slug,source_id:identity.source_id,...visible.get(a.slug),
       ...(a.body==='none'&&{content:undefined})}):
       result({code:'not_found'},true)
+    if(state.semanticPage&&name==='search')return result([])
+    if(state.semanticPage&&name==='query'){
+      const hits=pageHits().filter(hit=>hit.slug===state.semanticPage)
+      return send({content:[{type:'text',text:JSON.stringify(hits)}],_meta:{retrieval:{vector_enabled:true}}})
+    }
     if(name==='search'||name==='query')return result(pageHits())
     if(name==='get_backlinks'||name==='traverse_graph')return result([...pages.keys()].filter(s=>s!==a.slug)
       .map(slug=>({from_source_id:sourceId,to_source_id:state.foreignEdge?'other':sourceId,from_slug:a.slug,to_slug:slug,link_type:'mentions'})))
@@ -137,7 +143,7 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
       if(visible.get(a.slug)?.revision!==a.expected_revision)return result({code:'revision_conflict'},true)
       const revision=randomUUID()
       visible.set(a.slug,{content:a.content,revision})
-      outcome={slug:a.slug,revision,status:'created_or_updated',embedding_state:'queued'}
+      outcome={slug:a.slug,revision,status:'created_or_updated',embedding_state:state.embedding,index_state:state.index}
     }else if(name==='delete_page'){
       if(visible.get(a.slug)?.revision!==a.expected_revision)return result({code:'revision_conflict'},true)
       visible.delete(a.slug)

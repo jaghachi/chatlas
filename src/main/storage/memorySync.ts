@@ -12,6 +12,7 @@ import { externalId, type Mutation } from '../memory/provider'
 
 export type SourceKind='message'|'memory'|'summary'
 export interface Meta {
+  importId?:string
   editor?:string;format?:2;privacy?:boolean
   pages?:{slug:string;revision:string;localId:string}[]
   message?:{role:'assistant'|'user';parent:string|null;exchange:string;model?:string;provider?:string;at?:number}
@@ -36,18 +37,20 @@ export function workspaceId(db:DatabaseSync){return String(db.prepare('SELECT wo
 export function projection(db:DatabaseSync,connection:string,localId:string){
   return db.prepare('SELECT * FROM memory_projections WHERE connection=? AND localId=?').get(connection,localId) as unknown as Projection|undefined
 }
+export const activeConversation=`coalesce(json_extract(w.organizer,'$.chats."'||c.id||'".state'),CASE WHEN c.importedArchive THEN 'archive' ELSE '' END)=''`
 export function activeChat(db:DatabaseSync,chat:string,project:string) {
   return db.prepare(`SELECT c.id,c.mainId,c.classified,c.epoch FROM conversations c CROSS JOIN workspace w WHERE c.id=? AND c.projectId=?
-    AND coalesce(json_extract(w.organizer,'$.chats."'||c.id||'".state'),CASE WHEN c.importedArchive THEN 'archive' ELSE '' END)=''`)
+    AND ${activeConversation}`)
     .get(chat,project)
 }
 export function unavailable(db:DatabaseSync,id:string){
   return !!db.prepare('SELECT 1 FROM restricted_items WHERE id=? UNION ALL SELECT 1 FROM forgotten WHERE id=?').get(id,id)
 }
-export function onApprovedPath(db:DatabaseSync,key:SourceKey,approvedTip?:string){
+export function onApprovedPath(db:DatabaseSync,key:SourceKey,approvedTip?:string,fromImport=false){
   const row=activeChat(db,key.chat,key.project)
   if(!row)return false
-  const tip=row.classified?row.mainId:approvedTip
+  const tip=row.classified&&(!fromImport||row.mainId)?row.mainId:approvedTip
+  if(fromImport&&tip&&(unavailable(db,String(tip))||hiddenMessage(db,key.chat,String(tip))))return false
   return !!tip && onPath(db,key.chat,String(tip),key.localId)
 }
 export function projectionOrigin(db:DatabaseSync,s:ExternalSource){
@@ -107,7 +110,7 @@ export function loadPayload(db:DatabaseSync,key:SourceKey,meta:Meta={},knownPath
   const workspace=workspaceId(db)
   let text:string,at:number|undefined,revision=0,role:string,dependencies:string[]=[]
   if(kind==='message'){
-    if(!(knownPath?knownPath.has(localId):onApprovedPath(db,key,meta.approvedTip)))return
+    if(!(knownPath?knownPath.has(localId):onApprovedPath(db,key,meta.approvedTip,!!meta.importId)))return
     if(hiddenMessage(db,chat,localId))return
     const m=db.prepare(`SELECT m.text,m.role,m.createdAt,m.parentId,i.unknownTime,
       coalesce(a.reportedModel,json_extract(a.route,'$.model'),n.model) model,
@@ -226,6 +229,16 @@ export function replacingSummary(db:DatabaseSync,p:Projection,payload?:Payload) 
 
 export function wasWithdrawn(db:DatabaseSync,connection:string,local:string){
   return !!db.prepare('SELECT 1 FROM memory_withdrawals WHERE connection=? AND localId=?').get(connection,local)
+}
+// Never use a change of destination or a re-review to evade a withdrawal,
+// a prior successful write, or the reconciliation of an uncertain request.
+export function importConflict(db:DatabaseSync,connection:string|null,chat:string,local:string,job?:string){
+  if(db.prepare('SELECT 1 FROM memory_withdrawals WHERE localId=?').get(local))return 'Previously withdrawn'
+  if(db.prepare('SELECT 1 FROM memory_projections WHERE chat=? AND localId=? AND connection IS NOT ?').get(chat,local,connection))
+    return 'Previously synchronized elsewhere'
+  if(db.prepare(`SELECT 1 FROM memory_sync_jobs WHERE chat=? AND localId=? AND id!=? AND
+    (state IN ('writing','verify','conflict','failed') OR state='pending' AND (? IS NULL OR connection!=?))`)
+    .get(chat,local,job??'',job??null,connection))return 'Already queued or awaiting reconciliation'
 }
 export function hiddenEvidence(db:DatabaseSync,connection:string,local:string,dependencies:string[]=[]){
   return !!db.prepare(`SELECT 1 FROM memory_withdrawals WHERE connection=? AND object='evidence'

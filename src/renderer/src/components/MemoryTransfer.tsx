@@ -15,23 +15,33 @@ type Details=Props & {title:(id:string)=>string}
 const describe=(data:Record<string,number>)=>Object.entries(data).filter(([,n])=>n).map(([s,n])=>n.toLocaleString()+' '+s).join(' · ')
 const initial={messages:true,memories:false,summaries:false,assistants:false,unambiguous:false}
 
-function PathChoice({chat,project,title,chosen,pick}:{
-  chat:string;project:string;title:string;chosen?:string;pick:(id:string)=>void
+export function PathChoice({chat,project,title,chosen,pick,disabled}:{
+  chat:string;project:string;title:string;chosen?:string;pick:(id:string)=>void;disabled?:boolean
 }) {
   const [tips,list]=useState<PathTip[]>()
+  const [more,showMore]=useState(false)
   const [error,fail]=useState('')
+  const load=(offset=0)=>void window.chatlas.memoryPaths({project,chat,offset}).then(unwrap).then(page=>{
+    list(old=>offset?[...(old??[]),...page]:page)
+    showMore(page.length===50)
+  }).catch(e=>fail(issues[publicIssue(e)]))
   return <div className="memory-form">
-    <div className="settings-row"><span>{title}</span><button onClick={()=>void window.chatlas.memoryPaths({project,chat})
-      .then(unwrap).then(list).catch(e=>fail(issues[publicIssue(e)]))}>Inspect paths</button></div>
+    <div className="settings-row"><span>{title}</span><button onClick={()=>load()}>Inspect paths</button></div>
     {error && <p className="settings-error">{error}</p>}
     {tips && (tips.length ? <label>Main path for this transfer only
-      <select value={chosen??''} onChange={e=>pick(e.target.value)}><option value="">Skip</option>
+      <select disabled={disabled} value={chosen??''} onChange={e=>pick(e.target.value)}><option value="">Skip</option>
+        {chosen&&!tips.some(t=>t.id===chosen)&&<option value={chosen}>Previously selected reply</option>}
         {tips.map(t=><option key={t.id} value={t.id} disabled={!t.messages}>#{t.ordinal} · {t.messages} messages · {t.excerpt}</option>)}
       </select></label> : <p>No completed replies available.</p>)}
+    {more&&<button onClick={()=>load(tips?.length)}>Load more replies</button>}
   </div>
 }
 
-function Records({project,admin,config,busy,run,title}:Details & {run?:string}){
+export function Records({project,admin,config,busy,run,title,verify}:{
+  project:{id:string};admin?:Admin;config:{connections:{id:string;name:string}[]}
+  busy:boolean;run?:string;title:(chat:string)=>string
+  verify?:{connection:string;pick:(slug:string)=>void}
+}){
   const [page,show]=useState<TransferPage>()
   const [offset,move]=useState(0)
   const [error,fail]=useState('')
@@ -53,7 +63,9 @@ function Records({project,admin,config,busy,run,title}:Details & {run?:string}){
         <summary>{title(item.chat)} · {item.kind} · {item.state}</summary>
         <p>{config.connections.find(c=>c.id===item.connection)?.name} · {item.remoteId??item.id}</p>
         {item.payload && <pre>{item.payload}</pre>}
-        {item.canWithdraw && (key===confirm?<><p>This suppresses the record here and requests withdrawal from GBrain. The original chat remains. Other applications may retain copies.</p>
+        {verify&&verify.connection===item.connection&&item.state==='active'&&item.kind==='message'&&item.remoteId&&
+          <button onClick={()=>verify.pick(item.remoteId!)}>Use this page for verification</button>}
+        {admin&&item.canWithdraw && (key===confirm?<><p>This suppresses the record here and requests withdrawal from GBrain. The original chat remains. Other applications may retain copies.</p>
           <div className="settings-actions"><button disabled={busy} onClick={async()=>{
             if(await admin({op:'withdraw',id:item.id,connection:item.connection,confirmed:true})){choose(undefined);refresh(v=>v+1)}
           }}>Confirm withdrawal</button><button onClick={()=>choose(undefined)}>Keep</button></div></>:
@@ -243,7 +255,7 @@ export function MemoryTransfer(props:Props){
       {tracked && <Records key={selected[0]!.id} {...details(selected[0]!)}/>}</>}
     <div className="settings-row"><h3>Workspace activity</h3><button disabled={busy} onClick={()=>void admin({op:'status'})}>Refresh status</button></div>
     <p>{describe(config.activity)||'No transfers yet.'}</p>
-    <p>Committed means the server accepted a write. Indexing may still be pending. Verify means the outcome is being checked. Conflicts require review at the source.</p>
+    <p>Committed means the server accepted a write. Embedded confirms embedding only. Indexed requires explicit confirmation from GBrain. Verify means the outcome is being checked. Conflicts require review at the source.</p>
     {config.issues.map(item=><div className="settings-row" key={item.id}>
       <p>{config.connections.find(c=>c.id===item.connection)?.name} · {title(item.chat)} · {item.kind} · {item.state} · {issues[item.issue]}</p>
       {['verify','conflict','failed'].includes(item.state)&&<button disabled={busy} onClick={()=>void admin({op:'retry',id:item.id})}>Retry check</button>}
