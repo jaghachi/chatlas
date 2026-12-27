@@ -70,7 +70,7 @@ test('Custom discovery keeps only local text models and never returns raw server
   assert.equal(catalog.capabilities?.[model]?.tools, false)
   assert.equal(catalog.capabilities?.[model]?.topK, false)
   const manual = await adapter.resolve('manual')
-  assert.throws(() => configuredRoute(manual), { issue: 'unknownBudget' })
+  assert.equal(configuredRoute(manual).context, 16_384)
   assert.equal(configuredRoute(manual, { context: 4096 }).context, 4096)
   await assert.rejects(adapter.resolve('hosted'), { issue: 'cloudModel' })
   state.data = []
@@ -80,6 +80,16 @@ test('Custom discovery keeps only local text models and never returns raw server
   state.key = undefined
   assert.equal((await adapter.catalog()).issue, 'keyRequired')
   assert.ok(state.headers.every(value => value === 'Bearer ' + key))
+})
+
+test('Custom model windows accept a maximum alone and choose the largest valid alias', async t => {
+  const { adapter, state } = await fixture(t)
+  state.data = [{ ...entry, context_length: 4096, n_ctx: 16384 },
+    { id: 'max-only', max_context_length: 65536, max_input_tokens: 48000 }]
+  assert.equal((await adapter.resolve(model)).context, 16384)
+  const route = await adapter.resolve('max-only')
+  assert.equal(route.context, 65536)
+  assert.equal(route.maxInput, 48000)
 })
 
 test('Custom chat rechecks the selected model and guard before sending only reviewed text and supported settings', async t => {

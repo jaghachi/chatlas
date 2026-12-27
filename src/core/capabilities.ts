@@ -5,6 +5,7 @@ import { check } from './errors'
 export const framing = { message: 64, safety: 256 }
 export const minimumInput = framing.message + framing.safety + 1
 export const catalogLifetime = 24 * 60 * 60 * 1000
+const fallbackWindow = 16_384
 
 export function accessDenied(issue: Issue) {
   return ['signIn','signInExpired','signInDenied','signInAccount','planUnsupported','noPlan',
@@ -13,6 +14,10 @@ export function accessDenied(issue: Issue) {
 
 export function positive(value: unknown) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+export function largestWindow(...values: unknown[]) {
+  return Math.max(0, ...values.map(value => positive(value) ?? 0)) || undefined
 }
 
 export function reasoningLevels(value: unknown): string[] | undefined {
@@ -149,24 +154,24 @@ function smallest(...values: unknown[]) {
   return limits.length ? Math.min(...limits) : undefined
 }
 
-// A manual value is a planning choice. It cannot change an already loaded
-// runtime or lift a server cap unless an adapter supports an explicit allocation.
+// A fixed local instance and a connection limit still bound the usable
+// maximum. Adjustable runtimes can request more than their current allocation.
 export function contextCeiling(c: Capabilities) {
-  return smallest(c.connectionContext, c.providerContext, c.maxContext,
-    c.adjustableContext ? c.architecture : c.runtimeContext,
-    !positive(c.maxContext) && !c.adjustableContext ? c.defaultContext : undefined)
+  const maximum = largestWindow(c.maxContext, c.providerContext)
+  const runtimeLimit = c.adjustableContext ? c.architecture : c.runtimeContext
+  return smallest(c.connectionContext, runtimeLimit, maximum) ??
+    (c.adjustableContext ? undefined : positive(c.defaultContext))
 }
 
 function detectedWindow(c: Capabilities) {
-  const detected = positive(c.runtimeContext) ?? positive(c.defaultContext) ??
-    positive(c.connectionContext) ?? positive(c.providerContext) ??
-    (c.adjustableContext ? positive(c.architecture) : undefined)
-  return detected && smallest(detected, contextCeiling(c))
+  // Without a published ceiling an adjustable runtime can still report
+  // a default and a different allocation for the running model.
+  return contextCeiling(c) ?? largestWindow(c.runtimeContext, c.defaultContext)
 }
 
 export function contextSource(c: Capabilities, cached = false, manual?: number) {
   if (positive(manual)) return 'Manual'
-  if (!detectedWindow(c)) return 'Unknown'
+  if (!detectedWindow(c)) return 'Safe default'
   if (cached) return 'Cached'
   return windows.some(k => c.fallback?.includes(k)) ? 'Verified fallback' : 'Detected'
 }
@@ -174,12 +179,10 @@ export function contextSource(c: Capabilities, cached = false, manual?: number) 
 // Only the requested limit is an output parameter. Without one we still
 // plan space for a reply, bounded by the model's advertised output limit.
 export function modelBudget(c: Capabilities, local: boolean, manual?: number, limit?: number) {
-  const ceiling = contextCeiling(c)
-  const detected = detectedWindow(c)
-  // Codex owns its window and can compact it. Cap the initial Chatlas context
-  // locally when model/list omits capacity. This is never a reported model fact.
-  const context = manual === undefined ? detected ?? (c.routeVersion==='codex-app-server' ? 16_384 : 0) :
-    positive(manual) && manual > minimumInput && (!ceiling || manual <= ceiling) ? manual : 0
+  // The fallback is a planning choice only. Never cache it as a model fact
+  // or use it to reject a larger, explicitly supplied manual window.
+  const context = manual === undefined ? detectedWindow(c) ?? fallbackWindow :
+    positive(manual) && manual > minimumInput && manual <= (contextCeiling(c) ?? Number.MAX_SAFE_INTEGER) ? manual : 0
   const maxOutput = positive(c.maxOutput)
   const reserve = limit === undefined
     ? Math.min(maxOutput ?? context, local ? 2048 : 8192, Math.floor(context / 4), Math.max(0, context - minimumInput))

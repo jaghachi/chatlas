@@ -87,8 +87,8 @@ test('only installed local text models are offered, with no probe generations or
   assert.deepEqual(requests, ['/api/tags','/api/ps','/api/show'])
   await assert.rejects(model.inspect('missing:1'), { issue: 'missing' })
   const info = await model.inspect('test:1')
-  assert.equal(info.context, 4096)
-  assert.equal(info.reserve, 1024)
+  assert.equal(info.context, 32768)
+  assert.equal(info.reserve, 2048)
   assert.equal(info.overhead, 5)
   assert.equal(info.digest, valid.digest)
   assert.equal(info.capabilities.architecture, 32768)
@@ -241,7 +241,7 @@ test('Ollama discovers runtime, configured and architectural context separately 
   assert.equal(data.defaultEffort, 'very-high')
   assert.ok(data.tools && data.vision && data.streaming)
   const found = { ...route, ...await local.inspect(valid.name), model: valid.name }
-  assert.equal(found.context, 8192)
+  assert.equal(found.context, 32768)
   const opts = { context: 16384, limit: 3500, effort: 'very-high' }
   const events = await collect(local.stream(configuredRoute(found, opts), [], signal()))
   assert.deepEqual(events.at(-1), { kind: 'end', reportedModel: undefined, status: 'completed', inputTokens: 462 })
@@ -249,11 +249,12 @@ test('Ollama discovers runtime, configured and architectural context separately 
     options: { num_ctx: 16384, num_predict: 3500 } })
   await collect(local.stream(configuredRoute(found, { effort: 'false' }), [], signal()))
   assert.equal((sent[1] as { think: unknown }).think, false)
+  assert.equal((sent[1] as { options: { num_ctx: number } }).options.num_ctx, 32768)
   loaded = false
-  assert.equal((await local.inspect(valid.name)).context, 24576)
+  assert.equal((await local.inspect(valid.name)).context, 32768)
 })
 
-test('Ollama keeps text models with unknown capacity visible, manual configuration restores a budget', async () => {
+test('Ollama uses a safe default for missing capacity and accepts a verified manual window', async () => {
   const provider = new Ollama(async path => {
     if (path === '/api/tags') return chunks(JSON.stringify({ models: [valid] }))
     if (path === '/api/ps') throw new Fault('provider')
@@ -261,7 +262,7 @@ test('Ollama keeps text models with unknown capacity visible, manual configurati
   })
   assert.deepEqual((await provider.catalog()).models, [valid.name])
   const found = { ...route, ...await provider.inspect(valid.name), model: valid.name }
-  assert.throws(() => configuredRoute(found), { issue: 'unknownBudget' })
+  assert.equal(configuredRoute(found).context, 16_384)
   assert.equal(configuredRoute(found, { context: 500000 }).context, 500000)
 })
 

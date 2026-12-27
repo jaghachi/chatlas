@@ -3,7 +3,7 @@ import { localCalls,ollamaFunctions } from './functionCalls'
 import { textMessages } from './history'
 import { LOCAL, type Provider, type StreamEvent, type StudioConnection } from '../../core/connections'
 import { localProviderForId, type Capabilities, type Catalog, type Input, type Issue, type Profile, type Route } from '../../core/contracts'
-import { freshReasoning, modelBudget, positive } from '../../core/capabilities'
+import { freshReasoning, largestWindow, modelBudget, positive } from '../../core/capabilities'
 import { Fault, check, publicIssue } from '../../core/errors'
 import { modelName, object } from '../guards'
 import { loopback, loopbackFor, metadata, parseObject, type Transport } from './loopback'
@@ -69,7 +69,7 @@ function describe(info: Record<string, unknown>, entry: Tag, runtimeContext?: nu
   const architecture = object(metadata) && metadata['general.architecture']
   const trained = object(metadata) && typeof architecture === 'string' ? metadata[architecture + '.context_length'] : undefined
   const details = object(info.details) ? info.details.context_length : undefined
-  const capacity = positive(trained) ?? positive(details)
+  const capacity = largestWindow(trained, details)
   const configured = typeof info.parameters === 'string'
     ? Number(info.parameters.match(/^num_ctx\s+(\d+)\s*$/m)?.[1]) : undefined
   const capabilities: Capabilities = {
@@ -78,7 +78,7 @@ function describe(info: Record<string, unknown>, entry: Tag, runtimeContext?: nu
     // Ollama's localServingContextLength resolves the current server/model
     // defaults. Request options.num_ctx can override them up to the model's
     // own window. /api/ps reports the allocation for a running instance.
-    defaultContext: positive(info.serving_context_length) ?? positive(configured),
+    defaultContext: largestWindow(info.serving_context_length, configured),
     ...thinkingOptions(info, entry)
   }
   // The Go template program is never sent to the tokenizer. The shared
@@ -183,7 +183,10 @@ export class Ollama implements Provider {
       if (!object(row) || remote(row) || typeof row.digest !== 'string') continue
       const size = positive(row.context_length)
       const name = row.name ?? row.model
-      if (size && localName(name)) windows.set(name + '/' + row.digest, size)
+      if (size && localName(name)) {
+        const key = name + '/' + row.digest
+        windows.set(key, Math.max(size, windows.get(key) ?? 0))
+      }
     }
     return windows
   }

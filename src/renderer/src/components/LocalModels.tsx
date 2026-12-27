@@ -82,7 +82,7 @@ function LocalEditor({ workspace, provider, profile, close }: {
     onChange={() => { setError(''); setMessage('') }}>
     <div><strong>{profile ? 'Edit' : 'Add'} {custom ? 'OpenAI-compatible server' : template.name}</strong>
       <p>{template.hint}</p>
-      {custom && <p>If the server omits the context window, set it manually in Settings → Models.</p>}</div>
+      {custom && <p>If the server omits the context window, you can override the safe default in Settings → Models.</p>}</div>
     <div className="local-fields">
       <label>Profile name<input name="label" required autoFocus maxLength={40} autoComplete="off"
         defaultValue={profile?.label ?? nextName(provider, workspace.profiles.filter(isLocal))} disabled={disabled}/></label>

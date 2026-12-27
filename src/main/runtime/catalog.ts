@@ -1,5 +1,5 @@
 import type { Catalog, Capabilities } from '../../core/contracts'
-import { positive,reasoningLevels } from '../../core/capabilities'
+import { largestWindow,positive,reasoningLevels } from '../../core/capabilities'
 import { check } from '../../core/errors'
 import { cloudModelName,object,sensitiveModelText } from '../guards'
 import { configuration,digest,type Configuration } from './policy'
@@ -7,7 +7,7 @@ export { digest } from './policy'
 import type { Stdio } from './stdio'
 import { modelMetadata,type Launch } from './launch'
 
-type ModelWindows=Map<string,Pick<Capabilities,'runtimeContext'|'maxContext'|'effectivePercent'>>
+type ModelWindows=Map<string,Pick<Capabilities,'defaultContext'|'maxContext'|'effectivePercent'>>
 type Source={file:string;cwd:string;launch?:Launch}
 
 // model/list owns account access, visibility, and model selection. The raw
@@ -22,11 +22,11 @@ async function readWindows(source:Source):Promise<ModelWindows>{
     if(!object(row)||row.visibility!=='list'||!cloudModelName(row.slug))continue
     if(seen.has(row.slug)){windows.delete(row.slug);continue}
     seen.add(row.slug)
-    const runtimeContext=positive(row.default_context_window) ?? positive(row.context_window)
-    const maxContext=positive(row.max_context_window)
+    const defaultContext=largestWindow(row.default_context_window,row.context_window,row.context_length)
+    const maxContext=largestWindow(row.max_context_window,row.max_context_length)
     const percent=positive(row.effective_context_window_percent)
-    if(!runtimeContext || maxContext && runtimeContext>maxContext)continue
-    windows.set(row.slug,{runtimeContext,...(maxContext && {maxContext}),
+    if(!defaultContext && !maxContext)continue
+    windows.set(row.slug,{defaultContext,maxContext,
       ...(percent && percent<=100 && {effectivePercent:percent})})
   }
   return windows
@@ -63,14 +63,18 @@ export async function list(io:Stdio,scope:string,config:Configuration,source?:So
       const defaultEffort=typeof config.effort==='string' && levels?.includes(config.effort)?config.effort:
         preferred && (!levels?.length || levels.includes(preferred))?preferred:undefined
       const capacity=windows.get(model)
-      const runtimeContext=config.context ?? positive(raw.contextWindow) ?? capacity?.runtimeContext
-      const maxContext=positive(raw.maxContextWindow) ?? capacity?.maxContext
-      const percent=positive(raw.effectiveContextWindowPercent) ?? capacity?.effectivePercent
+      const defaultContext=largestWindow(raw.defaultContextWindow,raw.contextWindow,raw.contextLength,capacity?.defaultContext)
+      const maxContext=largestWindow(raw.maxContextWindow,raw.maxContextLength,capacity?.maxContext)
+      // Codex accepts a per-thread window. The configured value is only a
+      // candidate when neither catalog reports an explicit model maximum.
+      const runtimeContext=maxContext ?? largestWindow(config.context,defaultContext)
+      const reportedPercent=positive(raw.effectiveContextWindowPercent)
+      const percent=reportedPercent && reportedPercent<=100 ? reportedPercent : capacity?.effectivePercent
       const cap:Capabilities={
         reasoning:levels?.length?'configurable':defaultEffort?'fixed':'unknown',reasoningSource:'catalog',
         ...(levels?.length && {efforts:levels}),...(defaultEffort && {defaultEffort}),
-        ...(runtimeContext && {runtimeContext}),...(maxContext && {maxContext}),
-        ...(percent && percent<=100 && {effectivePercent:percent}),
+        ...(defaultContext && {defaultContext}),...(runtimeContext && {runtimeContext}),...(maxContext && {maxContext}),
+        ...(percent && {effectivePercent:percent}),
         ...(positive(raw.maxOutputTokens) && {maxOutput:positive(raw.maxOutputTokens)}),
         streaming:true,inputs:['text'],outputs:['text'],routeVersion:'codex-app-server'
       }

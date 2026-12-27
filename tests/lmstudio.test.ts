@@ -141,7 +141,7 @@ test('LM Studio retains unknown and unsupported reasoning models and scopes diag
   assert.equal(next.efforts, undefined)
 })
 
-test('LM Studio malformed or empty catalogs and missing context are actionable, the theoretical maximum is never a loaded size', async t => {
+test('LM Studio handles malformed or empty catalogs and uses a maximum when the loaded window is missing', async t => {
   const { lm, state } = await fixture(t)
   assert.equal((await lm.catalog()).issue, 'malformedCatalog')
   state.catalog = { models: [null] }
@@ -150,8 +150,11 @@ test('LM Studio malformed or empty catalogs and missing context are actionable, 
   assert.equal((await lm.catalog()).issue, 'lmEmpty')
   state.catalog = { models: [{ ...loaded, loaded_instances: [{ id, config: { context_length: -1 } }] }] }
   const found = await lm.resolve(id)
-  assert.throws(() => configuredRoute(found), { issue: 'unknownBudget' })
+  assert.equal(found.capabilities?.runtimeContext, undefined)
+  assert.equal(configuredRoute(found).context, 524288)
   assert.equal(configuredRoute(found, { context: 8192 }).context, 8192)
+  state.catalog = { models: [{ ...loaded, max_context_length: null, loaded_instances: [{ id }] }] }
+  assert.equal((await lm.resolve(id)).context, 16_384)
   state.status = 401
   assert.equal((await lm.catalog()).issue, 'lmDenied')
 })

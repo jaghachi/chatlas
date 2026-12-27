@@ -107,7 +107,7 @@ test('a rejected effort is disabled without replaying the prompt or changing mod
   } finally { await close() }
 })
 
-test('a prior implicit model survives a reordered catalog and a failed runtime check disables generation', async t => {
+test('a prior implicit model survives a reordered catalog and a missing window uses the fallback', async t => {
   const dir = temporaryProfile(t)
   const service = await stub(t)
   const store = new SQLiteStore(join(dir, 'chatvas.sqlite'))
@@ -125,8 +125,8 @@ test('a prior implicit model survives a reordered catalog and a failed runtime c
     await page.fill('.composer textarea', 'Preserve this draft')
     service.context = null
     await picker.selectOption('test:1')
-    await button(page, 'Configure model').waitFor()
-    assert.ok(await button(page, 'Send').isDisabled())
+    await page.locator('[role="meter"][aria-valuemax="14336"]').waitFor()
+    assert.ok(await button(page, 'Send').isEnabled())
     assert.equal(service.requests.length, 0)
     assert.equal(await page.inputValue('.composer textarea'), 'Preserve this draft')
   } finally { await close() }
@@ -154,7 +154,7 @@ test('sending on a branch-specific model never changes an implicit sibling selec
   } finally { await close() }
 })
 
-test('unknown context can be configured, persisted and reset without changing the model or reply limit', async t => {
+test('a manual context persists and resets to the safe default without changing the model or reply limit', async t => {
   const dir = temporaryProfile(t)
   const service = await stub(t)
   service.context = null
@@ -162,11 +162,12 @@ test('unknown context can be configured, persisted and reset without changing th
   const first = await desktop(dir)
   try {
     const { page } = first
-    await page.getByText('Context window unknown.', { exact: false }).waitFor()
+    await page.locator('[role="meter"][aria-valuemax="14336"]').waitFor()
     await page.fill('.composer textarea', 'Keep my draft')
-    assert.equal(await button(page, 'Send').isDisabled(), true)
-    await button(page, 'Configure model').click()
+    assert.equal(await button(page, 'Send').isEnabled(), true)
+    await button(page, 'Model settings').click()
     const dialog = page.getByRole('dialog', { name: 'Model settings' })
+    await dialog.getByText('Safe default', { exact: true }).waitFor()
     const context = dialog.getByLabel('Manual context window')
     await context.fill('-1')
     assert.ok(await context.evaluate(input => !(input as HTMLInputElement).validity.valid))
@@ -203,8 +204,8 @@ test('unknown context can be configured, persisted and reset without changing th
     await button(page, 'Reset to automatic').click()
     assert.equal(await page.getByLabel('Max output tokens').inputValue(), '1234')
     await button(page, 'Done').click()
-    await button(page, 'Configure model').waitFor()
-    assert.equal(await button(page, 'Send').isDisabled(), true)
+    await page.locator('[role="meter"][aria-valuemax="15150"]').waitFor()
+    assert.equal(await button(page, 'Send').isEnabled(), true)
     service.names = ['test:2']
     service.context = 64000
     await button(page, 'Refresh models').click()

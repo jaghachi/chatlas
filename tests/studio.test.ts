@@ -198,7 +198,7 @@ test('Studio switches only on an explicit, current downloaded selection and neve
   assert.equal(await studio.progress(), null)
   assert.deepEqual(service.loads, ['studio-b', 'studio-b'])
   service.context = null
-  await assert.rejects(turns.preview(prompt), { issue: 'unknownBudget' })
+  assert.equal((await turns.preview(prompt)).route.context, 16_384)
   service.context = 4096
   service.loaded = 'different'
   await assert.rejects(turns.preview(prompt), { issue: 'studioChanged' })
@@ -258,7 +258,7 @@ test('Studio uses live per-load limits and reasoning controls, omits a default o
   const req = { ...request(id), profileId: 'unsloth', model, tuning: { effort: 'max' } }
   assert.equal((await turns.preview(req)).route.context, 65536)
   service.context = null
-  await assert.rejects(turns.preview(req), { issue: 'unknownBudget' })
+  assert.equal((await turns.preview(req)).route.context, 16_384)
   const manual = { ...req, tuning: { ...req.tuning, context: 32768 } }
   const { stamp } = await turns.preview(manual)
   await turns.start({ ...manual, operationId: randomUUID(), stamp })

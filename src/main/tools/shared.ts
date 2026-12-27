@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { Connections } from '../../core/connections'
 import type { ResourceAccount,Resources } from '../../core/hosted'
 import type { Route } from '../../core/contracts'
-import { catalogLifetime,modelBudget } from '../../core/capabilities'
+import { catalogLifetime } from '../../core/capabilities'
 import { check,Fault } from '../../core/errors'
 import { familyNames,type Service,type Family } from '../../core/routing'
 import { addUsage } from '../../core/resultBuffer'
@@ -98,13 +98,11 @@ export function modelServices(store:SQLiteStore,connections:Connections,accounts
           family==='connectors'?{endpoint:resources?.endpoint,names:resources?.names}:
           family==='shell' && resources?.skills?.length?{skills:resources.skills}:undefined
         const targets=[p.destination,use?.endpoint,...use?.names ?? [],...use?.stores ?? [],...use?.skills ?? []].filter(Boolean)
-        const known=modelBudget(caps!,false).context
         const identity=['model',p.id,saved.scope,model,family,...use?[use]:[]]
         const service:Service={id:digest(identity),family,name:p.label+' · '+(saved.catalog.names?.[model] ?? model),
           destination:targets.join(' · '),account:p.account ?? p.label,
           usage:studio?'Additional local request · '+(family==='search'?'Studio can access the web':'Studio can run code · approval required'):
-            'Additional model request · '+p.usage,execution:studio?'server':'model',
-          unavailable:unavailable ?? (!known?'No context limit was verified for this model.':undefined)}
+            'Additional model request · '+p.usage,execution:studio?'server':'model',unavailable}
         const stamp=digest([p,saved.scope,caps,model,family,at,use])
         services.push({service,stamp,tool:queryTool(family),check:current,invoke:async(args,ctx)=>{
           const request=query.safeParse(args)

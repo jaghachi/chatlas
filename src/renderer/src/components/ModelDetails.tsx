@@ -20,6 +20,7 @@ export function ContextSettings({ org, catalog, model }: Props) {
   const caps = catalog.capabilities?.[model] ?? {}
   const options = org.get('global', id, model)
   const manual = options.context
+  const source = contextSource(caps, catalog.cached, manual)
   const ceiling = contextCeiling(caps)
   const auto = modelBudget(caps, local)
   const current = modelBudget(caps, local, manual)
@@ -33,15 +34,15 @@ export function ContextSettings({ org, catalog, model }: Props) {
     org.update('global', next, id, model)
   }
   return <section className="context-settings">
-    <h3>Context window <span className="source-tag">{contextSource(caps, catalog.cached, manual)}</span></h3>
+    <h3>Context window <span className="source-tag">{source}</span></h3>
     <div className="window-stats">
       <span>Automatic <strong>{tokens(auto.context)}</strong></span>
       {caps.maxContext && <span>Maximum <strong>{tokens(caps.maxContext)}</strong></span>}
       <span>Effective <strong>{tokens(current.context)}</strong></span>
     </div>
-    {!auto.context && <small>{catalog.studio && catalog.studio.active !== model ?
-      'Context window unknown. Load this model to check its runtime window.' :
-      'Context window unknown. The provider did not supply a usable window. Enter a verified size to enable generation.'}</small>}
+    {source === 'Safe default' && <small>{catalog.studio && catalog.studio.active !== model ?
+      'Load this model to check its runtime window.' :
+      'The provider did not report a window. You can enter a verified size below.'}</small>}
     <div className="window-controls">
       <label>Manual context window<input ref={field} type="number" placeholder="Automatic" defaultValue={manual ?? ''}
         min={minimumInput + 1} max={ceiling ?? Number.MAX_SAFE_INTEGER} step={1}

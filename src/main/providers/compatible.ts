@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { modelBudget, positive } from '../../core/capabilities'
+import { largestWindow, modelBudget, positive } from '../../core/capabilities'
 import type { StreamEvent, StudioConnection } from '../../core/connections'
 import { isLocal, localProviderForId, type Capabilities, type Catalog, type Input, type Issue, type Profile, type Route } from '../../core/contracts'
 import { check, Fault, publicIssue } from '../../core/errors'
@@ -49,12 +49,12 @@ function discover(data: unknown, key?: string) {
       excluded.push({ id, reason: 'Requires a local model with streaming text chat.' })
       continue
     }
-    // Bare IDs are common. Leave the context unknown until the user sets
-    // a manual window if the runtime did not report one.
     const capabilities: Capabilities = {
       ...chatControls(false, false, entry), topK: false,
-      runtimeContext: positive(entry.context_length) ?? positive(entry.max_model_len) ?? positive(entry.n_ctx),
-      maxContext: positive(entry.max_context_length), maxOutput: positive(entry.max_output_tokens)
+      runtimeContext: largestWindow(entry.context_length, entry.max_model_len, entry.n_ctx),
+      defaultContext: largestWindow(entry.default_context_window, entry.context_window),
+      maxContext: largestWindow(entry.max_context_length, entry.max_context_window),
+      maxInput: positive(entry.max_input_tokens), maxOutput: positive(entry.max_output_tokens)
     }
     const previous = choices.get(id)
     if (previous && JSON.stringify(previous) !== JSON.stringify(capabilities)) {

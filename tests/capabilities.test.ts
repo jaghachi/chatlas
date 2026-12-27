@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { configuredRoute, inputBudget, modelBudget, validTuning } from '../src/core/capabilities'
+import { configuredRoute, contextCeiling, contextSource, inputBudget, modelBudget, validTuning } from '../src/core/capabilities'
 import { Connections, type Provider } from '../src/core/connections'
 import { planContext } from '../src/core/contextPlan'
 import type { Capabilities, Input, Route } from '../src/core/contracts'
@@ -52,7 +52,10 @@ test('meter, preview, commit and provider agree at independent input and output 
   const bigger = { ...excess, text: 'x'.repeat(300000), model: 'large', tuning: { effort: 'future-high', limit: 180000 } }
   validate('preview', bigger)
   assert.equal(inputBudget((await turns.preview(bigger)).route), 820000)
-  await assert.rejects(turns.preview({ ...req, model: 'unknown' }), { issue: 'unknownBudget' })
+  const fallback = await turns.preview({ ...req, model: 'unknown' })
+  assert.equal(fallback.route.context, 16_384)
+  assert.equal(fallback.route.reserve, 500)
+  await assert.rejects(turns.preview({ ...req, model: 'unknown', text: 'x'.repeat(16_384) }), { issue: 'budget' })
   const manual = { ...req, model: 'unknown', tuning: { context: 550000, limit: 20000 } }
   const configured = await turns.preview(manual)
   assert.equal(inputBudget(configured.route), 530000)
@@ -61,6 +64,27 @@ test('meter, preview, commit and provider agree at independent input and output 
   await turns.start({ ...req, stamp: preview.stamp, operationId: randomUUID() })
   await t.waitFor(() => assert.equal(store.hasOpen(id), false))
   assert.deepEqual(sent, [preview.route])
+})
+
+test('automatic context uses the largest usable window and respects fixed runtime and connection limits', () => {
+  const caps = { defaultContext: 8192, maxContext: 128000, effectivePercent: 95, maxInput: 100000 }
+  assert.equal(inputBudget(modelBudget(caps, false)), 100000)
+  assert.equal(modelBudget({ ...caps, connectionContext: 64000 }, false).context, 64000)
+  assert.equal(modelBudget({ ...caps, runtimeContext: 4096 }, true).context, 4096)
+  assert.equal(modelBudget({ ...caps, adjustableContext: true, runtimeContext: 4096 }, true).context, 128000)
+  assert.equal(modelBudget({ adjustableContext: true, runtimeContext: 4096, defaultContext: 8192 }, true).context, 8192)
+  assert.equal(modelBudget({ runtimeContext: 4096, architecture: 128000 }, true).context, 4096)
+  assert.equal(modelBudget({ maxContext: 4096 }, false).context, 4096)
+  assert.equal(contextSource({ maxContext: 4096 }, true), 'Cached')
+})
+
+test('safe default is only a planning budget and never becomes a discovered cap', () => {
+  const caps = { maxContext: NaN, runtimeContext: -1, defaultContext: 0.5, maxInput: 3000, maxOutput: 500 }
+  assert.equal(contextSource(caps, true), 'Safe default')
+  assert.equal(contextCeiling(caps), undefined)
+  assert.deepEqual(modelBudget(caps, false), { context: 16_384, reserve: 500, maxInput: 3000 })
+  assert.equal(modelBudget(caps, true, 50000).context, 50000)
+  assert.equal(modelBudget(caps, true, -1).context, 0)
 })
 
 test('summary chunks use the same model window and independent input cap', t => {

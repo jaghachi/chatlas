@@ -27,19 +27,19 @@ export async function compatibility(t:TestContext,service:LocalService) {
       await sample.verify(session)
       const {page}=session
       if(service.context===null) {
-        await page.getByText('Context window unknown.',{exact:false}).waitFor()
+        await page.locator('[role="meter"][aria-valuemax="14336"]').waitFor()
         await page.fill('textarea','Retained')
-        assert.ok(await button(page,'Send').isDisabled())
+        assert.ok(await button(page,'Send').isEnabled())
         await fit(page)
         await button(page,'Select message 1').click()
         await button(page,'Select message 2').click()
         assert.equal(await page.inputValue('textarea'),'Retained')
-        await button(page,'Configure model').click()
+        await button(page,'Model settings').click()
         await page.getByLabel('Manual context window').fill('32000')
         await button(page,'Done').click()
-        await page.getByRole('meter').waitFor()
+        await page.locator('[role="meter"][aria-valuemax="29952"]').waitFor()
         await page.getByLabel('Model',{exact:true}).selectOption('test:2')
-        await page.getByText('Context window unknown.',{exact:false}).waitFor()
+        await page.locator('[role="meter"][aria-valuemax="14336"]').waitFor()
       } else {
         const input={model:'test:1',profileId:'ollama',limit:8000}
         assert.equal((await call(page,'budget',input)).context,320000)

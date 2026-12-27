@@ -254,7 +254,11 @@ export class CodexRuntime implements AgentRuntime {
         ...(dynamic?.length && preview.mode==='fresh' && {dynamicTools:dynamic})}
       const suppress=(family:'search'|'images')=>routing?.choices.some(s=>s.family===family &&
         (s.state==='service'||s.state==='disabled')) && !routing.native.includes(family)
-      const overrides={...search?.config,...options.config,...(suppress('search') && {web_search:'disabled'}),
+      // Request the discovered window on this thread only. A manual planning
+      // limit or an unverified fallback must not reconfigure Codex.
+      const window=refreshed.catalog.capabilities![model]!.runtimeContext
+      const overrides={...search?.config,...options.config,...(window && {model_context_window:window}),
+        ...(suppress('search') && {web_search:'disabled'}),
         ...(suppress('images') && {'features.image_generation':false})}
       this.queue=queue
       this.browserEpoch=services?.browserEpoch

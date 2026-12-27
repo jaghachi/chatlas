@@ -60,7 +60,6 @@ export function RuntimePicker({run,locked,panel}:{run:Pick;locked:boolean;panel:
     run.plan && !run.canPlan?'Plan mode is unavailable. Recheck Codex or turn off Plan mode.':
     invalidEffort?'Reasoning effort unavailable. Review the current runtime options.':status.detail ?? help[state]
   const ceiling=contextCeiling(caps)
-  const maximum=caps.maxContext && caps.maxContext>budget.context ? caps.maxContext : undefined
   return <section ref={panel} className="runtime-picker" aria-label="Codex runtime">
     <div className="run-top"><Bot/><strong>Codex</strong>{status.version && <span>{status.version}</span>}
       {(run.canPlan || run.plan) && <button type="button" className="run-mode" aria-label="Plan mode" aria-pressed={run.plan}
@@ -76,7 +75,7 @@ export function RuntimePicker({run,locked,panel}:{run:Pick;locked:boolean;panel:
     {status.native && <details className="run-policy">
       <summary title="Native Codex settings">{describePolicy(status.native,run.scoped.levels.effective,run.searchLabel)}</summary>
       {known && <div>{model} · {run.plan?'Plan mode':'Default mode'} · {effort ?? 'Default effort'}</div>}
-      {!!maximum && <div>Catalog maximum · {maximum.toLocaleString()} tokens. Codex controls the active window.</div>}
+      {known && caps.maxContext && <div>Catalog maximum · {caps.maxContext.toLocaleString()} tokens</div>}
       <div>Codex enforces the effective permissions for this folder. A stricter system policy can limit these settings.</div>
       <NativeServers status={status}/>
       {Object.entries(status.native.features).map(([name,active])=><div key={name}>{name.replaceAll('_',' ')} · {active?'Enabled':'Off in Codex'}</div>)}
@@ -96,8 +95,8 @@ export function RuntimePicker({run,locked,panel}:{run:Pick;locked:boolean;panel:
       <label>Context window<input data-setting="context" aria-label="Context window" type="number" min={minimumInput+1} max={ceiling} disabled={!known || busy} placeholder={caps.runtimeContext?.toLocaleString() ?? 'Codex managed'}
         value={context ?? ''} onChange={e=>run.tune({context:e.target.value?Number(e.target.value):undefined})}/></label>
     </div>}
-    {catalog && known && <p>{!budget.context ? ceiling?'Clear the manual limit or enter up to '+ceiling.toLocaleString()+' tokens.':'Set a verified window in tokens for this account, project and model.' :
-      (context?'Manual window':caps.runtimeContext?'Codex window':'Codex managed · Chatlas planning cap')+' · '+budget.context.toLocaleString()+' tokens'+
+    {catalog && known && <p>{!budget.context ? ceiling?'Clear the manual limit or enter up to '+ceiling.toLocaleString()+' tokens.':'Clear the manual limit or enter a valid token count.' :
+      (context?'Manual window':caps.runtimeContext?'Codex window':'Codex managed · Safe default')+' · '+budget.context.toLocaleString()+' tokens'+
       (budget.maxInput?' · '+inputBudget(budget).toLocaleString()+' for input':'')}</p>}
   </section>
 }

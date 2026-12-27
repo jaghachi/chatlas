@@ -137,7 +137,8 @@ test('default and maximum, explicit unavailability and fine-tuned IDs remain dis
     { ...future, available: false }
   ] }, excluded)
   assert.equal(first?.id, id)
-  assert.equal(contextSource(first!.capabilities), 'Unknown')
+  assert.equal(contextSource(first!.capabilities), 'Detected')
+  assert.equal(modelBudget(first!.capabilities, false).context, 450000)
   assert.equal(modelBudget(first!.capabilities, false, 300000).context, 300000)
   assert.equal(second?.capabilities.maxInput, 922000)
   assert.match(excluded[0]!.reason, /unavailable/)
@@ -160,11 +161,22 @@ test('plan catalog preserves account order and separates default, maximum and us
   assert.equal(c.defaultEffort, 'medium')
   assert.deepEqual(c.advertisedEfforts, ['medium', 'ultra', 'persistent', 'new-level'])
   assert.deepEqual(first!.efforts, ['medium', 'new-level'])
-  assert.equal(inputBudget(modelBudget(c, false)), 258400)
+  assert.equal(modelBudget(c, false).context, 872000)
+  assert.equal(inputBudget(modelBudget(c, false)), 828400)
   assert.equal(modelBudget(c, false, 872000).context, 872000)
   assert.equal(modelBudget(c, false, 872001).context, 0)
   assert.deepEqual(second!.efforts, [])
   assert.equal(modelBudget(second!.capabilities, false).context, 12288)
+})
+
+test('OpenAI discovery checks both catalog and nested window fields and ignores malformed values', () => {
+  const [plan] = planModels({ models: [{ ...astra, default_context_window: 32000, context_length: 64000,
+    context_window: 'invalid', capabilities: { context_window: 128000 } }] })
+  assert.equal(modelBudget(plan!.capabilities, false).context, 128000)
+  const [api] = apiModels({ data: [{ id: astra.slug, context_window: 64000, max_context_window: 128000,
+    capabilities: { max_context_window: 256000, max_context_length: 320000 } }] })
+  assert.equal(modelBudget(api!.capabilities, false).context, 320000)
+  assert.equal(api!.capabilities.maxInput, undefined)
 })
 
 test('API metadata overrides larger and smaller documented windows, including a separate input limit', () => {
@@ -203,11 +215,11 @@ test('API documentation is a per-field fallback for exact returned API IDs only'
   assert.equal(codex!.capabilities.maxInput, 272_000)
   assert.deepEqual(codex!.efforts, ['low', 'medium', 'high', 'xhigh'])
   const [plan] = planModels({ models: [astra] })
-  assert.equal(contextSource(plan!.capabilities), 'Unknown')
+  assert.equal(contextSource(plan!.capabilities), 'Safe default')
   assert.equal(plan!.capabilities.maxOutput, undefined)
   assert.equal(plan!.capabilities.efforts, undefined)
   assert.equal(plan!.capabilities.outputLimit, false)
-  assert.equal(modelBudget(plan!.capabilities, false).context, 0)
+  assert.equal(modelBudget(plan!.capabilities, false).context, 16_384)
 })
 
 test('new compatible models are deduplicated and stay visible without a context window', () => {
@@ -221,7 +233,7 @@ test('new compatible models are deduplicated and stay visible without a context 
   assert.deepEqual(models.map(m => m.id), [future.id, 'another'])
   assert.equal(models[0]!.name, 'Next Codex')
   const c = models[0]!.capabilities
-  assert.equal(contextSource(c), 'Unknown')
+  assert.equal(contextSource(c), 'Safe default')
   assert.equal(c.tools, true)
   assert.equal(c.structured, true)
   assert.equal(c.vision, true)
@@ -267,7 +279,8 @@ test('invalid provider values never become limits, labels or raw diagnostics', (
       ] }] })
     const c = model!.capabilities
     assert.equal(model!.name, astra.slug)
-    assert.equal(contextSource(c), 'Unknown')
+    assert.equal(contextSource(c), 'Safe default')
+    assert.equal(modelBudget(c, false).context, 16_384)
     assert.equal(c.maxInput, undefined)
     assert.equal(c.maxOutput, undefined)
     assert.equal(c.effectivePercent, undefined)

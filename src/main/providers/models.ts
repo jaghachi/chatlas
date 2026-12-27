@@ -1,5 +1,5 @@
 import type { Family } from '../../core/routing'
-import { positive, reasoningLevels, resolveCapabilities } from '../../core/capabilities'
+import { largestWindow, positive, reasoningLevels, resolveCapabilities } from '../../core/capabilities'
 import type { Capabilities } from '../../core/contracts'
 import { check } from '../../core/errors'
 import { cloudModelName, incompatibleType, object, sensitiveModelText } from '../guards'
@@ -82,16 +82,17 @@ function fields(entry: Record<string, unknown>, plan: boolean) {
   const inputs = read('input_modalities')
   const outputs = read('output_modalities')
   const percent = positive(read('effective_context_window_percent'))
-  const window = positive(read('context_window')) ?? positive(read('context_length'))
-  const context = positive(read('default_context_window'))
-  const maxContext = positive(read('max_context_window'))
+  const window = largestWindow(entry.context_window, nested.context_window, entry.context_length, nested.context_length)
+  const context = largestWindow(entry.default_context_window, nested.default_context_window)
+  const maxContext = largestWindow(entry.max_context_window, nested.max_context_window,
+    entry.max_context_length, nested.max_context_length)
   const detected: Capabilities = {
     // Plan visibility establishes the streaming Responses route. The API key
     // catalog mixes multiple endpoints, so bare API IDs need separate evidence.
     endpoint: plan || responses || hasEndpoint ? 'responses' : undefined,
     minOutput: 16, streaming: support('streaming') ?? (plan ? true : undefined),
     inputs: modalities(inputs), outputs: modalities(outputs),
-    defaultContext: context ?? (plan || maxContext ? window : undefined),
+    defaultContext: plan || context || maxContext ? largestWindow(context, window) : undefined,
     providerContext: !plan && !context && !maxContext ? window : undefined,
     maxContext,
     effectivePercent: percent && percent <= 100 ? percent : undefined,
