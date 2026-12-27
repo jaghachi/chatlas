@@ -1,6 +1,7 @@
 {
   "name": "chatlas",
   "productName": "Chatlas",
+  "desktopName": "io.github.jaghachi.Chatlas.Devel.desktop",
   "version": "1.0.0",
   "description": "Chatlas is a local-first visual AI workspace for branching conversations, managing context, and exploring ideas across multiple AI models.",
   "author": "Kaleab Ayenew <kalishayish16@gmail.com>",
@@ -17,6 +18,7 @@
     "mcp:pair": "tsx src/bridge/index.ts --pair",
     "mcp:identity": "tsx src/bridge/index.ts --public",
     "dev": "install-electron && electron-vite dev",
+    "linux:launcher": "node build/install-linux-launcher.cjs",
     "build": "npm run typecheck && electron-vite build",
     "preview": "install-electron && electron-vite preview",
     "dist": "npm run build && electron-builder",
@@ -69,6 +71,9 @@
   "build": {
     "appId": "com.chatnodescanvas.app",
     "productName": "Chat Nodes Canvas",
+    "extraMetadata": {
+      "desktopName": "io.github.jaghachi.Chatlas.desktop"
+    },
     "beforePack": "./build/before-pack.cjs",
     "directories": {
       "output": "release"
@@ -125,6 +130,11 @@
         }
       ],
       "icon": "build/icon.png",
+      "desktop": {
+        "entry": {
+          "Name": "Chatlas"
+        }
+      },
       "category": "Utility"
     }
   },

@@ -72,12 +72,17 @@ export function locateCodex():string|undefined {
   }
   const local=process.env.LOCALAPPDATA,roaming=process.env.APPDATA
   const home=homedir()
+  // Linux's standalone installer links ~/.local/bin/codex here. Check the
+  // install directly too, since a 0002 umask can leave ~/.local/bin group-writable.
+  const standalone=join('.codex','packages','standalone')
+  const standaloneBin=join(home,standalone,'current','bin')
   const roots=win?[
     ...(local?[join(local,'Programs','OpenAI','Codex','bin')]:[]),
     join(home,'AppData','Local','Programs','OpenAI','Codex','bin'),
     ...(process.env.ProgramFiles?[join(process.env.ProgramFiles,'OpenAI','Codex','bin')]:[]),
     ...(roaming?[join(roaming,'npm')]:[])
-  ]:[join(home,'.local','bin'),join(home,'.cargo','bin'),join(home,'.npm-global','bin'),
+  ]:[join(home,'.local','bin'),...(process.platform==='linux'?[standaloneBin]:[]),
+    join(home,'.cargo','bin'),join(home,'.npm-global','bin'),
     '/usr/local/bin','/usr/bin','/opt/homebrew/bin','/Applications/Codex.app/Contents/Resources']
   const exe=win?'codex.exe':'codex'
   const platform=win?'pc-windows-msvc':process.platform==='darwin'?'apple-darwin':'unknown-linux-musl'
@@ -90,7 +95,7 @@ export function locateCodex():string|undefined {
     // Linux npm releases now put the native executable in bin/ instead of
     // codex/. Resolve both layouts directly, never the npm JavaScript shim.
     const layouts=process.platform==='linux'?['bin','codex']:['codex']
-    const binaries=layouts.flatMap(dir=>{
+    const binaries=root===standaloneBin?[]:layouts.flatMap(dir=>{
       const native=join('vendor',triple,dir,exe)
       return [join(npm,'node_modules','@openai',optional,native),join(npm,native)]
     })
@@ -101,6 +106,11 @@ export function locateCodex():string|undefined {
         if(win) {
           if(!file.toLowerCase().endsWith('\\codex.exe') || !within(realpathSync.native(dirname(candidate)),file)) continue
         } else {
+          if(root===standaloneBin){
+            // The current link must resolve to releases/<version>/bin/codex.
+            const release=dirname(dirname(file))
+            if(dirname(release)!==join(realpathSync.native(home),standalone,'releases') || file!==join(release,'bin',exe))continue
+          }
           // Allow a system install or the invoking user's own install, never
           // a group/world-writable executable or installation directory.
           if(file.endsWith('.js') || [file,dirname(file),root].some(item=>{

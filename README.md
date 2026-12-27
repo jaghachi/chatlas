@@ -21,6 +21,8 @@ npm run dev
 
 The development script installs Electron 45’s runtime automatically before starting electron-vite. The first run needs internet access unless the dependencies and runtime are cached. You can open the workspace without an AI account or model. After a dependency update, close the app and repeat both commands.
 
+On Linux, run `npm run linux:launcher` once to add Chatlas to your app menu and give the running window its dock icon. The launcher starts `npm run dev` in this checkout. Run the command again if you move the checkout.
+
 Existing development workspaces open in place. See [Data and privacy](#data-and-privacy) for storage details and the [rebranding report](docs/chatlas/phase-0.5-rebranding.md) for compatibility checks.
 
 Standalone is the default. For optional access while Electron is closed, follow the [foreground hub and recovery guide](docs/chatlas/HUB.md). Each workspace has exactly one owner. The [recovery test](docs/chatlas/PERFORMANCE.md#foreground-recovery) records an intermittent subprocess exit under stress on Node 24.15.0.

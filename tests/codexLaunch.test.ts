@@ -10,26 +10,57 @@ const key=String.raw`HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\
 const name=(version:string,arch='x64')=>'OpenAI.Codex_'+version+'_'+arch+'__2p2nqsd0c76g0'
 const listing=(...names:string[])=>names.map(n=>key+'\\'+n).join('\r\n')
 
+function linuxInstallation(t:TestContext) {
+  const home=realpathSync.native(mkdtempSync(join(tmpdir(),'chatlas-codex-')))
+  const original=process.env.HOME
+  t.after(()=>{
+    if(original===undefined)delete process.env.HOME
+    else process.env.HOME=original
+    rmSync(home,{recursive:true,force:true})
+  })
+  process.env.HOME=home
+  const install=(file:string)=>{
+    mkdirSync(dirname(file),{recursive:true,mode:0o700})
+    writeFileSync(file,'fixture',{mode:0o700})
+    return file
+  }
+  return {home,install}
+}
+
+test('Linux finds the standalone Codex release even when ~/.local/bin is group-writable',
+  {skip:process.platform!=='linux'},t=>{
+    const {home,install}=linuxInstallation(t)
+    const standalone=join(home,'.codex','packages','standalone')
+    const release=join(standalone,'releases','0.180.0-x86_64-unknown-linux-musl')
+    const file=install(join(release,'bin','codex'))
+    const current=join(standalone,'current')
+    symlinkSync(release,current)
+    const bin=join(home,'.local','bin')
+    mkdirSync(bin,{recursive:true})
+    chmodSync(bin,0o775)
+    symlinkSync(join(current,'bin','codex'),join(bin,'codex'))
+    const fallback=install(join(home,'.cargo','bin','codex'))
+    assert.equal(locateCodex(),file)
+    chmodSync(dirname(file),0o775)
+    assert.equal(locateCodex(),fallback)
+    chmodSync(dirname(file),0o755)
+    chmodSync(file,0o775)
+    assert.equal(locateCodex(),fallback)
+    const outside=join(home,'other')
+    install(join(outside,'bin','codex'))
+    rmSync(current)
+    symlinkSync(outside,current)
+    assert.equal(locateCodex(),fallback)
+  })
+
 test('Linux Codex discovery skips npm shims and unsafe installs, and supports both native layouts',
   {skip:process.platform!=='linux'},t=>{
-    const home=realpathSync.native(mkdtempSync(join(tmpdir(),'chatlas-codex-')))
-    const original=process.env.HOME
-    t.after(()=>{
-      if(original===undefined)delete process.env.HOME
-      else process.env.HOME=original
-      rmSync(home,{recursive:true,force:true})
-    })
-    process.env.HOME=home
+    const {home,install}=linuxInstallation(t)
     const prefix=join(home,'.local')
     const npm=join(prefix,'lib','node_modules','@openai','codex')
     const bin=join(prefix,'bin')
     const arch=process.arch==='arm64'?'aarch64':'x86_64'
     const vendor=join(npm,'node_modules','@openai','codex-linux-'+process.arch,'vendor',arch+'-unknown-linux-musl')
-    const install=(file:string)=>{
-      mkdirSync(dirname(file),{recursive:true,mode:0o700})
-      writeFileSync(file,'fixture',{mode:0o700})
-      return file
-    }
     mkdirSync(bin,{recursive:true,mode:0o700})
     symlinkSync(install(join(npm,'bin','codex.js')),join(bin,'codex'))
     const legacy=install(join(vendor,'codex','codex'))

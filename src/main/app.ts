@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, Menu, safeStorage, shell } from 'electron'
 import { mkdirSync } from 'node:fs'
 import { join,sep } from 'node:path'
 import { fileURLToPath,pathToFileURL } from 'node:url'
+import icon from '../../build/icon.png?asset'
 import type { Provider } from '../core/connections'
 import { Turns } from '../core/turns'
 import { AttachedDesktop,HubClient } from '../hub/client'
@@ -139,6 +140,7 @@ export function runDesktop(provider: Provider) {
     window = new BrowserWindow({
       width: 1440, height: 920, minWidth: 840, minHeight: 580,
       title: 'Chatlas', backgroundColor: '#f7f8f8', autoHideMenuBar: true,
+      ...(process.platform === 'linux' && { icon }),
       webPreferences: {
         preload: join(__dirname, '../preload/index.js'),
         partition: 'persist:chatvas-local', contextIsolation: true, sandbox: true,
