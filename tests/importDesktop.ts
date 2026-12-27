@@ -292,7 +292,7 @@ test('Unified import · review exact messages, verify a known page and inspect r
     await settings.getByLabel('Authentication').selectOption('bearer')
     await button(page,'Choose secret file and test connection').click()
     await settings.getByText(/Connection saved/).waitFor()
-    await settings.getByRole('button',{name:'Preferences',exact:true}).click()
+    await settings.getByRole('button',{name:'Memory',exact:true}).click()
     await settings.getByLabel('Default memory provider').selectOption('gbrain')
     await settings.getByLabel('Personal memory connection').selectOption({index:1})
     await button(page,'Apply defaults').click()

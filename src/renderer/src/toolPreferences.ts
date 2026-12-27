@@ -19,6 +19,7 @@ export function useToolPreferences(w:Workspace,status:RuntimeStatus){
   const prefs=state && state.chat===chat?state.data:emptyPreferences()
   async function update(action:SettingsAction){
     const ticket=++latest.current
+    if(action.op!=='read')w.setIssue(null)
     try{
       const data=unwrap(await window.chatlas.toolSettings(action))
       if(ticket===latest.current)set({chat:action.chat,data})

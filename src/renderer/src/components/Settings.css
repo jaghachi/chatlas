@@ -126,3 +126,38 @@
 .hub-host { display:flex; gap:6px; align-items:center; padding:4px 8px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 .preferences .hub-copy { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .preferences .hub-copy input { width:16px; height:16px; accent-color:var(--accent); }
+
+.connection-directory > div { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+.connection-directory button {
+  text-align:left; padding:11px 13px; gap:12px; border:var(--line); border-radius:10px;
+  white-space:normal; overflow-wrap:anywhere; color:var(--text);
+}
+.connection-directory button:hover:not(:disabled) { border-color:var(--accent); }
+.connection-directory button > span { flex:1; min-width:0; }
+.connection-directory strong { font-weight:580; }
+.connection-directory small { display:block; font-size:12px; font-weight:420; }
+.connection-directory svg { color:var(--accent); width:19px; }
+.connection-directory svg:last-child { width:15px; color:var(--muted); }
+.connection-back { display:flex; justify-content:space-between; padding:10px 0; border-bottom:var(--line); margin-bottom:12px; }
+.connection-back button { padding:4px 7px; color:var(--accent); }
+.connection-back svg { width:15px; }
+.connection-back + section { padding-top:3px; }
+.settings-content > .settings-error { margin:8px 0 16px; }
+.mcp-connections { grid-template-columns:minmax(0,1fr); }
+.mcp-connections fieldset { min-width:0; border:none; }
+.connection-fields { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; font-size:13px; overflow-wrap:anywhere; }
+.connection-fields pre {
+  user-select:text; white-space:pre-wrap; background:var(--faint); padding:12px;
+  font-size:12px; border-radius:8px; max-height:22vh; overflow:auto;
+}
+.connection-fields code { user-select:text; }
+.connection-fields > button { justify-self:start; }
+.connection-fields article { padding:14px; border:var(--line); border-radius:12px; }
+.connection-fields label.check { display:flex; align-items:center; gap:8px; }
+.connection-fields input[type=checkbox] { width:16px; height:16px; accent-color:var(--accent); }
+.connection-fields summary { color:var(--accent); cursor:pointer; }
+.connection-fields details[open] > summary { margin-bottom:12px; }
+@media (max-width:580px) {
+  .connection-directory > div, .settings-content .tuning-grid { grid-template-columns:minmax(0,1fr); }
+  .settings-content .settings-row { flex-wrap:wrap; }
+}

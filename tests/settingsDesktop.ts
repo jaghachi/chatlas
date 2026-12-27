@@ -662,7 +662,7 @@ test('Both global tool settings survive restart, resetting one leaves the other 
     try{
       await page.getByRole('meter').first().waitFor()
       await button(page,'Settings').click()
-      await button(page,'Connections').click()
+      await button(page,'Tools').click()
       await button(page,'Configure tools').click()
       const dialog=page.getByRole('dialog',{name:'Tool services'})
       const browser=dialog.getByLabel('Interactive browser service',{exact:true})
@@ -699,4 +699,59 @@ test('Both global tool settings survive restart, resetting one leaves the other 
       assert.equal(server.requests.length,0)
     }finally{await close()}
   }
+})
+
+test('Connections saves hosted MCP and Ollama web independently of tool choices', async t => {
+  const dir = temporaryProfile(t)
+  const store = new SQLiteStore(join(dir, 'chatvas.sqlite'))
+  try {
+    store.saveProfile({ id: randomUUID(), provider: 'openai', destination: 'https://api.openai.com/v1',
+      authorization: 'apiKey', label: 'Fixture account', usage: 'OpenAI API · separately billed',
+      available: false, account: null }, randomUUID())
+  } finally { store.close() }
+  const { page, close, db } = await desktop(dir)
+  const settings = page.locator('dialog.preferences')
+  const dialog = page.getByRole('dialog', { name: 'Tool services' })
+  const key = 'fixture-only-web-key'
+  try {
+    await button(page, 'Settings').click()
+    await button(page, 'Ollama web').click()
+    await settings.getByLabel('Ollama API key').fill(key)
+    await button(page, 'Save key').click()
+    await settings.getByText(/Key saved. Select Ollama web/).waitFor()
+    assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM service_rules').all()), new RegExp(key))
+    await button(page, 'All connections').click()
+    await button(page, 'Hosted tools').click()
+    for (const name of ['Orchard', 'Garden']) {
+      await settings.getByLabel('Connection name').fill(name)
+      await settings.getByLabel('Public MCP URL').fill('https://example.org/' + name)
+      await settings.getByLabel('Allowed tool names').fill('lookup')
+      await button(page, 'Save connection').click()
+      await settings.getByText(name, { exact: true }).waitFor()
+    }
+    await button(page, 'Tools').click()
+    await button(page, 'Configure tools').click()
+    assert.equal(await dialog.locator('input[type=password]').count(), 0)
+    const search = dialog.getByLabel('Web search service')
+    assert.equal(await search.inputValue(), '')
+    await search.selectOption({ label: 'Ollama web' })
+    await button(page, 'Save choices').click()
+    await dialog.waitFor({ state: 'detached' })
+    await button(page, 'Configure tools').click()
+    assert.equal(await search.locator('option:checked').textContent(), 'Ollama web')
+    await button(page, 'Hosted tools').click()
+    const mcp = dialog.getByLabel('Hosted MCP connection')
+    assert.equal(await mcp.inputValue(), '')
+    assert.equal(await dialog.locator('input').count(), 0)
+    await mcp.selectOption({ label: 'Garden' })
+    await dialog.getByText(/example.org\/Garden/).waitFor()
+    await button(page, 'Save choices').click()
+    await dialog.waitFor({ state: 'detached' })
+    await button(page, 'Done').click()
+    await button(page, 'Tool services').click()
+    await button(page, 'Hosted tools').click()
+    assert.equal(await mcp.locator('option:checked').textContent(), 'Garden')
+    assert.equal(await dialog.locator('input').count(), 0)
+    await button(page, 'Cancel').click()
+  } finally { await close() }
 })

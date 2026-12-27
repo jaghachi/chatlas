@@ -36,6 +36,7 @@ test('P6-01/02 enrolled desktop detaches while npm hub streams and the same SQLi
     })
     await button(page,'Settings').click()
     await button(page,'Hub').click()
+    await button(page,'Manage hub access').click()
     await page.getByLabel(/Include the local default/).check()
     const protection=await page.evaluate(()=>window.chatlas.protection(undefined))
     assert.ok(protection.ok)

@@ -633,10 +633,15 @@ test('A local writer can use an API search and image endpoint without forwarding
   assert.ok(reviews.every(r=>r.includes('Additional') && r.includes('billed')))
   const settings=router.act({op:'read',chat:id})
   const scope=settings.accounts[0]!.scope
-  const update={op:'resources' as const,chat:id,scope,revision:settings.revision}
-  assert.throws(()=>router.act({...update,value:{endpoint:'https://user:pass@example.org/mcp'}}))
-  assert.throws(()=>router.act({...update,value:{skills:['skill_demo@1','skill_demo@2']}}))
-  const enabled=router.act({...update,value:{stores:['vs_alpha'],endpoint:'https://example.org/mcp',skills:['skill_demo@3']}})
+  const save={op:'saveResource' as const,chat:id,scope,revision:settings.revision}
+  assert.throws(()=>router.act({...save,connection:{kind:'connectors',name:'bad',value:{endpoint:'https://user:pass@example.org/mcp'}}}))
+  assert.throws(()=>router.act({...save,connection:{kind:'shell',name:'bad',value:{skills:['skill_demo@1','skill_demo@2']}}}))
+  assert.throws(()=>router.act({...save,connection:{kind:'files',name:'bad',value:{stores:['vs_ok'],endpoint:'https://example.org/mcp'}}}))
+  const legacy={stores:['vs_alpha'],endpoint:'https://example.org/mcp',skills:['skill_demo@3']}
+  store.library.db.prepare('INSERT INTO service_rules VALUES (?,?)').run('resources/'+scope,JSON.stringify(legacy))
+  const enabled=router.act({op:'read',chat:id})
+  assert.deepEqual(enabled.accounts[0]!.value,legacy)
+  assert.equal(enabled.accounts[0]!.connections.length,3)
   assert.deepEqual(enabled.accounts[0]!.value.skills,['skill_demo@3'])
   const files=enabled.services.find(s=>s.family==='files')!
   assert.match(files.destination,/vs_alpha/)
@@ -648,11 +653,29 @@ test('A local writer can use an API search and image endpoint without forwarding
   await t.waitFor(()=>assert.equal(turns.busy,false))
   assert.equal(store.read(id).messages.find(m=>m.id===fileRef.answerId)!.text,'Local file answer')
   assert.equal(traffic.length,3)
-  const newResource=router.act({...update,revision:enabled.revision,value:{stores:['vs_beta']}})
+  const saved=router.act({...save,revision:enabled.revision,connection:{kind:'files',name:'Beta',value:{stores:['vs_beta']}}})
+  assert.deepEqual(saved.accounts[0]!.value,legacy)
+  assert.ok(saved.services.some(s=>s.id===files.id))
+  const beta=saved.accounts[0]!.connections.find(c=>c.name==='Beta')!.id
+  const update={op:'resources' as const,chat:id,scope,revision:saved.revision}
+  assert.throws(()=>router.act({...update,selected:{connectors:beta}}))
+  assert.throws(()=>router.act({...update,selected:{files:'0'.repeat(64)}}))
+  const newResource=router.act({...update,selected:{...saved.accounts[0]!.selected,files:beta}})
+  assert.deepEqual(newResource.accounts[0]!.value,{...legacy,stores:['vs_beta']})
+  assert.throws(()=>router.act({...update,op:'removeResource',revision:newResource.revision,id:beta}))
+  const edit={...save,revision:newResource.revision,connection:{kind:'files' as const,name:'New files',value:{stores:['vs_new']}}}
+  assert.throws(()=>router.act({...edit,id:beta}),{issue:'toolAccess'})
+  const edited=router.act({...edit,id:enabled.accounts[0]!.selected.files})
+  const replacement=edited.accounts[0]!.connections.find(c=>c.name==='New files')!.id
+  assert.notEqual(replacement,enabled.accounts[0]!.selected.files)
+  const removed=router.act({...update,op:'removeResource',revision:edited.revision,id:replacement})
+  assert.equal(removed.accounts[0]!.connections.length,3)
+  assert.deepEqual(removed.accounts[0]!.value,newResource.accounts[0]!.value)
   assert.ok(!newResource.services.some(s=>s.id===files.id))
   assert.equal((await turns.preview(fileReq)).route.routing?.choices.find(c=>c.family==='files')?.state,'unavailable')
   const pending=await turns.preview(req)
   await cloud.saveKey({profileId:profile.id,label:profile.label,key:'new-credential-fixture'})
   await assert.rejects(turns.start({...req,stamp:pending.stamp,operationId:randomUUID()}),{issue:'changed'})
   assert.deepEqual(router.act({op:'read',chat:id}).accounts[0]?.value,{})
+  assert.deepEqual(router.act({op:'read',chat:id}).accounts[0]?.connections,[])
 })

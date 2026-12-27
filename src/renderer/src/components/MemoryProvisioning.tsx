@@ -20,7 +20,7 @@ export function Provisioning({config,admin,busy,projects,integrated}:MemoryProps
     <h3><Server/>Project source provisioning</h3>
     <p>Optional. A separate service can create a private source for each project. Only the workspace ID, project ID, server address and grant requirements leave Chatlas. The service needs its own scoped token.</p>
     <p>Workspace ID · <code>{config.workspaceId}</code></p>
-    {!server&&<p>Apply GBrain and a preferred server in Preferences to configure this service.</p>}
+    {!server&&<p>Choose GBrain and a saved connection in Memory, then apply defaults to configure this service.</p>}
     {profile&&<>
       <p>{profile.base} · {!profile.active?'Different or inactive server':profile.unlocked?'Configured':'Token required'}<br/>
         {profile.automatic?'Automatic for new projects':'Manual requests only'} · {profile.endpoint}</p>

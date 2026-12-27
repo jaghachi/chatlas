@@ -1,6 +1,12 @@
-import { GlobalServices } from './ServiceDialog'
-import { useState } from 'react'
-import { Box, BrainCircuit, Cable, Cpu, Frame, KeyRound, RefreshCw, Server, UserRound, X } from 'lucide-react'
+import { useContext, useState } from 'react'
+import { ArrowLeft, Box, BrainCircuit, Cable, ChevronRight, Cpu, Frame, Globe2, KeyRound,
+  Monitor, Plug, RefreshCw, Server, UserRound, Wrench, X } from 'lucide-react'
+import { HostedConnections, OllamaWeb } from './HostedConnections'
+import { McpConnections } from './McpConnections'
+import { ToolSettings } from './ToolSettings'
+import { ActivityContext, type ToolView } from './ToolActivity'
+import type { Pick } from './useRunPicker'
+import { RuntimeConnection } from './RuntimePicker'
 import { MemorySettings } from './MemorySettings'
 import type { LibraryPanel } from './useLibrary'
 import { isLocal, issues, type Profile } from '../../../core/contracts'
@@ -46,31 +52,59 @@ export function FirstConnection({ workspace }: { workspace: Workspace }) {
   </Modal>
 }
 
-function Connections({ workspace }: { workspace: Workspace }) {
-  const [accounts, setAccounts] = useState<'settings'|'developer'>()
+const connectionPages = {
+  GBrain: BrainCircuit, 'Ollama web': Globe2, 'MCP servers': Server, 'MCP clients': Plug,
+  'Hosted tools': Cable, 'Hub access': Monitor
+}
+type ConnectionPage = keyof typeof connectionPages
+
+function Connections({ workspace, run, manage, accounts }: {
+  workspace: Workspace; run: Pick; manage: (page: ConnectionPage) => void; accounts: (page: 'settings'|'developer') => void
+}) {
+  const tools = useContext(ActivityContext)?.data
+  const { prefs } = run.preferences
+  const servers = tools?.connectors.filter(c => c.enabled).length
+  const hosted = prefs.accounts.reduce((count, a) => count + a.connections.length, 0)
+  const details: Record<ConnectionPage, string> = {
+    GBrain: 'Personal and project memory',
+    'Ollama web': prefs.web?.connected ? 'Key saved · Search and URL reading' : 'Search and URL reading',
+    'MCP servers': servers ? servers + ' saved · Local stdio' : 'Local stdio programs',
+    'MCP clients': 'Pair integrations by project',
+    'Hosted tools': hosted ? hosted + ' saved · MCP, files and skills' : 'Public MCP, file stores and skills',
+    'Hub access': workspace.host?.approved ? 'Desktop authorized' : 'Authorize this desktop'
+  }
   const provider = workspace.prefs.provider!
   const options = choices(workspace.profiles)
   return <>
     <section>
-      <label>Default connection<select value={provider} onChange={e => workspace.chooseConnection(e.target.value, true)}>
+      <label>Default connection for chats<select value={provider} onChange={e => workspace.chooseConnection(e.target.value, true)}>
         {!options.some(p => p.id === provider) && <option disabled value={provider}>
           {provider === 'chatgpt' ? 'ChatGPT OAuth · choose an account' : 'Unavailable connection'}</option>}
         {options.map(p => <option value={p.id} key={p.id}>{p.name}</option>)}
       </select></label>
       <p>Applies to new chats and chats without a connection of their own.</p>
     </section>
-    {workspace.host?.mode!=='hub' && <><section className="settings-row">
+    {workspace.host?.mode === 'standalone' && <>
+    <section className="connection-directory">
+      <h3>Memory, tools and access</h3>
+      <div>{(Object.keys(connectionPages) as ConnectionPage[]).map(page => {
+        const Icon = connectionPages[page]
+        return <button key={page} aria-label={page} onClick={() => manage(page)}>
+          <Icon/><span><strong>{page}</strong><small>{details[page]}</small></span><ChevronRight/>
+        </button>
+      })}</div>
+    </section>
+    <section className="settings-row">
       <div><h3><UserRound/>ChatGPT OAuth & OpenAI keys</h3>
         <p>Sign in, manage accounts or choose a default account.</p></div>
-      <button className="secondary" onClick={() => setAccounts('settings')}>Manage accounts</button>
+      <button className="secondary" onClick={() => accounts('settings')}>Manage accounts</button>
     </section>
-    <GlobalServices workspace={workspace}/>
     <section className="settings-row"><div><h3><KeyRound/>Developer APIs</h3><p>Claude, Gemini and Grok · API usage · charges may apply</p></div>
-      <button className="secondary" onClick={()=>setAccounts('developer')}>Add API profile</button></section>
+      <button className="secondary" onClick={()=>accounts('developer')}>Add API profile</button></section>
     </>}
     <LocalModels workspace={workspace}/>
-    {accounts && <ConnectionsDialog initial={accounts} workspace={workspace} close={() => setAccounts(undefined)}
-      onUse={id => workspace.chooseConnection(id, true)}/>}
+    {workspace.host?.mode === 'standalone' && <RuntimeConnection run={run} locked={!!workspace.snapshot?.live || workspace.working}/>}
+    {workspace.host?.mode === 'hub' && <section><p>Manage accounts, memory and tool connections on the workspace owner.</p></section>}
   </>
 }
 
@@ -137,7 +171,7 @@ function Canvas({ workspace }: { workspace: Workspace }) {
   </section>
 }
 
-function Hosting({ workspace:w,org }:{ workspace:Workspace;org:Organization }) {
+function DesktopAccess({ workspace:w,org }:{ workspace:Workspace;org:Organization }) {
   const host=w.host
   const eligible=w.profile && ['ollama','lmstudio'].includes(w.profile.provider)
   const [copy,setCopy]=useState(false)
@@ -151,14 +185,7 @@ function Hosting({ workspace:w,org }:{ workspace:Workspace;org:Organization }) {
     } catch (error) { w.report(error) }
     finally { setBusy(false) }
   }
-  return <>
-    <section>
-      <h3><Server/> {host?.mode==='hub' ? 'Local hub · '+host.label : 'Standalone desktop'}</h3>
-      <p>{host?.mode==='hub' ? 'Closing this window leaves accepted work running on the host. The foreground hub needs to stay awake. Credentials, file operations and administrative changes require the local owner.' :
-        'The desktop owns this workspace by default. Moving ownership is a separate, local handoff with a verified encrypted backup.'}</p>
-      <p>Workspace · {host?.workspace}</p>
-    </section>
-    {host?.mode==='standalone' && <section>
+  return host?.mode==='standalone' && <section>
       <h3>Access from this desktop</h3>
       <p>{host.approved?'Authorized for this workspace. Renewing replaces the previous local identity.':
         'Enable this desktop to read and edit the entire workspace and run approved models in local hub mode for 30 days.'}</p>
@@ -166,39 +193,90 @@ function Hosting({ workspace:w,org }:{ workspace:Workspace;org:Organization }) {
         Include the local default · {w.profile?.label} {org.model}</label>}
       <p>Drafts, focus and your viewport stay on this client. Provider credentials stay in desktop storage.</p>
       <button className="secondary" disabled={busy} onClick={()=>void approve()}>{host.approved?'Renew desktop access':'Authorize this desktop'}</button>
+    </section>
+}
+
+function Hosting({ workspace:w, manage }:{ workspace:Workspace; manage:()=>void }) {
+  const host=w.host
+  return <>
+    <section>
+      <h3><Server/> {host?.mode==='hub' ? 'Local hub · '+host.label : 'Standalone desktop'}</h3>
+      <p>{host?.mode==='hub' ? 'Closing this window leaves accepted work running on the host. The foreground hub needs to stay awake. Credentials, file operations and administrative changes require the local owner.' :
+        'The desktop owns this workspace by default. Moving ownership is a separate, local handoff with a verified encrypted backup.'}</p>
+      <p>Workspace · {host?.workspace}</p>
+    </section>
+    {host?.mode==='standalone' && <section className="settings-row">
+      <div><h3>Desktop access</h3><p>{host.approved?'Authorized for this workspace.':'Authorize the desktop in Connections before handoff.'}</p></div>
+      <button className="secondary" onClick={manage}>Manage hub access</button>
     </section>}
+
     <section>
       <h3>Local handoff</h3>
       <p>Close the current owner and follow the source guide in docs/chatlas/HUB.md. Keep the recovery key separate. Review deletions before restoring an older backup.</p>
-      {w.issue && <p role="alert" className="settings-error">{issues[w.issue]}</p>}
     </section>
   </>
 }
-const tabs = { Connections: Cable, Models: Cpu, Memory:BrainCircuit, Canvas: Frame, Hub:Server }
-export function Settings({ workspace, org, close, data, tools, library, memory }: {
-  workspace: Workspace; org: Organization; close: () => void; data: () => void; tools: () => void
-  library:LibraryPanel;memory?:boolean
+const tabs = { Connections: Cable, Models: Cpu, Memory: BrainCircuit, Tools: Wrench, Canvas: Frame, Hub: Server }
+type Page = keyof typeof tabs | ConnectionPage
+export function Settings({ workspace, org, close, data, tools, library, memory, run }: {
+  workspace: Workspace; org: Organization; close: () => void; data: () => void; tools?: ToolView; run: Pick
+  library: LibraryPanel; memory?: boolean
 }) {
-  const [tab, setTab] = useState<keyof typeof tabs>(memory?'Memory':'Connections')
+  const [page, setPage] = useState<Page>(tools ? 'Tools' : memory ? 'Memory' : 'Connections')
+  const [view, open] = useState<ToolView>(tools ?? { tab: 'Access' })
+  const [memoryOwner, setMemoryOwner] = useState(memory ? library.active : undefined)
+  const [accounts, setAccounts] = useState<'settings'|'developer'>()
+  const { preferences } = run
+  const tab = Object.hasOwn(connectionPages, page) ? 'Connections' : page
+  const detail = tab !== page
+  function navigate(next: Page, project = library.active) {
+    // Keep Memory's pending choices when taking either route through Connections.
+    if (next === 'GBrain' || next === 'Memory') setMemoryOwner(project)
+    else if (next !== 'Connections') setMemoryOwner(undefined)
+    if (next === 'Tools' && page === 'MCP servers') open({ tab: 'Servers' })
+    if (next === 'Tools' && page === 'MCP clients') open({ tab: 'Access' })
+    if (next === 'Hosted tools' || next === 'Ollama web') preferences.refresh()
+    setPage(next)
+  }
   return <Modal className="preferences" label="Settings" close={close}>
-    <header><h2>Settings</h2><button className="icon" aria-label="Close settings" onClick={close}><X/></button></header>
+    <header><h2>Settings</h2><button className="icon" aria-label={tools ? 'Close tools' : 'Close settings'} onClick={close}><X/></button></header>
     <nav aria-label="Settings sections">
       {(Object.keys(tabs) as (keyof typeof tabs)[]).map(name => {
         const Icon = tabs[name]
-        return <button key={name} aria-pressed={tab === name} onClick={() => setTab(name)}><Icon/>{name}</button>
+        return <button key={name} aria-pressed={tab === name} onClick={() => navigate(name)}><Icon/>{name}</button>
       })}
       <button onClick={() => { close(); data() }}>Data</button>
-      <button onClick={() => { close(); tools() }}>Tools</button>
     </nav>
-    <div className="settings-content" key={tab}>
-      {tab === 'Connections' ? <Connections workspace={workspace}/> :
-        tab === 'Memory' ? <MemorySettings library={library}/> :
-        tab === 'Models' ? <Models workspace={workspace} org={org}/> : tab==='Hub' ? <Hosting workspace={workspace} org={org}/> : <Canvas workspace={workspace}/>}
-    </div>
+    {page === 'Tools' ? <ToolSettings library={library} run={run} view={view} open={open} manage={navigate} close={close}/> :
+      <div className="settings-content" key={memoryOwner !== undefined ? 'memory' : page}>
+        {detail && <div className="connection-back">
+          <button onClick={() => navigate('Connections')}><ArrowLeft/>All connections</button>
+          <button onClick={() => navigate(page === 'GBrain' ? 'Memory' : page === 'Hub access' ? 'Hub' : 'Tools')}>
+            {page === 'GBrain' ? 'Memory preferences' : page === 'Hub access' ? 'Hub settings' : 'Tool settings'}<ChevronRight/>
+          </button>
+        </div>}
+        {page === 'Connections' && <Connections workspace={workspace} run={run} manage={navigate} accounts={setAccounts}/>}
+        {memoryOwner !== undefined && <MemorySettings library={library} manage={page === 'GBrain' ? memoryOwner : undefined}
+          inactive={page === 'Connections'}
+          connections={project => navigate('GBrain', project)}/>}
+        {page === 'Models' && <Models workspace={workspace} org={org}/>}
+        {page === 'Hub' && <Hosting workspace={workspace} manage={() => navigate('Hub access')}/>}
+        {page === 'Canvas' && <Canvas workspace={workspace}/>}
+        {detail && workspace.host?.mode === 'standalone' && <>
+          {page === 'Hub access' && <DesktopAccess workspace={workspace} org={org}/>}
+          {(page === 'MCP servers' || page === 'MCP clients') && <McpConnections library={library} kind={page}/>}
+          {page === 'Ollama web' && <OllamaWeb preferences={preferences}/>}
+          {page === 'Hosted tools' && <HostedConnections preferences={preferences} manage={() => setAccounts('settings')}/>}
+          {page !== 'GBrain' && workspace.issue && <p role="alert" className="settings-error">{issues[workspace.issue]}</p>}
+        </>}
+      </div>}
+    {accounts && <ConnectionsDialog initial={accounts} workspace={workspace} close={() => {setAccounts(undefined); preferences.refresh()}}
+      onUse={id => workspace.chooseConnection(id, true)}/>}
     <footer><span>{workspace.issue === 'storage' ? issues.storage :
       tab === 'Memory' ? 'Apply changes to save them for this workspace.' :
-      tab === 'Connections' && workspace.host?.mode !== 'hub' ? 'Use Test and save for local connections.' :
-      'Changes save automatically on this device.'}</span>
+      tab === 'Tools' ? 'Manage accounts, services and MCP connections in Connections.' :
+      tab === 'Connections' ? 'Select saved connections in Models, Memory and Tools.' :
+      tab === 'Hub' ? 'Manage desktop access in Connections.' : 'Changes save automatically on this device.'}</span>
       <button className="primary" onClick={close}>Done</button></footer>
   </Modal>
 }

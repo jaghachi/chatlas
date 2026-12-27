@@ -180,7 +180,12 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
   const processed=step==='review'?progress?.processed:activity?.processed
   const total=step==='review'?progress?.total:activity?.total
   if(settings)return <><div className="work-body import-settings">
-    <MemorySettings library={l} target={settings}/>
+    <div className="time-buttons" aria-label="Settings sections">
+      <button aria-pressed={settings.tab==='Connections'} onClick={()=>configure({...settings,tab:'Connections'})}>Connections</button>
+      <button aria-pressed={settings.tab==='Preferences'} onClick={()=>configure({...settings,tab:'Preferences'})}>Memory</button>
+    </div>
+    <MemorySettings library={l} target={settings} manage={settings.tab==='Connections'?settings.project:undefined}
+      connections={project=>configure({tab:'Connections',project})}/>
   </div><footer className="import-footer"><button className="primary" onClick={()=>configure(undefined)}>Return to import</button></footer></>
   return <><div ref={body} className="work-body import-wizard">
     <div className="import-steps" aria-label="Import steps">{(['source','choose','review','done'] as Step[]).map((s,i)=>

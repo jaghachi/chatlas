@@ -1,14 +1,15 @@
-import { useEffect,useState } from 'react'
+import { useState } from 'react'
 import { X } from 'lucide-react'
 import { issues } from '../../../core/contracts'
 import { unassigned } from '../../../core/library'
-import type { Audit,ToolAdmin,ToolState } from '../../../core/tools'
+import type { Audit } from '../../../core/tools'
 import { unwrap } from '../workspace'
-import { Modal } from './Controls'
+import { GlobalServices } from './ServiceDialog'
 import type { LibraryPanel } from './useLibrary'
+import type { Pick } from './useRunPicker'
 import type { ToolView } from './ToolActivity'
-import { Access,Clients,Share } from './ToolAccess'
-import { caller,when,type Panel } from './toolPanel'
+import { Access,Share } from './ToolAccess'
+import { caller,when,useToolPanel,type Panel } from './toolPanel'
 import { Servers } from './ToolServers'
 import './Tools.css'
 
@@ -69,48 +70,43 @@ function Activity({ panel,audit }:{ panel:Panel;audit:boolean }) {
     {!data.audit.length && <span>No matching calls.</span>}
   </>
 }
-const tabs:ToolView['tab'][]=['Access','Servers','Clients','Share branch','Activity','Audit']
-export function ToolsDialog({ library:l,view,open,version }:{ library:LibraryPanel;view:ToolView;open:(view?:ToolView)=>void;version:number }) {
-  const [data,set]=useState<ToolState>()
+const tabs:ToolView['tab'][]=['Access','Servers','Share branch','Activity','Audit']
+export function ToolSettings({library:l,run,view,open,manage,close}:{
+  library:LibraryPanel;run:Pick;view:ToolView;open:(view:ToolView)=>void;manage:(page:'MCP servers'|'MCP clients')=>void;close:()=>void
+}) {
   const [filter,find]=useState('')
   const [offset,page]=useState(0)
-  const [status,say]=useState('')
   const w=l.workspace
-  const tab=view.tab
+  const hub=w.host?.mode==='hub'
+  const tab=hub && view.tab!=='Audit'?'Activity':view.tab
   const project=l.info?.projects.find(p=>p.id===l.active)
-  useEffect(()=>{
-    let current=true
-    void window.chatlas.toolState({ projectId:l.active,conversationId:tab==='Activity'?l.canvas.chat:undefined,
-      attempt:view.attempt,filter:filter.trim()||undefined,offset }).then(unwrap).then(value=>{ if (current) set(value) }).catch(w.report)
-    return ()=>{ current=false }
-  },[version,view,l.active,l.canvas.chat,filter,offset])
-  async function apply(input:ToolAdmin) {
-    say('')
-    w.setIssue(null)
-    try {
-      const result=unwrap(await window.chatlas.toolAdmin(input))
-      say(input.op==='inspect'?'Definitions refreshed.':input.op==='approve'?'Decision recorded.':'Access updated.')
-      return result
-    } catch (error) { w.report(error) }
-  }
-  const panel=data && { data,l,apply }
-  const close=()=>open()
-  return <Modal className="work-dialog materials data-dialog tools-dialog" label="Tools and permissions" close={close}>
-    <header><h2>Tools</h2>{tabs.map(name=><button key={name} aria-pressed={tab===name} onClick={()=>{
-      find('');page(0);say('');open({ tab:name })
-    }}>{name}{name==='Activity' && !!data?.approvals.length && ' ('+data.approvals.length+')'}</button>)}
-      <button className="icon" aria-label="Close tools" onClick={close}><X/></button></header>
-    <div className="work-bar"><strong>{project?.name}</strong><span>{data?.enabled?'Tools enabled':'Tools off'}</span>
-      {(tab==='Audit'||tab==='Activity') && <><input type="search" placeholder="Filter calls…" aria-label="Filter calls"
-        value={filter} maxLength={120} onChange={e=>{ find(e.target.value);page(0) }}/>
-        {offset>0 && <button onClick={()=>page(offset-80)}>Previous</button>}
-        {data?.audit.length===80 && <button onClick={()=>page(offset+80)}>Next</button>}</>}
-      <span role="status">{status}</span></div>
-    {w.issue && <button role="alert" onClick={()=>w.setIssue(null)}>{issues[w.issue]}<X/></button>}
-    <div className="work-body" key={tab}>{l.active===unassigned ? <><strong>Choose a project to use tools</strong>
-      <p>Unassigned is private. Move this conversation to a project before pairing clients or granting access.</p>
-      <button onClick={()=>{ close();l.open('Projects') }}>Open projects</button></> :
-      panel && (tab==='Access'?<Access {...panel}/>:tab==='Clients'?<Clients {...panel}/>:tab==='Servers'?<Servers {...panel}/>:
-        tab==='Share branch'?<Share {...panel}/>:<Activity panel={panel} audit={tab==='Audit'}/>)}</div>
-  </Modal>
+  const {panel,status,say}=useToolPanel(l,{projectId:l.active,conversationId:tab==='Activity'?l.canvas.chat:undefined,
+    attempt:view.attempt,filter:filter.trim()||undefined,offset})
+  const data=panel?.data
+  return <>
+    <div className="settings-content"><GlobalServices workspace={w} run={run}/></div>
+    <div className="work-dialog materials tools-dialog project-tools">
+      <div className="tool-tabs">
+        {tabs.filter(name=>!hub || name==='Activity'||name==='Audit').map(name=><button key={name} aria-pressed={tab===name} onClick={()=>{
+          find('');page(0);say('');open({tab:name})
+        }}>{name}{name==='Activity' && !!data?.approvals.length && ' ('+data.approvals.length+')'}</button>)}
+      </div>
+      <div className="work-bar"><strong>{project?.name}</strong><span>{data?.enabled?'Tools enabled':'Tools off'}</span>
+        {(tab==='Audit'||tab==='Activity') && <><input type="search" placeholder="Filter calls…" aria-label="Filter calls"
+          value={filter} maxLength={120} onChange={e=>{ find(e.target.value);page(0) }}/>
+          {offset>0 && <button onClick={()=>page(offset-80)}>Previous</button>}
+          {data?.audit.length===80 && <button onClick={()=>page(offset+80)}>Next</button>}</>}
+        <span role="status">{status}</span></div>
+      {w.issue && <button role="alert" onClick={()=>w.setIssue(null)}>{issues[w.issue]}<X/></button>}
+      <div className="work-body" key={tab}>
+        {hub && <p>Manage MCP connections and tool access on the workspace owner.</p>}
+        {l.active===unassigned && (tab==='Access'||tab==='Share branch')?<><strong>Choose a project to grant access</strong>
+          <p>Unassigned is private. Move this conversation to a project before granting access or sharing a branch.</p>
+          <button onClick={()=>{close();l.open('Projects')}}>Open projects</button></> :
+          panel && (tab==='Access'?<Access {...panel} manage={()=>manage('MCP clients')}/>:
+            tab==='Servers'?<Servers {...panel} manage={()=>manage('MCP servers')}/>:
+            tab==='Share branch'?<Share {...panel}/>:<Activity panel={panel} audit={tab==='Audit'}/>)}
+      </div>
+    </div>
+  </>
 }

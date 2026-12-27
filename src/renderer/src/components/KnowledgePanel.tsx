@@ -149,7 +149,7 @@ export function KnowledgePanel(props:Props) {
       </div>
     </div>
   }
-  if(!active.writeDestination || l.workspace.host?.mode==='hub')return <div className="work-body"><p>Manage GBrain sources on the workspace owner in Settings → Memory.</p></div>
+  if(!active.writeDestination || l.workspace.host?.mode==='hub')return <div className="work-body"><p>On the workspace owner, save sources in Settings → Connections → GBrain and select them in Memory.</p></div>
   return <div className={'knowledge-panel '+(map?'knowledge-map':'work-body')}>
     <div className="knowledge-header">
       <p><BrainCircuit size={16}/>GBrain · {active.destinations.join(' · ')||'No sources selected for retrieval'} · {active.online}</p>

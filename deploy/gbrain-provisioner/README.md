@@ -12,7 +12,7 @@ This optional owner-side service implements the [two Chatlas provisioning routes
    cp -n provisioner.env.example provisioner.env
    ```
 
-2. Edit `provisioner.env`. Set `CHATLAS_MCP_ENDPOINT` to the exact saved HTTPS origin plus `/mcp`. Set `CHATLAS_WORKSPACES` to the comma-separated IDs from **Settings → Memory → Connections → Project source provisioning**. Leave `CHATLAS_PREFIX` empty for a dedicated HTTPS port. If a proxy preserves a prefix such as `/provision`, set it here too.
+2. Edit `provisioner.env`. Set `CHATLAS_MCP_ENDPOINT` to the exact saved HTTPS origin plus `/mcp`. Set `CHATLAS_WORKSPACES` to the comma-separated IDs from **Settings → Connections → GBrain → Project source provisioning**. Leave `CHATLAS_PREFIX` empty for a dedicated HTTPS port. If a proxy preserves a prefix such as `/provision`, set it here too.
 
    The owner CLI must resolve the existing local managed brain from `/data/.gbrain`. Keep `GBRAIN_ADMIN_BOOTSTRAP_TOKEN` out of the provisioner's view of `/data/.gbrain/.env`. It switches the upstream command to HTTP administration. If needed, bind a private, filtered copy of that file read-only over it in this container alone. Keep database and owner credentials out of Compose and `provisioner.env`.
 

@@ -4,40 +4,12 @@ import { cite } from '../../../core/library'
 import { caller,when,type Panel } from './toolPanel'
 
 const hour=3600000
-function Lifetime({ hours,change }:{ hours:number;change:(n:number)=>void }) {
+export function Lifetime({ hours,change }:{ hours:number;change:(n:number)=>void }) {
   return <label>Expires in<select aria-label="Expires in" value={hours} onChange={e=>change(Number(e.target.value))}>
     {[[1,'One hour'],[24,'One day'],[168,'One week'],[720,'30 days'],[2160,'90 days']].map(([n,label])=>
       <option key={n} value={n}>{label}</option>)}</select></label>
 }
-export function Clients({ data,l,apply }:Panel) {
-  const [name,label]=useState('')
-  const [key,identity]=useState('')
-  const [hours,life]=useState(720)
-  const [confirmed,confirm]=useState(false)
-  return <>
-    <strong>Pair an integration with this project</strong>
-    <p>Supply an independent Ed25519 private key from the client’s secure store through CHATLAS_CLIENT_KEY. Run <code>npm run --silent mcp:identity</code> and paste only its public identity here. Pairing alone shares nothing.</p>
-    <input placeholder="Client name" aria-label="Client name" value={name} onChange={e=>label(e.target.value)}/>
-    <input placeholder="Public identity" aria-label="Public identity" value={key} onChange={e=>{ identity(e.target.value.trim());confirm(false) }}/>
-    <div className="time-buttons"><Lifetime hours={hours} change={life}/>
-      <label><input type="checkbox" checked={confirmed} onChange={()=>confirm(!confirmed)}/>I verified this public identity</label>
-      <button disabled={!name.trim() || key.length!==59 || !confirmed} onClick={async ()=>{
-        if (await apply({ op:'pair',name,publicKey:key,projectId:l.active,expires:Date.now()+hours*hour,confirmed:true })) {
-          label('');identity('');confirm(false)
-        }
-      }}>Pair client</button></div>
-    {data.clients.map(c=><div className="tool-row" key={c.id}>
-      <strong>{c.name}</strong><span>{c.transport} · {c.enabled ? 'Expires '+when(c.expires):'Revoked'} · {c.publicKey.slice(-12)}</span>
-      {c.enabled && <button onClick={()=>void apply({ op:'revoke',kind:'client',id:c.id })}>Revoke client</button>}</div>)}
-    <details><summary>Codex setup · source workspace</summary><pre>{[
-      '[mcp_servers.chatlas]','command = "node"','args = ["--import", "tsx", "src/bridge/index.ts"]',
-      'cwd = '+JSON.stringify(data.root),'env_vars = ["CHATLAS_CLIENT_KEY"]','[mcp_servers.chatlas.env]',
-      'CHATLAS_OWNER_FILE = '+JSON.stringify(data.ownerFile)
-    ].join('\n')}</pre><p>Keep the owner running. Only approved tools and explicitly shared data are available. Live Codex compatibility requires separate testing.</p></details>
-  </>
-}
-
-export function Access({ data,l,apply }:Panel) {
+export function Access({ data,l,apply,manage }:Panel & {manage:()=>void}) {
   const [subject,who]=useState('owner')
   const [binding,which]=useState('')
   const [hours,life]=useState(1)
@@ -59,6 +31,8 @@ export function Access({ data,l,apply }:Panel) {
     <label><input type="checkbox" checked={data.enabled} onChange={()=>void apply({ op:'policy',projectId:l.active,enabled:!data.enabled })}/>
       Enable tools for this project</label>
     <p>Turning this off revokes project grants. Other applications and connections have their own policies.</p>
+    <div className="time-buttons"><span>Paired MCP clients are available as callers in this project.</span>
+      <button className="secondary" onClick={manage}>Manage MCP clients</button></div>
     {data.enabled && <>
       <div className="time-buttons">
         <label>Caller<select aria-label="Grant caller" value={subject} onChange={e=>{ who(e.target.value);pick([]) }}>

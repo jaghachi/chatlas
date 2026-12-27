@@ -6,7 +6,7 @@ import type { Attachment,ResultMeta } from '../../../core/results'
 import type { ToolState } from '../../../core/tools'
 import type { LibraryPanel } from './useLibrary'
 
-export type ToolView={ tab:'Access'|'Servers'|'Clients'|'Share branch'|'Activity'|'Audit';attempt?:string }
+export type ToolView={ tab:'Access'|'Servers'|'Share branch'|'Activity'|'Audit';attempt?:string }
 export function useTools(l:LibraryPanel) {
   const [view,open]=useState<ToolView>()
   const [data,set]=useState<ToolState>()

@@ -33,13 +33,13 @@ On first launch, choose a default connection. **ChatGPT OAuth** is preselected. 
 
 | Section | What you can change |
 | --- | --- |
-| **Connections** | Set the default for new conversations and existing chats that follow it. Manage ChatGPT accounts, API keys and named local servers. |
+| **Connections** | Set the default chat connection. Manage model accounts, local servers, Codex, GBrain sources, Ollama web, hosted tools, MCP servers and clients, and desktop access to the hub. |
 | **Models** | Pick a connection, refresh its models and choose a preferred model. Check the context window and set instructions, output limit, reasoning effort and sampling options where supported. The composer’s model settings let you override generation defaults for a folder, chat or branch. |
 | **Canvas** | Set node width, automatic height limit, starting zoom, branch spacing and minimap width. Existing manual sizes and saved views take priority. |
 | **Data** | Review projects, import or export selected history, search and manage memory. |
-| **Memory** | Choose [Native or GBrain memory](docs/chatlas/MEMORY.md), configure sharing in a graph or matrix and preview transfers by owner. |
-| **Tools** | Configure [per-project access and MCP clients](docs/chatlas/TOOLS.md), review approvals and inspect activity. |
-| **Hub** | Check the local owner and authorize this desktop before a handoff. |
+| **Memory** | Choose [Native or GBrain memory](docs/chatlas/MEMORY.md), select saved sources, configure sharing and preview transfers. |
+| **Tools** | Select tool services and saved MCP servers, grant [per-project access](docs/chatlas/TOOLS.md), review approvals and inspect activity. |
+| **Hub** | Check the local owner, desktop authorization and handoff instructions. |
 
 Changing the **Connection** picker in a draft saves a choice for that conversation, including after restart. Select **Use global default** to follow future default changes again. A missing or signed-out connection leaves sending disabled until you reconnect or choose another connection. Reopening a cloud conversation does not contact the provider. Choose **Load models** to resume after a restart.
 
@@ -100,7 +100,7 @@ If a grant expires, select the same registered account in settings and sign in a
 
 ## Run a prompt with Codex
 
-On the standalone desktop, choose **Model → Agent runs → Codex** in either composer. Pick a trusted local folder, such as `test`, and press **Recheck**. On Windows, Chatlas prefers the CLI bundled with the registered Codex desktop app and falls back to the standalone [Codex CLI](https://developers.openai.com/codex/cli/). Sign in to Codex separately if prompted. Chatlas reads the effective account, permissions, models and tools through the local [Codex App Server](https://developers.openai.com/codex/app-server/). A recheck starts no model task.
+On the standalone desktop, open **Settings → Connections → Codex CLI** and choose a trusted local project folder. You can inspect servers managed by Codex here. Select **Model → Agent runs → Codex** in either composer to use the session. You can also choose a folder and recheck the session from the composer. On Windows, Chatlas prefers the CLI bundled with the registered Codex desktop app and falls back to the standalone [Codex CLI](https://developers.openai.com/codex/cli/). Sign in to Codex separately if prompted. Chatlas reads the effective account, permissions, models and tools through the local [Codex App Server](https://developers.openai.com/codex/app-server/). A recheck starts no model task.
 
 The picker starts with your configured Codex model when the CLI lists it. If a model is missing, check the CLI version shown beside **Codex** and the account signed in to Codex. An older CLI can return a shorter list for the same account. Update the selected installation and press **Recheck**. The Direct chat connection has its own catalog.
 
@@ -130,7 +130,7 @@ The full Codex terminal menu belongs to the interactive CLI. A command marked un
 
 ## Choose tools for a reply
 
-Open the wrench **Tool services** on a draft, or **Settings → Connections → Configure tools** for defaults. Each tool uses the first explicit choice in **Node → Global override → Provider global → Native**, including Codex. Choose **Inherit** to clear a choice, **Native** to use the current provider, or **Disabled** to turn that tool off. For example, set one web search service globally and select Native on one prompt to use that model’s own search.
+Open the wrench **Tool services** on a draft, or **Settings → Tools → Configure tools** for defaults. Each tool uses the first explicit choice in **Node → Global override → Provider global → Native**, including Codex. Choose **Inherit** to clear a choice, **Native** to use the current provider, or **Disabled** to turn that tool off. For example, set one web search service globally and select Native on one prompt to use that model’s own search.
 
 Check **Preview context** for who receives the query and who pays. A second provider can charge separately even when the writing model is local. If a selected service is unavailable, Chatlas asks before using a compatible native alternative for that request. A denial ends the request. See the [provider matrix](docs/chatlas/PROVIDERS.md) and [tool, browser and permission guide](docs/chatlas/TOOLS.md).
 
@@ -162,7 +162,7 @@ Projects control recall and sharing. Unassigned starts private. Use Memory to pr
 
 ### Choose a memory provider
 
-**Settings → Memory** is independent of model selection. Chatlas Native is the default and works offline. For GBrain, choose a Personal source for Global conversations and a dedicated source for every named project. **Preferences** controls workspace sharing, per-project isolation and opt-in capture of prompts or complete exchanges. **Memory Map** edits directed permissions. **Transfer** previews historical uploads by destination. Connecting never uploads history. [Set up GBrain and optional automatic provisioning](docs/chatlas/MEMORY.md).
+**Settings → Memory** is independent of model selection. Chatlas Native is the default and works offline. Save sources in **Settings → Connections → GBrain**. In **Memory → Preferences**, choose GBrain and select a Personal connection for Global conversations and a dedicated connection for each named project. **Preferences** controls workspace sharing, per-project isolation and opt-in capture of prompts or complete exchanges. **Memory Map** edits directed permissions. **Transfer** previews historical uploads by destination. Connecting never uploads history. [Set up GBrain and optional automatic provisioning](docs/chatlas/MEMORY.md).
 
 ### Trace memory on the canvas
 
@@ -191,7 +191,7 @@ Switch between **Recalled**, **Chat context** (including pins, summaries and ins
 - Open a saved document in **Cards** to extract a passage. Use a frame to organize cards. Select material and choose **Synthesize** to compare the original inputs, the local or model-generated draft and your edits before saving a reusable card. An edited source can mark a derived item stale. Inspect the saved request and review the cost before refreshing a selection.
 - To shorten a branch, inspect a completed message and choose **Compress branch**. Review and save the summary. **Fold originals** changes the display. **Replace branch input · Keep pins** changes the draft context. If the selected reply is folded, its minimap marker reveals the original until you return.
 - Manual wires are always visible. Use **Context connections** for inherited inputs and provenance. **Cards → Connect** provides keyboard access to endpoints and saved revisions. Inspect the checklist and preview before sending. Moving, folding or marking cards in time never authorizes a generation.
-- In **Settings → Tools**, enable a project, approve specific tools and pair an optional client. Read the [permission and MCP guide](docs/chatlas/TOOLS.md) before trusting an executable or sharing a branch.
+- Register a local MCP server or pair a client in **Settings → Connections**. In **Settings → Tools**, enable a project and approve specific tools for each caller. Read the [permission and MCP guide](docs/chatlas/TOOLS.md) before trusting an executable or sharing a branch.
 - Under **Agents**, save personalities, agents and group revisions. Compare two sibling answers or use the **Start debate** button on a message to review the group, models, context, limits and planned exchanges before a five-round debate. Open **Debates** to inspect a participant's contribution, see disagreement, or continue with just a reviewed excerpt. A proposal requires separate approval to change any external resource.
 
 ### Review and resume a debate

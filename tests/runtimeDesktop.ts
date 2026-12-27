@@ -10,6 +10,27 @@ async function capture(page:Page,name:string) {
   if(process.env.CHATLAS_EVIDENCE) await page.screenshot({path:join(process.env.CHATLAS_EVIDENCE,name+'.png'),scale:'css',animations:'disabled'})
 }
 
+test('Connections can prepare Codex and list its MCP servers before a draft selects it',async t=>{
+  const {page,scenario,log,project,close}=await environment(t)
+  try{
+    const main=direct(page)
+    scenario('external')
+    const original=await field(main,'Model').inputValue()
+    await button(page,'Settings').click()
+    await button(page,'Choose project').click()
+    const settings=page.locator('dialog.preferences')
+    await settings.getByText(project,{exact:true}).waitFor()
+    await settings.getByText(/Servers managed by Codex/).click()
+    await settings.getByText(/MCP · node_repl/).waitFor()
+    await button(page,'Done').click()
+    assert.equal(await field(main,'Model').inputValue(),original)
+    await field(main,'Model').selectOption({label:'Codex'})
+    await field(main,'Codex model').waitFor()
+    assert.equal(await main.locator('.run-path').getAttribute('title'),project)
+    assert.equal(log().some(m=>m.method==='thread/start'||m.method==='turn/start'),false)
+  }finally{await close()}
+})
+
 test('Codex desktop starts on the configured model and explains an unavailable preference',async t=>{
   const {page,scenario,log,close}=await environment(t)
   try{

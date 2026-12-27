@@ -136,8 +136,10 @@ test('Tool, review, browser and result IPC reject executable content, reflected 
     {...target,op:'show',bounds:{x:-1,y:0,width:500,height:400}},{chat,session,anchor:null,op:'erase',id:tab,confirmed:false}])
     assert.throws(()=>validate('browser',action))
   assert.throws(()=>validate('toolSettings',{op:'web',revision:0,chat,key:'sk-unrelated-api-key'}))
+  assert.throws(()=>validate('toolSettings',{op:'saveResource',revision:0,chat,scope:'a'.repeat(64),
+    connection:{kind:'connectors',name:'bad',value:{endpoint:'https://example.org/mcp?access_token=secret'}}}))
   assert.throws(()=>validate('toolSettings',{op:'resources',revision:0,chat,scope:'a'.repeat(64),
-    value:{endpoint:'https://example.org/mcp?access_token=secret'}}))
+    selected:{connectors:'https://example.org/mcp'}}))
   assert.throws(()=>validate('preview',{...request(chat),nodeSettings:{choices:{search:{kind:'native'}},approval:'accept'}}))
   assert.throws(()=>validate('review',{op:'reply',id:session,allow:true,applyToAll:true}))
   assert.throws(()=>validate('resultResource',{op:'save',conversationId:chat,answerId:session,id:tab,path:'arbitrary.exe'}))

@@ -18,6 +18,39 @@ const help:Record<RuntimeStatus['state'],string>={
   ready:''
 }
 
+function RuntimeActions({run,busy}:{run:Pick;busy:boolean}){
+  const {workspace,catalog}=run.status
+  return <>
+    <button aria-label={workspace?'Change project':'Choose project'} disabled={busy} onClick={()=>run.action('choose')}>
+      <FolderOpen/>{workspace?'Change project':'Choose project'}</button>
+    <button aria-label="Recheck Codex" disabled={busy} onClick={()=>run.action('recheck')}><RefreshCw className={run.busy?'spin':''}/>Recheck</button>
+    {catalog && <button aria-label="Disconnect Codex" title="End the local Codex session" disabled={busy}
+      onClick={()=>run.action('disconnect')}><Unplug/></button>}
+  </>
+}
+
+function NativeServers({status}:{status:RuntimeStatus}){
+  return status.native?.servers.map((s,i)=><div key={i}>MCP · {s.name} · {s.status ?? 'Configured'}{s.required?' · Required':''}</div>)
+}
+
+export function RuntimeConnection({run,locked}:{run:Pick;locked:boolean}){
+  const {status,busy}=run
+  return <section>
+    <div className="run-top">
+      <h3><Bot/>Codex CLI</h3>{status.version && <small>{status.version}</small>}
+      <span className="run-spacer"/>
+      <RuntimeActions run={run} busy={busy || locked}/>
+    </div>
+    <p>{busy?'Checking local Codex…':status.detail ?? (status.state==='ready'?
+      'Connected. Select Codex in the composer to use this project.':help[status.state])}</p>
+    {status.workspace && <p>{status.workspace}</p>}
+    {!!status.native?.servers.length && <details className="run-policy">
+      <summary>Servers managed by Codex · {status.native.servers.length}</summary>
+      <NativeServers status={status}/>
+    </details>}
+  </section>
+}
+
 export function RuntimePicker({run,locked,panel}:{run:Pick;locked:boolean;panel:RefObject<HTMLElement|null>}) {
   const {status,caps,model,budget,context,known,effort,invalidEffort}=run
   const {catalog,workspace,state}=status
@@ -34,13 +67,7 @@ export function RuntimePicker({run,locked,panel}:{run:Pick;locked:boolean;panel:
         title={run.plan?'Return to default mode (/default)':'Use Codex Plan mode (/plan)'} disabled={busy}
         onClick={()=>run.setPlan(!run.plan)}><ListChecks/>{run.plan?'Plan on':'Plan'}</button>}
       <span className="run-spacer"/>
-      {state!=='hub' && <>
-        <button aria-label={workspace?'Change project':'Choose project'} disabled={busy} onClick={()=>run.action('choose')}>
-          <FolderOpen/>{workspace?'Change project':'Choose project'}</button>
-        <button aria-label="Recheck Codex" disabled={busy} onClick={()=>run.action('recheck')}><RefreshCw className={run.busy?'spin':''}/>Recheck</button>
-        {catalog && <button aria-label="Disconnect Codex" title="End the local Codex session" disabled={busy}
-          onClick={()=>run.action('disconnect')}><Unplug/></button>}
-      </>}
+      {state!=='hub' && <RuntimeActions run={run} busy={busy}/>}
     </div>
     {workspace && <details className="run-path" title={workspace}><summary>{workspace.split(/[\\/]/).at(-1)}</summary>{workspace}</details>}
     {(run.busy || description) && <p role="status">{run.busy?'Checking local Codex…':description}</p>}
@@ -51,7 +78,7 @@ export function RuntimePicker({run,locked,panel}:{run:Pick;locked:boolean;panel:
       {known && <div>{model} · {run.plan?'Plan mode':'Default mode'} · {effort ?? 'Default effort'}</div>}
       {!!maximum && <div>Catalog maximum · {maximum.toLocaleString()} tokens. Codex controls the active window.</div>}
       <div>Codex enforces the effective permissions for this folder. A stricter system policy can limit these settings.</div>
-      {status.native.servers.map((s,i)=><div key={i}>MCP · {s.name} · {s.status ?? 'Configured'}{s.required?' · Required':''}</div>)}
+      <NativeServers status={status}/>
       {Object.entries(status.native.features).map(([name,active])=><div key={name}>{name.replaceAll('_',' ')} · {active?'Enabled':'Off in Codex'}</div>)}
       {status.native.capabilities.webSearch===false && <div>Web search unavailable from this Codex provider</div>}
       {status.native.capabilities.imageGeneration===false && <div>Image generation unavailable from this Codex provider</div>}

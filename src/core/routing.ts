@@ -1,4 +1,4 @@
-import { resources,type Resources,type ResourceAccount } from './hosted'
+import { hostedId,hostedInput,hostedSelection,type Resources,type ResourceAccount } from './hosted'
 import { z } from 'zod'
 import type { Message,Profile,Route,TurnRequest } from './contracts'
 import type { Attempt } from './repository'
@@ -69,6 +69,7 @@ export interface Preferences {
   web?:{connected:boolean;mode:'session'|'protected'}
 }
 export const emptyPreferences=():Preferences=>({revision:0,global:{},providers:{},runs:[],services:[],accounts:[]})
+const resourceScope={chat:z.string().uuid(),revision:z.int().nonnegative(),scope:bindingKey}
 export const settingsAction=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('read'),chat:z.string().uuid()}),
   z.strictObject({op:z.literal('tools'),chat:z.string().uuid(),revision:z.int().nonnegative(),
@@ -78,7 +79,9 @@ export const settingsAction=z.discriminatedUnion('op',[
     model:z.string().min(1).max(256),value:runOverrides}),
   z.strictObject({op:z.literal('web'),chat:z.string().uuid(),revision:z.int().nonnegative(),
     key:z.string().regex(/^[\x21-\x7e]{10,1024}$/).refine(k=>!/^(?:sk-|AIza|xai-|Bearer)/i.test(k)).nullable()}),
-  z.strictObject({op:z.literal('resources'),chat:z.string().uuid(),revision:z.int().nonnegative(),scope:bindingKey,value:resources}),
+  z.strictObject({op:z.literal('saveResource'),...resourceScope,id:hostedId.optional(),connection:hostedInput}),
+  z.strictObject({op:z.literal('removeResource'),...resourceScope,id:hostedId}),
+  z.strictObject({op:z.literal('resources'),...resourceScope,selected:hostedSelection}),
   z.strictObject({op:z.literal('revoke'),chat:z.string().uuid()})
 ])
 export type SettingsAction=z.infer<typeof settingsAction>
@@ -172,7 +175,7 @@ export function nativeOffer(route:Route,functions:boolean,status?:RuntimeStatus,
         return false
       }
       if(f==='connectors' && !value.endpoint){
-        reasons.connectors='Configure a public MCP server for this API connection under Hosted tools.'
+        reasons.connectors='Select a saved public MCP server for this API connection under Hosted tools.'
         return false
       }
       return true

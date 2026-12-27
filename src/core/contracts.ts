@@ -469,7 +469,7 @@ export const issues = {
   promptFile:'Choose valid UTF-8 prompts.chat CSV or Chatlas personality JSON up to 16 MiB with data fields only.',
   promptRights:'Choose a reviewed, shareable personality. Remove credentials or verify its source rights first.',
   memoryUnavailable:'External memory is unavailable. Retry, continue without memory, or choose Native in Settings.',
-  memoryLocked:'Unlock memory in Settings or ask the workspace owner to authorize the connection.',
+  memoryLocked:'Unlock the source in Settings → Connections → GBrain or ask the workspace owner to authorize it.',
   memoryScope:'The memory service could not verify an isolated source and the required permissions.',
   memoryCapability:'This connection does not expose the required memory operation or parameters.',
   memoryConflict:'This item changed or could not be verified. Review the current source before trying again.',

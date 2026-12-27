@@ -51,24 +51,25 @@ export function Defaults({config,admin,busy,connections}:MemoryProps & {connecti
     <label>Default memory provider
       <select value={d.provider} onChange={e=>set({...d,provider:e.target.value as MemoryDefaults['provider']})}>{providerOptions}</select>
     </label>
-    {external?<><label>Preferred GBrain server<select value={server?.id??''} onChange={e=>{
-      const id=e.target.value||null
-      const endpoint=config.connections.find(c=>c.id===id)?.endpoint
-      update({server:id,...(id && endpoint!==current?.endpoint && {personal:null})})
-    }}>
-      <option value="">Choose a saved server</option>
-      {servers.map(c=><option key={c.id} value={c.id}>{c.endpoint}</option>)}
-    </select></label>
+    {external?<>
     <label>Personal memory connection<select value={w.personal??''} onChange={e=>{
       const item=personal.find(c=>c.id===e.target.value)
-      update({personal:item?.id??null,server:servers.find(c=>c.endpoint===item?.endpoint)?.id??w.server})
+      update({personal:item?.id??null,server:item?.id??w.server})
     }}>
-      <option value="">No source assigned</option>
-      {personal.filter(c=>!server||c.endpoint===server.endpoint).map(c=><option key={c.id} value={c.id}>{c.name} · {c.sourceId}</option>)}
+      <option value="">{personal.length?'No source assigned':'No Personal connections saved'}</option>
+      {personal.map(c=><option key={c.id} value={c.id}>{c.name} · {c.sourceId} · {c.state}</option>)}
     </select></label>
-    {!current?<div className="mp-note"><p>Global conversations need a Personal source. A project with a similar name needs its own source.</p>
-      <button onClick={connections}>Manage connections</button></div>:
-      <p>Global conversations write to {current.sourceId} · {current.state}. Each project writes to its own source.</p>}
+    <div className="mp-note">
+      {current?<p>Global conversations write to {current.sourceId} · {current.endpoint}</p>:
+        <p>Global conversations need a Personal source. Each project uses its own connection.</p>}
+      <button disabled={busy} onClick={connections}>Manage Personal connections</button>
+    </div>
+    {!current && !!servers.length && <details open={!!server}><summary>Project provisioning without Personal memory</summary>
+      <label>Preferred GBrain server<select value={server?.id??''} onChange={e=>update({server:e.target.value||null})}>
+        <option value="">Choose a saved server</option>
+        {servers.map(c=><option key={c.id} value={c.id}>{c.endpoint}</option>)}
+      </select></label>
+    </details>}
     </>:<p>{d.provider==='native'?'Native uses the local SQLite archive. GBrain jobs wait for an explicit switch.':
       'Memory stays off for inheriting projects. Earlier conversations and memories remain available locally.'}</p>}
     <label className="check"><input type="checkbox" checked={d.automatic} onChange={()=>set({...d,automatic:!d.automatic})}/>Automatic recall</label>
@@ -171,18 +172,20 @@ export function Binding({config,admin,busy,project,connections}:MemoryProps & {p
       <label>Project override<select value={b.provider} onChange={e=>update({provider:e.target.value as MemoryBinding['provider']})}>
         <option value="inherit">Use default · {providers[config.defaults.provider]}</option>{providerOptions}
       </select></label>
-      <label>Project GBrain connection<select value={b.connection??''} onChange={e=>update({
+      {(node.provider==='gbrain'||b.connection||grants.length>0) && <label>Project GBrain connection<select value={b.connection??''} onChange={e=>update({
         connection:e.target.value||null,hubEditors:false,capture:false,captureSummaries:false,
         captureMode:current?.connection?'off':'inherit',summaries:current?.connection?'off':'inherit'
       })}>
-        <option value="">None</option>{grants.map(c=><option key={c.id} value={c.id}>{c.name} · {c.sourceId}</option>)}
-      </select></label>
+        <option value="">{grants.length?'None':'No connections saved for this project'}</option>
+        {grants.map(c=><option key={c.id} value={c.id}>{c.name} · {c.sourceId} · {c.state}</option>)}
+      </select></label>}
     </>}
     {node.provider==='gbrain'&&<div className="mp-note">
       {config.provisioning?.running.includes(id)?<strong>Setting up a dedicated project source…</strong>:node.pending?<><strong>Setup pending</strong><p>{node.pending}. No other source will receive this project’s conversations.</p>
         {config.provisioning?.errors[id]&&<p className="settings-error">{issues[config.provisioning.errors[id]]}</p>}
-        <button onClick={connections}>Manage connections</button></>:<p>{connection?.sourceId} · {connection?.state}<br/>{connection?.endpoint}</p>}
+        </>:<p>{connection?.sourceId} · {connection?.state}<br/>{connection?.endpoint}</p>}
       {connection?.capabilities?.synchronization==='unavailable' && <p>This grant does not support conversation writes.</p>}
+      {!global && <button disabled={busy} onClick={connections}>Manage project connections</button>}
     </div>}
     {global?<p>Global conversations use this source for their own exchanges. Choose the connection and Global reading policy under Workspace defaults.</p>:<>
       <div className="mp-divider"><h3>Memories this project can access</h3></div>

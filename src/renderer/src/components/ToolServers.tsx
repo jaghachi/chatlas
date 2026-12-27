@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { familyNames } from '../../../core/routing'
-import { mappedFamilies,type Binding,type Candidate,type Effect } from '../../../core/tools'
+import { mappedFamilies,type Binding,type Candidate,type Connector,type Effect } from '../../../core/tools'
 import type { Panel } from './toolPanel'
 
 function Publish({ id,tool,apply }:{ id:string;tool:Candidate;apply:Panel['apply'] }) {
@@ -37,49 +37,39 @@ function Publish({ id,tool,apply }:{ id:string;tool:Candidate;apply:Panel['apply
   </details>
 }
 
-export function Servers({ data,apply }:Panel) {
-  const [name,label]=useState('')
-  const [command,executable]=useState('')
-  const [args,argv]=useState('')
-  const [cwd,dir]=useState('')
-  const [env,permit]=useState('')
-  const [trusted,trust]=useState(false)
-  const [listed,show]=useState<{ id:string;rows:Candidate[] }>()
-  const target={ command,args:args.split('\n').filter(Boolean),cwd,env:env.split(/[\s,]+/).filter(Boolean) }
+export function Servers({ data,apply,manage }:Panel & {manage:()=>void}) {
+  const [server,select]=useState('')
+  const servers=data.connectors.filter(c=>c.enabled)
+  const selected=servers.find(c=>c.id===server)
   return <>
-    <strong>Trusted local stdio servers</strong>
-    <p>These programs run with your operating system privileges. Chatlas cannot limit what a program does outside the gateway. Use absolute paths to trusted programs only. No secret values in names, arguments or paths.</p>
-    <div className="tool-fields" onChangeCapture={()=>trust(false)}>
-      <label>Server name<input value={name} onChange={e=>label(e.target.value)}/></label>
-      <label>Executable<input value={command} onChange={e=>executable(e.target.value)}/></label>
-      <label>Working directory<input value={cwd} onChange={e=>dir(e.target.value)}/></label>
-      <label>Environment names<input value={env} onChange={e=>permit(e.target.value)}/></label>
-      <label>Arguments · one per line<textarea rows={3} value={args} onChange={e=>argv(e.target.value)}/></label>
+    <div className="time-buttons">
+      <label>MCP server<select aria-label="MCP server" value={selected?.id??''} onChange={e=>select(e.target.value)}>
+        <option value="">{servers.length?'Choose a saved server':'No saved servers'}</option>
+        {servers.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+      </select></label>
+      <button className="secondary" onClick={manage}>Manage MCP servers</button>
     </div>
-    <pre>{JSON.stringify(target,null,2)}</pre>
-    <p>Only the system runtime root where required and the listed connector-specific variables are passed. Configure values in the owner’s secure environment. Trust saves the configuration. Review tools starts the program.</p>
-    <label><input type="checkbox" checked={trusted} onChange={()=>trust(!trusted)}/>I trust this executable and configuration</label>
-    <button disabled={!trusted || !name || !command || !cwd} onClick={async ()=>{
-      if (await apply({ op:'connect',name,target,confirmed:true })) {
-        label('');executable('');argv('');dir('');permit('');trust(false)
-      }
-    }}>Trust server</button>
-    {data.connectors.filter(c=>c.enabled).map(c=><section className="tool-server" key={c.id}>
+    <p>Review tools starts the selected program. Publish individual tools here, then grant access to callers in Access.</p>
+    {selected && <Review key={selected.id} data={data} apply={apply} server={selected}/>}
+  </>
+}
+
+function Review({data,apply,server:c}:Pick<Panel,'data'|'apply'> & {server:Connector}){
+  const [listed,show]=useState<Candidate[]>()
+  return <section className="tool-server">
       <strong>{c.name}</strong> · stdio · v{c.revision}
       <pre>{JSON.stringify(c.target,null,2)}{'\n'}{c.envRefs.join(', ')}</pre>
       <div className="time-buttons">
         <button onClick={async ()=>{
           show(undefined)
           const rows=await apply({ op:'inspect',id:c.id })
-          if (rows) show({ id:c.id,rows })
+          if (rows) show(rows)
         }}>Review tools</button>
-        <button onClick={()=>void apply({ op:'revoke',kind:'connector',id:c.id })}>Disconnect server</button>
       </div>
-      {listed?.id===c.id && <><p>{listed.rows.length} supported tool definitions</p>
-        {listed.rows.map(t=><Publish key={t.digest} apply={apply} id={c.id} tool={t}/>)}</>}
+      {listed && <><p>{listed.length} supported tool definitions</p>
+        {listed.map(t=><Publish key={t.digest} apply={apply} id={c.id} tool={t}/>)}</>}
       {data.bindings.filter(b=>b.connector===c.id).map(b=><div key={b.name} className="tool-row">
         <strong>{b.name}</strong><span>{b.resource} · {b.effect} · {b.enabled?'Reviewed':'Suspended'}</span>
         {b.enabled && <button onClick={()=>void apply({ op:'revoke',kind:'binding',id:b.name })}>Unpublish</button>}</div>)}
-    </section>)}
-  </>
+    </section>
 }

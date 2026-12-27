@@ -14,3 +14,16 @@
 .tools-dialog .work-body > p { margin:0; line-height:1.6; }
 .tools-dialog pre { user-select:text; }
 .tree-card .tool-attempt { color:var(--accent); align-self:flex-start; margin:2px 10px; font-size:12px; }
+.preferences:has(.project-tools) { width:min(95vw,960px); height:min(90vh,788px); }
+.preferences:has(.project-tools) > .settings-content { flex:none; }
+.project-tools { display:flex; flex-direction:column; flex:1; min-height:0; width:100%; }
+.project-tools .tool-tabs { display:flex; gap:6px; padding:9px 20px; flex-wrap:wrap; border-block:var(--line); }
+.project-tools .work-bar { padding-block:9px; background:var(--sidebar); }
+.project-tools .tool-server pre { margin:8px 0; }
+.project-tools .work-body { flex:1; }
+.project-tools [role=status] { color:var(--accent); }
+@media (max-height:620px) {
+  .preferences:has(.project-tools) > .settings-content .settings-row { padding-block:8px; }
+  .preferences:has(.project-tools) > .settings-content p { display:none; }
+  .project-tools .tool-tabs { padding-block:5px; }
+}

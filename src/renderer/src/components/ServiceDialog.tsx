@@ -1,5 +1,5 @@
-import { validateResources,type Resources } from '../../../core/hosted'
-import { useContext,useState } from 'react'
+import { hostedKindsFor,type HostedSettings } from '../../../core/hosted'
+import { useState } from 'react'
 import { Settings2,Wrench,X } from 'lucide-react'
 import { chooseService,families,familyNames,permissionNames,priority,providerKey,providers,
   type Choice,type ProviderKey,type RunScope,type ToolChoices,type ToolPermission } from '../../../core/routing'
@@ -7,7 +7,7 @@ import type { Profile,Route } from '../../../core/contracts'
 import type { RuntimeOverrides } from '../../../core/runtime'
 import type { Workspace } from '../workspace'
 import { Modal } from './Controls'
-import { RunContext,type Pick } from './useRunPicker'
+import type { Pick } from './useRunPicker'
 import './ServiceDialog.css'
 
 export function ToolSelections({route}:{route:Route}){
@@ -40,20 +40,17 @@ export function ServiceButton({run,disabled,profile,open,show}:{run:Pick;disable
     {open && <ServiceDialog run={run} provider={provider} initial={open} close={()=>show()}/>}
   </>
 }
-export function GlobalServices({workspace:w}:{workspace:Workspace}){
+export function GlobalServices({workspace:w,run}:{workspace:Workspace;run:Pick}){
   const [open,show]=useState(false)
-  const runs=useContext(RunContext)
-  const chat=w.snapshot?.conversation.id
-  if(!chat || !runs?.preferences.active)return null
-  const run=runs.forPrompt({action:'continue',targetId:null,text:'',model:'',profileId:w.profileId,conversationId:chat})
-  const profile=w.profiles.find(p=>p.id===w.profileId)
+  if(!run.preferences.active)return null
+  const profile=w.profile
   return <section className="settings-row">
     <div><h3><Settings2/>Tool services</h3><p>Choose a service for all models or set a provider default.</p></div>
     <button className="secondary" onClick={()=>{run.preferences.refresh();show(true)}}>Configure tools</button>
-    {open && <ServiceDialog run={run} provider={profile?providerKey(profile):'openai'} global close={()=>show(false)}/>}
+    {open && <ServiceDialog run={run} provider={run.enabled?'codex':profile?providerKey(profile):'openai'} global close={()=>show(false)}/>}
   </section>
 }
-type Tab='node'|'global'|'provider'|'codex'|'resources'|'web'
+type Tab='node'|'global'|'provider'|'codex'|'resources'
 function ServiceDialog({run,provider,global,initial,close}:{run:Pick;provider:ProviderKey;global?:boolean;initial?:'node'|'codex';close:()=>void}){
   const [tab,select]=useState<Tab>(global?'global':initial ?? 'node')
   const [target,change]=useState(provider)
@@ -63,11 +60,15 @@ function ServiceDialog({run,provider,global,initial,close}:{run:Pick;provider:Pr
   const [error,report]=useState(false)
   const {prefs,update,project,chat}=run.preferences
   const [scopeId,switchAccount]=useState('')
-  const account=prefs.accounts.find(a=>a.scope===scopeId) ?? prefs.accounts[0]
-  const [webKey,writeKey]=useState('')
-  const [resource,configure]=useState<Resources>({})
-  const data=dirty?resource:account?.value ?? {}
-  const edit=(patch:Resources)=>{configure({...data,...patch});mark(true)}
+  const account=scopeId?prefs.accounts.find(a=>a.scope===scopeId):prefs.accounts[0]
+  const [selection,configure]=useState<HostedSettings['selected']>({})
+  const selectedResources=dirty?selection:account?.selected ?? {}
+  function editResources(next:HostedSettings['selected']){
+    if(!account)return
+    switchAccount(account.scope)
+    configure(next)
+    mark(true)
+  }
   const [draft,set]=useState<ToolChoices>({})
   const [tuning,tune]=useState<RuntimeOverrides>({})
   const stored=tab==='global'?prefs.global:tab==='provider'?prefs.providers[target]:run.scoped.node?.choices
@@ -75,8 +76,7 @@ function ServiceDialog({run,provider,global,initial,close}:{run:Pick;provider:Pr
   const current=dirty?tuning:run.scoped.levels[level]
   const tabs:Tab[]=global?['global','provider']:['node','global','provider',...(run.enabled && run.known?['codex' as const]:[])]
   if(prefs.accounts.length)tabs.push('resources')
-  if(prefs.web)tabs.push('web')
-  const labels={web:'Ollama web',resources:'Hosted tools',node:'This node',global:'Global override',provider:'Provider global',codex:'Codex run'}
+  const labels={resources:'Hosted tools',node:'This node',global:'Global override',provider:'Provider global',codex:'Codex run'}
   function changeChoice(f:typeof families[number],value?:Choice){
     const next={...choices}
     if(value)next[f]=value
@@ -91,9 +91,8 @@ function ServiceDialog({run,provider,global,initial,close}:{run:Pick;provider:Pr
     if(!dirty||!chat||busy)return
     lock(true)
     let success=true
-    if(tab==='web')success=await update({op:'web',chat,revision:prefs.revision,key:webKey||null})
-    else if(tab==='resources')success=!!account && validateResources(account.profile,data) &&
-      await update({op:'resources',scope:account.scope,chat,revision:prefs.revision,value:data})
+    if(tab==='resources')success=!!account &&
+      await update({op:'resources',scope:account.scope,chat,revision:prefs.revision,selected:selection})
     else if(tab==='node')run.scoped.modify({...run.scoped.node,choices,
       browserProfile:prefs.services.some(s=>s.execution==='desktop' && choices.browser?.kind==='service' && s.id===choices.browser.id)
         ?run.scoped.node?.browserProfile:undefined})
@@ -111,40 +110,35 @@ function ServiceDialog({run,provider,global,initial,close}:{run:Pick;provider:Pr
     <div className="service-tabs">{tabs.map(t=><button key={t} disabled={busy || (dirty && t!==tab)}
       aria-pressed={t===tab} onClick={()=>select(t)}>{labels[t]}</button>)}</div>
     <div className="services-body">
-      {tab==='web'?<>
-        <h3>Ollama web search and URL reading</h3>
-        <p>These online services use an Ollama account at ollama.com. Local inference works without an account. Saving a key makes the services available to choose under Web search and Read a URL.</p>
-        <label>Ollama API key<input type="password" value={webKey} autoComplete="off" spellCheck={false}
-          onChange={e=>{writeKey(e.target.value.trim());mark(!!e.target.value.trim())}}
-          placeholder={prefs.web?.connected?'Enter a replacement key':'Paste a key'}/></label>
-        <p>{prefs.web?.connected?'Key saved · ':''}{prefs.web?.mode==='protected'?'Protected on this device':'Session only'} · No test query will be sent.</p>
-        {dirty && !webKey && <p role="alert">Saving removes the key. Any choices that use it will be unavailable.</p>}
-      </>:tab==='resources' && account?<>
-        <label>API connection<select value={account.scope} disabled={dirty} onChange={e=>switchAccount(e.target.value)}>
+      {tab==='resources'?<>
+        <p>Choose saved connections for this API account. These choices apply across chats that use its hosted tools.</p>
+        <label>API connection<select value={account?.scope ?? ''} disabled={dirty} onChange={e=>switchAccount(e.target.value)}>
+          {!account && <option value="" disabled>Connection unavailable</option>}
           {prefs.accounts.map(a=><option key={a.scope} value={a.scope}>{a.profile.label}</option>)}
         </select></label>
-        <p>{account.profile.destination} · {account.profile.usage}</p>
-        {account.profile.provider!=='claude' && <>
-          <label>File stores<input value={data.stores?.join(',') ?? ''}
-            placeholder={account.profile.provider==='openai'?'vs_…':account.profile.provider==='gemini'?'fileSearchStores/…':'Collection ID'}
-            onChange={e=>edit({stores:e.target.value?e.target.value.split(',').map(v=>v.trim()):undefined})}/></label>
-          <p>Use existing store IDs from this account, separated by commas. Chatlas sends these IDs to models with native file search. No local files are uploaded.</p>
+        {account && <>
+          <p>{account.profile.destination} · {account.profile.usage}</p>
+          {hostedKindsFor(account.profile).map(kind=>{
+            const options=account.connections.filter(c=>c.kind===kind)
+            const id=selectedResources[kind]
+            const item=options.find(c=>c.id===id)
+            return <section className="service-option" key={kind}>
+              <label>{familyNames[kind]} connection<select value={id ?? ''} onChange={e=>{
+                const next={...selectedResources}
+                if(e.target.value)next[kind]=e.target.value
+                else delete next[kind]
+                editResources(next)
+              }}>
+                <option value="">{options.length?'None':'No saved connections'}</option>
+                {id && !item && <option value={id} disabled>Connection unavailable</option>}
+                {options.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+              </select></label>
+              {item && <p>{item.value.endpoint ?? item.value.stores?.join(', ') ?? item.value.skills?.join(', ')}
+                {item.value.endpoint && ' · '+(item.value.names?.join(', ') || 'All tools with individual approval')}</p>}
+            </section>
+          })}
         </>}
-        {account.profile.provider==='openai' && <>
-          <label>Hosted shell skills<input value={data.skills?.join(',') ?? ''} placeholder="skill_abc@2,openai-spreadsheets@latest"
-            onChange={e=>edit({skills:e.target.value?e.target.value.split(',').map(v=>v.trim()):undefined})}/></label>
-          <p>Only attach skills you trust. Use an existing skill ID and version separated by @. The API loads them in its hosted terminal. Choosing latest follows updates.</p>
-        </>}
-        {account.profile.provider!=='gemini' && <>
-          <label>Public MCP URL<input value={data.endpoint ?? ''} placeholder="https://example.org/mcp"
-            onChange={e=>edit({endpoint:e.target.value || undefined})}/></label>
-          <label>Allowed tool names<input value={data.names?.join(',') ?? ''} placeholder="lookup,search"
-            onChange={e=>edit({names:e.target.value?e.target.value.split(',').map(v=>v.trim()):undefined})}/></label>
-          <p>Only enter a public HTTPS address without credentials, keys or query parameters. The API provider contacts this server when hosted MCP is enabled. Separate names with commas.</p>
-          <p>{account.profile.provider==='openai'?'Leave names blank to list all tools. Chatlas will ask before each call.':
-            'List the read-only tools you trust. This provider requires approval for the whole turn. Use a project connector for writes.'}</p>
-        </>}
-        {dirty && !validateResources(account.profile,data) && <p role="alert">Check the store IDs, skills, public URL and allowed tool names.</p>}
+        <p>Manage these connections under Settings → Connections → Hosted tools. Changing a destination can make previous tool overrides unavailable.</p>
       </>:tab==='codex'?<>
         <p>{run.model} · {run.status.workspace}</p>
         <label>Apply to<select disabled={dirty} value={level} onChange={e=>scope(e.target.value as typeof level)}>
@@ -166,6 +160,7 @@ function ServiceDialog({run,provider,global,initial,close}:{run:Pick;provider:Pr
         {(current.approval==='never'||current.sandbox==='danger-full-access') && <p role="alert">This choice can let Codex take actions without prompting or outside the project. Review the effective permissions before sending.</p>}
       </>:<>
         <p>Node → Global override → Provider global → Native</p>
+        <p>Add accounts, web services and MCP servers in Settings → Connections.</p>
         <p>{tab==='node'?'Changes apply to this prompt only. Choose Native to bypass both globals.':
           tab==='global'?'Applies across all providers, including Codex. A node choice takes priority.':
           'Applies to this provider wherever the global override is unset.'} Choose Inherit to remove a setting.</p>
@@ -202,8 +197,9 @@ function ServiceDialog({run,provider,global,initial,close}:{run:Pick;provider:Pr
       </>}
       {error && <p role="alert">These settings could not be saved. Check the values and reopen the latest settings.</p>}
     </div>
-    <footer><button className="secondary" disabled={busy || (tab==='web' && !prefs.web?.connected)}
-      onClick={()=>{set({});tune({});configure({});writeKey('');mark(true)}}>{tab==='web'?'Remove key':tab==='resources'?'Clear hosted settings':'Reset to inherit'}</button>
+    <footer><button className="secondary" disabled={busy}
+      onClick={()=>{if(tab==='resources')editResources({});else {set({});tune({});mark(true)}}}>
+      {tab==='resources'?'Clear selections':'Reset to inherit'}</button>
       <button disabled={busy} onClick={close}>Cancel</button>
       <button className="primary" disabled={!dirty || busy} onClick={()=>void save()}>Save choices</button></footer>
   </Modal>

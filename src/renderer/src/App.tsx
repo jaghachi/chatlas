@@ -6,7 +6,6 @@ import { DebateDialog } from './components/DebateDialog'
 import { useAgents,AgentBadge,AgentContext } from './components/AgentUse'
 import { AgentsDialog } from './components/AgentsDialog'
 import { useTools,ToolButton,ActivityContext } from './components/ToolActivity'
-import { ToolsDialog } from './components/ToolsDialog'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ArrowLeft, ArrowRight, GitFork, History, Layers, PanelLeft, Plus, Workflow, Settings as SettingsIcon } from 'lucide-react'
 import { isOpen, type Message, type Preview, type TurnRequest, issues } from '../../core/contracts'
@@ -306,9 +305,8 @@ function App() {
     {discussion.view && <DebateDialog actions={discussion.actions} view={discussion.view} library={library} agents={agents} org={org}/>}
     {agents.show && <AgentsDialog agents={agents} library={library} used={answerId=>used(request,answerId)}/>}
     {workspace.host?.mode==='standalone' && <DecisionDialog/>}
-    {tools.view && <ToolsDialog library={library} view={tools.view} version={tools.version} open={tools.open}/>}
-    {showSettings && <Settings workspace={workspace} library={library} memory={showSettings==='memory'}
-      tools={()=>tools.open({ tab:'Access' })} org={org} data={() => library.open('Import')} close={() => setShowSettings(false)}/>}
+    {(showSettings || tools.view) && <Settings workspace={workspace} library={library} run={mainRun} memory={showSettings==='memory'}
+      tools={tools.view} org={org} data={() => library.open('Import')} close={() => { setShowSettings(false);tools.open(undefined) }}/>}
     {failure && failure.request.conversationId===id && <Modal className="first-provider" label="Check memory connection" close={dismissFailure}>
       <h2>Check memory connection</h2><p role="alert">{issues[failure.issue]}</p>
       <p>Your draft is intact. Continue without external results, pins or automatic capture for this turn, or change the provider in Memory settings.</p>

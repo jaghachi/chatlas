@@ -5,7 +5,7 @@ import type {ImportDestination} from '../../../core/importMemory'
 import {unwrap} from '../workspace'
 import type {LibraryPanel} from './useLibrary'
 import {Records} from './MemoryTransfer'
-import {SemanticFields} from './MemorySettings'
+import {SemanticFields} from './GBrainConnections'
 import {PreviewDialog} from './PreviewDialog'
 
 export function ImportVerification({destination:d,operation,title,library,disabled,refresh}:{

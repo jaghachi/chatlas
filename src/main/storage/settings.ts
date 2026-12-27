@@ -1,9 +1,57 @@
-import { resources,supportsResources,validateResources,type ResourceAccount } from '../../core/hosted'
+import { hostedInput,hostedSettings,resources,selectedResources,supportsResources,validateResources,validHostedInput,
+  type HostedKind,type HostedSettings,type ResourceAccount,type Resources } from '../../core/hosted'
 import type { SQLiteStore } from '.'
 import { check } from '../../core/errors'
 import { emptyPreferences,providers,runOverrides,settingsAction,toolChoices,type ProviderKey,type RunPreference,type Service,type SettingsAction } from '../../core/routing'
 import type { RuntimeStatus } from '../../core/runtime'
 import { digest } from '../runtime/policy'
+
+function loadHosted(account:ResourceAccount,stored:unknown){
+  const parsed=hostedSettings.safeParse(stored)
+  if(parsed.success){
+    const value=selectedResources(parsed.data)
+    if(value && parsed.data.connections.every(c=>validHostedInput(account.profile,c)) && validateResources(account.profile,value))
+      Object.assign(account,parsed.data,{value})
+    return
+  }
+  // Earlier versions stored just the active destinations. Keep each one
+  // selected under the same credential scope until the owner changes it.
+  const legacy=resources.safeParse(stored)
+  if(!legacy.success||!validateResources(account.profile,legacy.data))return
+  const {stores,skills,endpoint,names}=legacy.data
+  const add=(kind:HostedKind,name:string,value:Resources)=>{
+    const id=digest([account.scope,kind,value])
+    account.connections.push({id,kind,name,value})
+    account.selected[kind]=id
+  }
+  if(stores?.length)add('files','Existing file stores',{stores})
+  if(skills?.length)add('shell','Existing shell skills',{skills})
+  if(endpoint)add('connectors','Existing MCP server',{endpoint,names})
+  account.value=legacy.data
+}
+
+function changeHosted(account:ResourceAccount,action:Extract<SettingsAction,{op:'resources'|'saveResource'|'removeResource'}>):HostedSettings{
+  const {connections,selected}=account
+  if(action.op==='resources'){
+    const value=selectedResources({connections,selected:action.selected})
+    check(value && validateResources(account.profile,value),'invalid')
+    return {connections,selected:action.selected}
+  }
+  const previous=connections.find(c=>c.id===action.id)
+  if(action.id)check(previous,'changed')
+  if(action.op==='removeResource'){
+    check(previous && selected[previous.kind]!==previous.id,'toolAccess')
+    return {connections:connections.filter(c=>c.id!==action.id),selected}
+  }
+  const input=hostedInput.parse(action.connection)
+  check(validHostedInput(account.profile,input) && (!previous||previous.kind===input.kind),'invalid')
+  check(!connections.some(c=>c.kind===input.kind && c.id!==action.id && c.name.toLowerCase()===input.name.toLowerCase()),'duplicateLabel')
+  const id=digest([account.scope,input.kind,input.value])
+  check(!connections.some(c=>c.id===id && c.id!==action.id),'duplicate')
+  // Never redirect a selected service by editing its destination in place.
+  if(previous && selected[previous.kind]===previous.id)check(id===previous.id,'toolAccess')
+  return {connections:[...connections.filter(c=>c.id!==action.id),{...input,id}],selected}
+}
 
 export class SettingsStore {
   constructor(private readonly store:SQLiteStore){}
@@ -22,14 +70,13 @@ export class SettingsStore {
     const accounts=new Map<string,ResourceAccount>()
     for(const profile of this.store.profiles().filter(supportsResources)){
       const scope=this.store.catalogScope(profile)
-      if(scope)accounts.set(scope,{profile,scope,value:{}})
+      if(scope)accounts.set(scope,{profile,scope,value:{},connections:[],selected:{}})
     }
     data.accounts=[...accounts.values()]
     for(const row of this.db.prepare('SELECT owner,choices FROM service_rules').all()){
       if(typeof row.owner==='string' && row.owner.startsWith('resources/')){
         const account=accounts.get(row.owner.slice('resources/'.length))
-        const parsed=resources.safeParse(JSON.parse(String(row.choices)))
-        if(account && parsed.success && validateResources(account.profile,parsed.data))account.value=parsed.data
+        if(account)loadHosted(account,JSON.parse(String(row.choices)))
         continue
       }
       if(row.owner!=='*' && !Object.hasOwn(providers,String(row.owner)))continue
@@ -51,12 +98,13 @@ export class SettingsStore {
     this.store.atomic(db=>{
       check(action.op==='revoke' || this.revision()===action.revision,'changed')
       const project=this.project(action.chat)
-      if(action.op==='resources'){
+      if(action.op==='resources' || action.op==='saveResource' || action.op==='removeResource'){
         const account=this.read(action.chat).accounts.find(a=>a.scope===action.scope)
-        check(account && validateResources(account.profile,action.value),'invalid')
+        check(account,'changed')
+        const settings=changeHosted(account,action)
         const owner='resources/'+action.scope
-        if(action.value.stores?.length || action.value.endpoint || action.value.skills?.length)
-          db.prepare('INSERT OR REPLACE INTO service_rules VALUES (?,?)').run(owner,JSON.stringify(action.value))
+        if(settings.connections.length)
+          db.prepare('INSERT OR REPLACE INTO service_rules VALUES (?,?)').run(owner,JSON.stringify(settings))
         else db.prepare('DELETE FROM service_rules WHERE owner=?').run(owner)
       }
       if(action.op==='tools'){
