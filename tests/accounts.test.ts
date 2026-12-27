@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { Accounts } from '../src/main/credentials/accounts'
@@ -15,20 +15,52 @@ import { Responses } from '../src/main/providers/responses'
 import { temporary, route } from './helpers'
 import { planFixture } from './plan'
 
-function protection() {
+function protection(tag = 'v11') {
   // Exercise the protected-storage boundary with opaque in-process handles.
   const handles = new Map<string, string>()
   return {
     isAsyncEncryptionAvailable: async () => true,
     getSelectedStorageBackend: () => 'gnome_libsecret',
     async encryptStringAsync(value: string) {
-      const handle = randomUUID()
+      const handle = tag + randomUUID()
       handles.set(handle, value)
       return Buffer.from(handle)
     },
     async decryptStringAsync(value: Buffer) { return { result: handles.get(value.toString())!, shouldReEncrypt: false } }
   }
 }
+
+test('Linux rejects the async POSIX fallback even when GNOME is selected and encryption is available', async t => {
+  const directory = join(dirname(temporary(t).filename), 'credentials')
+  const ref = randomUUID()
+  const credential = { kind: 'apiKey', profileId: randomUUID(), key: 'synthetic-original' } as const
+  const offline = async () => { throw Error('Keyring locked') }
+  for (const os of [protection('v10'), protection('unknown'), { ...protection(), encryptStringAsync: offline },
+    { ...protection(), getSelectedStorageBackend: () => 'unknown' }]) {
+    const session = await Vault.open(directory, os, 'linux')
+    assert.equal(session.mode, 'session')
+    await session.put(ref, credential)
+    assert.deepEqual(await session.get(ref), credential)
+    assert.equal(existsSync(directory), false)
+    assert.equal((await Vault.open(directory, os, 'linux')).has(ref), false)
+  }
+  for (const tag of ['v11', 'v12']) {
+    const os = protection(tag)
+    const vault = await Vault.open(directory, os, 'linux')
+    assert.equal(vault.mode, 'protected')
+    await vault.put(ref, credential)
+    const file = join(directory, ref + '.bin')
+    const original = readFileSync(file)
+    os.encryptStringAsync = protection('v10').encryptStringAsync
+    await assert.rejects(vault.put(ref, { ...credential, key: 'replacement' }), { issue: 'vault' })
+    assert.deepEqual(readFileSync(file), original)
+    assert.deepEqual(await vault.get(ref), credential)
+    writeFileSync(file, Buffer.from('v10-unprotected'))
+    const decrypt = t.mock.method(os, 'decryptStringAsync')
+    await assert.rejects(vault.get(ref), { issue: 'vault' })
+    assert.equal(decrypt.mock.callCount(), 0)
+  }
+})
 
 function pauseEncryption(os: ReturnType<typeof protection>) {
   const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()

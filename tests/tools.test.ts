@@ -90,6 +90,36 @@ export async function toolFixture(t:TestContext) {
 
 const request=(name:string,text='fixture')=>({ name,args:{ shelf:'orchard',text },operation:randomUUID() })
 
+test('Linux Python stdio runs in the approved directory with only its mapped credential and project grant',
+  {skip:process.platform!=='linux'||!existsSync('/usr/bin/python3')?'Requires Linux and /usr/bin/python3':false},async t=>{
+    const {gateway,filename,other,c,pair,grant}=await toolFixture(t)
+    const cwd=dirname(filename)
+    await gateway.admin({op:'connect',name:'Python orchard',target:{command:'/usr/bin/python3',
+      args:[resolve('tests/fixtures/stdio.py')],cwd,env:['SHELF']},confirmed:true})
+    const connector=gateway.rows('connector')[0]!
+    const ref=connector.envRefs[0]!
+    const previous=process.env[ref]
+    t.after(()=>{
+      if(previous===undefined)delete process.env[ref]
+      else process.env[ref]=previous
+    })
+    process.env[ref]='orchard'
+    const [tool]=await gateway.inspect(connector.id)
+    assert.equal(tool?.name,'lookup')
+    await gateway.admin({op:'publish',id:connector.id,name:'lookup',original:'lookup',effect:'read',
+      resource:'Orchard shelf',constraints:{shelf:'orchard'},limit:4096,digest:tool.digest,confirmed:true})
+    await grant('lookup')
+    const outsider=await pair('Other project',other)
+    await assert.rejects(gateway.invoke(outsider.caller,request('lookup')))
+    const result=await gateway.invoke(c.caller,request('lookup','été'))
+    assert.equal(result.text,'Reviewed été')
+    const pid=Number(readFileSync(join(cwd,'python.pid'),'ascii'))
+    assert.ok(Number.isSafeInteger(pid)&&pid>0)
+    await t.waitFor(()=>assert.throws(()=>process.kill(pid,0),{code:'ESRCH'}))
+    delete process.env[ref]
+    await assert.rejects(gateway.invoke(c.caller,request('lookup')))
+  })
+
 test('P3-01 isolated discovery, forged calls, reviewed resources, revoked grants and changed schema',async t=>{
   const { gateway,other,c,pair,source,grant,connect,calls,flag }=await toolFixture(t)
   const stranger=await pair('Two',other)

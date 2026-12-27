@@ -4,7 +4,7 @@
 export function isolatedHome(home:string) {
   const env:Record<string,string>={}
   for(const [name,value] of Object.entries(process.env)) {
-    if(value && /^(path|pathext|systemroot|windir|systemdrive|comspec|temp|tmp|tmpdir|lang|lc_.*|tz|display|wayland_display|xauthority|xdg_runtime_dir|dbus_session_bus_address)$/i.test(name))
+    if(value && /^(path|pathext|systemroot|windir|systemdrive|comspec|temp|tmp|tmpdir|lang|lc_.*|tz|display|wayland_display|xauthority|xdg_runtime_dir|xdg_session_type|dbus_session_bus_address)$/i.test(name))
       env[name]=value
   }
   return { ...env,HOME:home,USERPROFILE:home,APPDATA:home,LOCALAPPDATA:home,

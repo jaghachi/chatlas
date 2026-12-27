@@ -14,6 +14,7 @@ import { foreground,until } from './foreground'
 import { stub } from './stub'
 import { peerReply,task } from './debateFixture'
 import { versionOf } from '../src/core/agents'
+import { issues } from '../src/core/contracts'
 
 test('P6-01/02 enrolled desktop detaches while npm hub streams and the same SQLite archive returns to standalone',async t=>{
   const service=await stub(t)
@@ -36,7 +37,15 @@ test('P6-01/02 enrolled desktop detaches while npm hub streams and the same SQLi
     await button(page,'Settings').click()
     await button(page,'Hub').click()
     await page.getByLabel(/Include the local default/).check()
+    const protection=await page.evaluate(()=>window.chatlas.protection(undefined))
+    assert.ok(protection.ok)
     await button(page,'Authorize this desktop').click()
+    if(protection.value==='session'){
+      await page.getByText(issues.vault,{exact:true}).first().waitFor()
+      assert.equal(desktopOwner.db.prepare('SELECT 1 FROM hub_clients').get(),undefined)
+      assert.equal(desktopOwner.db.prepare('SELECT settings FROM owner_state').get()?.settings,null)
+      return t.skip('Enrolled desktop handoff requires protected credential storage')
+    }
     await button(page,'Renew desktop access').waitFor()
     assert.deepEqual(JSON.parse(String(desktopOwner.db.prepare('SELECT settings FROM owner_state').get()?.settings)),
       { profileId,model:'test:1' })

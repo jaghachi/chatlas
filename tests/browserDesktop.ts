@@ -180,7 +180,8 @@ test('Codex browser · only the reviewed action runs, form values stay private a
     await approve()
     await t.waitFor(()=>assert.equal(log().filter(m=>m.result?.contentItems).length,4))
     await click('Take control')
-    await t.waitFor(()=>assert.equal(log().filter(m=>m.browserFixtureSent).length,5))
+    // The scripted screenshot follows a 1200 ms delay, longer than waitFor's default.
+    await t.waitFor(()=>assert.equal(log().filter(m=>m.browserFixtureSent).length,5),{timeout:5000})
     assert.equal(await page.locator('.decision').count(),0)
     assert.equal(await panel.getByText('View snapshot').count(),0)
     await click('Hand back')

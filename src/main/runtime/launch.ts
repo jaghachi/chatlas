@@ -87,8 +87,14 @@ export function locateCodex():string|undefined {
   for (const root of roots) {
     if(!isAbsolute(root))continue
     const npm=join(win?root:join(dirname(root),'lib'),'node_modules','@openai','codex')
-    const native=join('vendor',triple,'codex',exe)
-    for (const candidate of [join(root,exe),join(npm,'node_modules','@openai',optional,native),join(npm,native)]) {
+    // Linux npm releases now put the native executable in bin/ instead of
+    // codex/. Resolve both layouts directly, never the npm JavaScript shim.
+    const layouts=process.platform==='linux'?['bin','codex']:['codex']
+    const binaries=layouts.flatMap(dir=>{
+      const native=join('vendor',triple,dir,exe)
+      return [join(npm,'node_modules','@openai',optional,native),join(npm,native)]
+    })
+    for (const candidate of [join(root,exe),...binaries]) {
       try {
         const file=realpathSync.native(candidate)
         if(!statSync(file).isFile() || file.startsWith('\\\\')) continue

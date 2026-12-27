@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
-import { mkdirSync,mkdtempSync,realpathSync,rmSync,writeFileSync } from 'node:fs'
+import { chmodSync,mkdirSync,mkdtempSync,realpathSync,rmSync,symlinkSync,writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname,join } from 'node:path'
 import test,{ type TestContext } from 'node:test'
@@ -9,6 +9,42 @@ import { launchServer,locateCodex,registeredCodex } from '../src/main/runtime/la
 const key=String.raw`HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages`
 const name=(version:string,arch='x64')=>'OpenAI.Codex_'+version+'_'+arch+'__2p2nqsd0c76g0'
 const listing=(...names:string[])=>names.map(n=>key+'\\'+n).join('\r\n')
+
+test('Linux Codex discovery skips npm shims and unsafe installs, and supports both native layouts',
+  {skip:process.platform!=='linux'},t=>{
+    const home=realpathSync.native(mkdtempSync(join(tmpdir(),'chatlas-codex-')))
+    const original=process.env.HOME
+    t.after(()=>{
+      if(original===undefined)delete process.env.HOME
+      else process.env.HOME=original
+      rmSync(home,{recursive:true,force:true})
+    })
+    process.env.HOME=home
+    const prefix=join(home,'.local')
+    const npm=join(prefix,'lib','node_modules','@openai','codex')
+    const bin=join(prefix,'bin')
+    const arch=process.arch==='arm64'?'aarch64':'x86_64'
+    const vendor=join(npm,'node_modules','@openai','codex-linux-'+process.arch,'vendor',arch+'-unknown-linux-musl')
+    const install=(file:string)=>{
+      mkdirSync(dirname(file),{recursive:true,mode:0o700})
+      writeFileSync(file,'fixture',{mode:0o700})
+      return file
+    }
+    mkdirSync(bin,{recursive:true,mode:0o700})
+    symlinkSync(install(join(npm,'bin','codex.js')),join(bin,'codex'))
+    const legacy=install(join(vendor,'codex','codex'))
+    assert.equal(locateCodex(),legacy)
+    const current=install(join(vendor,'bin','codex'))
+    assert.equal(locateCodex(),current)
+    chmodSync(current,0o600)
+    assert.equal(locateCodex(),legacy)
+    chmodSync(current,0o720)
+    assert.equal(locateCodex(),legacy)
+    chmodSync(current,0o700)
+    chmodSync(dirname(current),0o775)
+    assert.equal(locateCodex(),legacy)
+    assert.throws(()=>launchServer(legacy,prefix),{issue:'runtimePolicy'})
+  })
 
 function installation(t:TestContext) {
   const root=realpathSync.native(mkdtempSync(join(tmpdir(),'chatlas-codex-')))

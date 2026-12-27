@@ -13,7 +13,7 @@ export async function environment(t:TestContext,localEfforts?:string[],folder='D
   const scenario=(name:string)=>writeFileSync(join(project,'scenario.txt'),name)
   const log=()=>existsSync(join(project,'protocol.ndjson'))?readFileSync(join(project,'protocol.ndjson'),'utf8').trim().split('\n').map(s=>JSON.parse(s)):[]
   const exe=process.platform==='win32'?join(dir,'Programs','OpenAI','Codex','bin','codex.exe'):join(dir,'.local','bin','codex')
-  mkdirSync(dirname(exe),{recursive:true})
+  mkdirSync(dirname(exe),{recursive:true,mode:0o700})
   writeFileSync(exe,'Only for the isolated test launcher')
   chmodSync(exe,0o700)
   const service=await stub(t)

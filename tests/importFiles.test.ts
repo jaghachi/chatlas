@@ -2,12 +2,17 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync,readFileSync,writeFileSync,symlinkSync,utimesSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { contentTypes,type ImportOptions } from '../src/core/archives'
 import { unassigned } from '../src/core/library'
 import { buildContext } from '../src/core/conversations'
 import { Archives } from '../src/main/storage/archives'
 import { fileAccess,readChunks,saveImportedFile } from '../src/main/storage/importFiles'
+import { verifyDatabase } from '../src/main/storage/migrations'
+import { Vault } from '../src/main/credentials/vault'
+import { MemoryService } from '../src/main/memory/service'
 import { request,temporary } from './helpers'
+import { simulatedMemory } from './memoryFixture'
 
 const all:ImportOptions={projectId:unassigned,alias:'Sample',linkLegacy:false,restore:false,folder:true,content:contentTypes}
 const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a9sAAAAASUVORK5CYII=','base64')
@@ -35,6 +40,56 @@ function fixture(name:string) {
   writeFileSync(join(dir,'library_files.json'),JSON.stringify([entry,{...entry,origination_thread_id:'other'}]))
   return dir
 }
+
+test('Schema 16 upgrade preserves imported attachments and the project source without assigning old text to a transfer',async t=>{
+  const {store,filename,reopen}=temporary(t)
+  const projectId=store.library.change({op:'create',name:'Orchard'})
+  const service=new MemoryService(store,Vault.sessionOnly(''),false)
+  const server=await simulatedMemory(t)
+  try { await server.enable(service,projectId) } finally { service.close() }
+  const dir=fixture(filename+' · Photos été'),api=new Archives(store),options={...all,projectId}
+  api.apply((await api.preview([dir],options)).stamp,true)
+  const chat=store.list().conversations.find(c=>c.title==='First')!
+  const saved=store.read(chat.id),user=saved.messages[0]!
+  const ref={conversationId:chat.id,messageId:user.id,id:user.attachments![0]!.id}
+  const db=store.library.db
+  const bindings=db.prepare('SELECT * FROM memory_bindings ORDER BY scope').all()
+  const source=db.prepare('SELECT * FROM memory_connections WHERE owner=?').get(projectId)
+  assert.ok(source)
+  db.exec(`DROP INDEX import_text; ALTER TABLE import_history DROP COLUMN textImportId;
+    ALTER TABLE import_history DROP COLUMN transferBlock; DROP TABLE import_operations; PRAGMA user_version=16`)
+  const upgraded=reopen()
+  assert.ok(upgraded.migrationBackup)
+  {
+    using copy=new DatabaseSync(upgraded.migrationBackup,{readOnly:true})
+    verifyDatabase(copy,16)
+    assert.deepEqual(Buffer.concat([...readChunks(copy,fileAccess(copy,ref))]),image)
+  }
+  const current=upgraded.library.db
+  verifyDatabase(current,17)
+  assert.deepEqual(current.prepare('SELECT * FROM memory_bindings ORDER BY scope').all(),bindings)
+  assert.deepEqual(current.prepare('SELECT * FROM memory_connections WHERE owner=?').get(projectId),source)
+  assert.equal(current.prepare('SELECT 1 FROM import_operations').get(),undefined)
+  const repeat=new Archives(upgraded)
+  const result=repeat.apply((await repeat.preview([dir],options)).stamp,true)
+  assert.equal(result.added,0)
+  assert.equal(current.prepare('SELECT 1 FROM import_history WHERE textImportId IS NOT NULL').get(),undefined)
+  assert.equal(current.prepare('SELECT 1 FROM memory_sync_jobs').get(),undefined)
+  const again=reopen()
+  assert.equal(again.migrationBackup,undefined)
+  assert.deepEqual(again.read(chat.id),saved)
+  const final=again.library.db
+  assert.deepEqual(Buffer.concat([...readChunks(final,fileAccess(final,ref))]),image)
+})
+
+test('a case-sensitive export with ambiguous filenames is rejected before saving',async t=>{
+  const {filename,store}=temporary(t)
+  const dir=fixture(filename)
+  try { writeFileSync(join(dir,'Conversations.json'),'[]',{flag:'wx'}) }
+  catch(e) { if((e as NodeJS.ErrnoException).code==='EEXIST')return t.skip('Case-insensitive volume'); throw e }
+  await assert.rejects(new Archives(store).preview([dir],all),{issue:'importFailed'})
+  assert.equal(store.library.db.prepare('SELECT 1 FROM import_receipts').get(),undefined)
+})
 
 test('text-only to full enrichment keeps paths, verified media and both speakers with per-message access',async t=>{
   const {store,filename,reopen}=temporary(t)

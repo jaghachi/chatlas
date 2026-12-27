@@ -20,6 +20,14 @@ async function usable(os: Protection, platform: NodeJS.Platform) {
   } catch { return false }
 }
 
+// Electron 45 can report gnome_libsecret and async availability even when
+// Chromium fell back to its fixed POSIX key (v10). Accept only the known
+// Secret Service (v11) and Secret Portal (v12) providers on Linux.
+function protectedLinuxData(data: Buffer) {
+  const tag = data.toString('latin1', 0, 3)
+  return tag === 'v11' || tag === 'v12'
+}
+
 type Credential = {kind:'web';profileId:'ollama-web';key:string}
   | {kind:'memory';profileId:string;binding:string;key:string}
   | { kind:'desktop';profileId:string; key:string }
@@ -46,7 +54,13 @@ export class Vault {
   }
 
   static async open(directory: string, os: Protection, platform = process.platform) {
-    return await usable(os, platform) ? new Vault(directory, os, platform) : Vault.sessionOnly(directory)
+    if (!await usable(os, platform)) return Vault.sessionOnly(directory)
+    if (platform === 'linux') {
+      try {
+        if (!protectedLinuxData(await os.encryptStringAsync('Chatlas storage check'))) return Vault.sessionOnly(directory)
+      } catch { return Vault.sessionOnly(directory) }
+    }
+    return new Vault(directory, os, platform)
   }
 
   private filename(ref: string) {
@@ -86,7 +100,9 @@ export class Vault {
     if (!this.pending.has(ref) && !this.has(ref)) return undefined
     return this.run(ref, async (os, current) => {
       if (!this.has(ref)) return undefined
-      const { result, shouldReEncrypt } = await os.decryptStringAsync(readFileSync(this.filename(ref)))
+      const encrypted = readFileSync(this.filename(ref))
+      if (this.platform === 'linux') check(protectedLinuxData(encrypted), 'vault')
+      const { result, shouldReEncrypt } = await os.decryptStringAsync(encrypted)
       current()
       const saved = JSON.parse(result)
       check(saved.ref === ref && saved.credential?.profileId, 'vault')
@@ -111,6 +127,7 @@ export class Vault {
   private async write(ref: string, value: string, os: Protection, current: () => void) {
     const encrypted = await os.encryptStringAsync(value)
     current()
+    if (this.platform === 'linux') check(protectedLinuxData(encrypted), 'vault')
     const temporary = this.filename(randomUUID())
     try {
       mkdirSync(this.directory, { mode: 0o700, recursive: true })

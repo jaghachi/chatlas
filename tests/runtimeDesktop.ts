@@ -62,8 +62,12 @@ test('Codex slash commands control the current draft and native Plan mode withou
     assert.ok(await button(page,'Send').isDisabled())
     await prompt.press('Escape')
     assert.ok(await button(page,'Send').isEnabled())
-    await prompt.fill('')
-    await prompt.fill('/plan Inspect this')
+    // Deliver both native edits in one task so a repaint cannot mask stale literal mode.
+    await prompt.evaluate((el:HTMLTextAreaElement)=>{
+      el.select()
+      document.execCommand('delete')
+      document.execCommand('insertText',false,'/plan Inspect this')
+    })
     assert.equal(await prompt.inputValue(),'Inspect this')
     assert.equal(await plan.getAttribute('aria-pressed'),'true')
     await prompt.press('Enter')

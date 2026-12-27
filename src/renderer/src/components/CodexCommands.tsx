@@ -1,4 +1,4 @@
-import { useEffect,useId,useRef,useState,type KeyboardEvent,type RefObject } from 'react'
+import { useEffect,useId,useLayoutEffect,useRef,useState,type KeyboardEvent,type RefObject } from 'react'
 import type { Pick } from './RuntimePicker'
 
 type Command={name:string;description:string;act:()=>void;available?:boolean}
@@ -54,9 +54,11 @@ export function useCodexCommands(run:Pick,input:RefObject<HTMLTextAreaElement|nu
   const options=match?commands.filter(c=>task?c.name===prefix && (prefix==='plan'||prefix==='default'):c.name.startsWith(prefix)):[]
   const current=options[index] ?? options[0]
   const active=!!match
-  useEffect(()=>{
-    if(!run.enabled || !text.startsWith('/'))dismiss(false)
-  },[run.enabled,text])
+  // Clearing an escaped draft must end literal mode before the next edit,
+  // even if a paste arrives before the browser paints the empty field.
+  useLayoutEffect(()=>{
+    if(literal && (!run.enabled || !text.startsWith('/')))dismiss(false)
+  },[literal,run.enabled,text])
   useEffect(()=>{
     const menu=list.current,option=menu?.children[index]
     if(menu && option instanceof HTMLElement){
