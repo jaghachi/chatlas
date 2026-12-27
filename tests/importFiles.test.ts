@@ -56,7 +56,7 @@ test('Schema 16 upgrade preserves imported attachments and the project source wi
   const bindings=db.prepare('SELECT * FROM memory_bindings ORDER BY scope').all()
   const source=db.prepare('SELECT * FROM memory_connections WHERE owner=?').get(projectId)
   assert.ok(source)
-  db.exec(`DROP INDEX import_text; ALTER TABLE import_history DROP COLUMN textImportId;
+  db.exec(`DROP TABLE codex_projects; DROP INDEX import_text; ALTER TABLE import_history DROP COLUMN textImportId;
     ALTER TABLE import_history DROP COLUMN transferBlock; DROP TABLE import_operations; PRAGMA user_version=16`)
   const upgraded=reopen()
   assert.ok(upgraded.migrationBackup)
@@ -66,7 +66,7 @@ test('Schema 16 upgrade preserves imported attachments and the project source wi
     assert.deepEqual(Buffer.concat([...readChunks(copy,fileAccess(copy,ref))]),image)
   }
   const current=upgraded.library.db
-  verifyDatabase(current,17)
+  verifyDatabase(current)
   assert.deepEqual(current.prepare('SELECT * FROM memory_bindings ORDER BY scope').all(),bindings)
   assert.deepEqual(current.prepare('SELECT * FROM memory_connections WHERE owner=?').get(projectId),source)
   assert.equal(current.prepare('SELECT 1 FROM import_operations').get(),undefined)

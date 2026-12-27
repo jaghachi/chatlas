@@ -474,7 +474,7 @@ test('Schema 15 upgrade preserves prompt-only authority, credentials, conversati
   const first=add(chat,'First authorized prompt','Assistant was never authorized')
   const credential=db.prepare('SELECT credentialRef FROM memory_connections WHERE id=?').get(own)!.credentialRef
   service.close()
-  db.exec(`DROP INDEX import_text; ALTER TABLE import_history DROP COLUMN textImportId;
+  db.exec(`DROP TABLE codex_projects; DROP INDEX import_text; ALTER TABLE import_history DROP COLUMN textImportId;
     ALTER TABLE import_history DROP COLUMN transferBlock; DROP TABLE import_operations;
     DROP TABLE memory_provisioner; DROP TABLE memory_layout;
     ALTER TABLE memory_connections DROP COLUMN readSources; PRAGMA user_version=15`)

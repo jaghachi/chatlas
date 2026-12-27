@@ -37,7 +37,7 @@ For a return on the same device stop the hub. Repeat prepare with `--to standalo
 - Use `approvals PROJECT_ID` only on a private foreground console. It shows the pending destinations, operation IDs, exact untrusted arguments and expiry for that project. Avoid terminal logging. Verify the intended change independently before entering `tool {"op":"approve","id":"INVOCATION_ID","stamp":"APPROVAL_STAMP","allow":true}`. Use false to decline. The one-use stamp expires with the request. The health command reports only pending counts, subscribers and event buffer usage.
 - Open the discussion to review interrupted slots. Accepted contributions remain intact. Reconcile any unknown external effect with the destination before using its audit controls. Never infer success from an absent response. Local tool approvals expire if the operator is absent.
 
-## Desktop boundaries and schema 17
+## Desktop boundaries and schema 18
 
 The standalone owner controls Codex, external service choices, permission prompts, generated file access and browser sessions. Hub clients cannot set node overrides, answer desktop reviews, launch a browser or use the desktop to open a file or link. Pairing a client never grants these controls. Existing project grants and role checks still govern the hub.
 
@@ -52,6 +52,8 @@ Schema 15 adds [memory providers](MEMORY.md), project bindings, transfer manifes
 Schema 16 adds the approved GBrain read-source list, memory permission map positions and an optional [project provisioning service](MEMORY.md#nas-provisioning-api-contract). Encrypted snapshots keep assignments, sharing rules and layout. They remove provisioning settings and clear connection credentials. Verify the rules and reconnect deliberately after restoring.
 
 Schema 17 records [import progress and message membership](imports/README.md#optional-gbrain-transfer). The standalone owner handles import review, source assignment and transfer approval. Restarting the same workspace retains approved jobs and requires a fresh preview for unsent, unapproved messages. Encrypted snapshots keep committed conversations and message identities, close unfinished import reviews and clear import options. Restoring a snapshot grants no permission to provision sources or initiate a transfer.
+
+Schema 18 remembers the local Codex project folder for each conversation. Only the standalone desktop can read or change this choice. Encrypted snapshots and portable conversation exports omit these paths.
 
 Configure memory as the standalone owner before handoff. The hub has its own session-only vault. Its owner command `memory` lists connection IDs and state. A supervisor can send `memory-unlock {"id":"CONNECTION_UUID","secret":"GRANT_SECRET"}` on a private, unlogged stdin pipe. Interactive terminals are rejected. The hub checks the same source and principal and discards the secret on shutdown. Never pass credentials as command arguments. Authorizing external recall and capture for editors is a separate project setting. Remote editors cannot administer connections, initiate transfers or grant themselves provider access.
 

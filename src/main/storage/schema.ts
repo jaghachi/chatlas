@@ -228,4 +228,11 @@ export function migrate(db: DatabaseSync, target = schemaVersion) {
     CREATE INDEX import_text ON import_history(textImportId,messageId) WHERE textImportId IS NOT NULL;
     PRAGMA user_version=17;
   `)
+  if (target >= 18 && version < 18) db.exec(`
+    CREATE TABLE codex_projects (
+      conversationId TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+      workspace TEXT NOT NULL CHECK(length(workspace)>0)
+    ) STRICT;
+    PRAGMA user_version=18;
+  `)
 }

@@ -341,6 +341,7 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
   db.prepare('INSERT INTO service_rules VALUES(?,?)').run('ollama-web',JSON.stringify(marker))
   db.prepare('INSERT INTO display_answers VALUES(?,?,?)').run(answer,marker,Date.now()+30000)
   db.prepare('INSERT INTO runtime_runs VALUES(?,?,?,NULL)').run(attempt.attemptId,marker,'turn')
+  db.prepare('INSERT INTO codex_projects VALUES(?,?)').run(id,marker)
   const receipt=await snapshot(db,root,plan)
   const file=join(plan.destination,receipt.file)
   const target=await localLease(t)
@@ -348,6 +349,7 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
   assert.equal(report.counts.answer_files,1)
   assert.equal(readFileSync(target.file).includes(marker),false)
   assert.equal(db.prepare('SELECT name FROM browser_profiles').get()?.name,marker)
+  assert.equal(db.prepare('SELECT workspace FROM codex_projects').get()?.workspace,marker)
   activate(target,'standalone',workspace,true,{isolated:'I isolated the missing owner '+workspace})
   const store=target.open('standalone')
   const result=store.read(id).messages.find(m=>m.id===answer)?.results
@@ -364,11 +366,11 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
   const header=JSON.parse(clear.subarray(0,split).toString())
   const source=join(temporaryRoot(t),archiveFile)
   writeFileSync(source,clear.subarray(split+1))
-  for(const schema of [16,15,14,13,12,11,10]){
+  for(const schema of [17,16,15,14,13,12,11,10]){
     let before
     {
       using legacy=new DatabaseSync(source)
-      legacy.exec(schema===16?
+      legacy.exec(schema===17?'DROP TABLE codex_projects; PRAGMA user_version=17':schema===16?
         `DROP INDEX import_text; ALTER TABLE import_history DROP COLUMN textImportId;
         ALTER TABLE import_history DROP COLUMN transferBlock; DROP TABLE import_operations; PRAGMA user_version=16`:schema===15?
         'DROP TABLE memory_provisioner; DROP TABLE memory_layout; ALTER TABLE memory_connections DROP COLUMN readSources; PRAGMA user_version=15':schema===14?

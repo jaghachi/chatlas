@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdirSync,renameSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from 'playwright-core'
 import { button } from './harness'
@@ -9,6 +10,94 @@ import { choose,direct,environment,field,review } from './runtimeHarness'
 async function capture(page:Page,name:string) {
   if(process.env.CHATLAS_EVIDENCE) await page.screenshot({path:join(process.env.CHATLAS_EVIDENCE,name+'.png'),scale:'css',animations:'disabled'})
 }
+
+test('Codex restores the conversation folder after quit and keeps two chats in the same Chatlas project separate',async t=>{
+  const first=await environment(t)
+  const {dir,project,log,reopen}=first
+  const other=join(dir,'Other project')
+  mkdirSync(other)
+  try{
+    await choose(direct(first.page))
+    await direct(first.page).locator('textarea').fill('Studio plans')
+    await button(first.page,'Send').click()
+    await t.waitFor(()=>assert.equal(first.rows()[1]?.status,'completed'))
+  }finally{await first.close()}
+
+  // The native chooser now points elsewhere. Only an explicit choice may use it.
+  const before=log().length
+  const {page,db,close}=await reopen(other)
+  const main=direct(page)
+  const openChat=async(title:string)=>{
+    if(!await page.locator('.sidebar').count())await button(page,'Toggle conversations').click()
+    await page.locator('.file-row').getByText(title,{exact:true}).click()
+    await page.locator('.chat-header h2').filter({hasText:title}).waitFor()
+  }
+  const checkProject=async(path:string)=>{
+    await field(main,'Codex model').waitFor()
+    assert.equal(await main.locator('.run-path').getAttribute('title'),path)
+  }
+  try{
+    await button(page,'Settings').click()
+    await page.locator('dialog.preferences').getByText(project,{exact:true}).waitFor()
+    assert.equal(log().length,before,'viewing the chat and settings does not launch the CLI')
+    await button(page,'Done').click()
+    await field(main,'Model').selectOption({label:'Codex'})
+    await checkProject(project)
+    assert.equal(log().filter(row=>row.launch).length,2)
+    assert.equal(log().filter(row=>row.method==='turn/start').length,1)
+
+    await button(page,'New conversation').click()
+    await page.locator('.welcome').waitFor()
+    await choose(main)
+    await checkProject(other)
+    await openChat('Studio plans')
+    await checkProject(project)
+
+    first.scenario('hang')
+    await main.locator('textarea').fill('Continue in the studio')
+    await button(page,'Send').click()
+    await page.locator('.message-text.streaming').waitFor()
+    assert.equal(log().filter(row=>row.method==='turn/start').at(-1).params.cwd,project)
+    await openChat('New conversation')
+    await main.getByText(/Another Codex run is active/).waitFor()
+    assert.equal(await main.locator('.run-path').getAttribute('title'),other)
+    assert.equal(log().some(row=>row.method==='turn/interrupt'),false)
+    await openChat('Studio plans')
+    await button(page,'Stop').click()
+    await button(page,'Stop').waitFor({state:'detached'})
+    await button(page,'Disconnect Codex').click()
+    await button(page,'Choose project').waitFor()
+    assert.deepEqual(db.prepare('SELECT workspace FROM codex_projects').all().map(row=>row.workspace),[other])
+    await openChat('New conversation')
+    await checkProject(other)
+  }finally{await close()}
+})
+
+test('Codex keeps a saved folder through a cancelled change and rechecks it when it becomes available',async t=>{
+  const first=await environment(t)
+  const {project,reopen,log}=first
+  try{
+    await button(first.page,'Settings').click()
+    await button(first.page,'Choose project').click()
+    await first.page.getByText(project,{exact:true}).waitFor()
+  }finally{await first.close()}
+  renameSync(project,project+' moved')
+  const {page,close}=await reopen('')
+  try{
+    const main=direct(page)
+    await field(main,'Model').selectOption({label:'Codex'})
+    await main.getByText(/project folder is unavailable/).waitFor()
+    await main.locator('textarea').fill('Wait for this project')
+    assert.ok(await button(page,'Send').isDisabled())
+    await button(page,'Change project').click()
+    assert.equal(await main.locator('.run-path').getAttribute('title'),project)
+    renameSync(project+' moved',project)
+    await button(page,'Recheck Codex').click()
+    await field(main,'Codex model').waitFor()
+    assert.ok(await button(page,'Send').isEnabled())
+    assert.equal(log().some(row=>row.method==='turn/start'),false)
+  }finally{await close()}
+})
 
 test('Connections can prepare Codex and list its MCP servers before a draft selects it',async t=>{
   const {page,scenario,log,project,close}=await environment(t)

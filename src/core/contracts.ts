@@ -393,7 +393,7 @@ export type Requests = {
   browser:{input:import('./browser').BrowserAction;output:import('./browser').BrowserState}
   toolSettings:{input:import('./routing').SettingsAction;output:import('./routing').Preferences}
   review:{input:import('./reviews').ReviewAction;output:import('./reviews').PendingReview|null}
-  runtime:{input:import('./runtime').RuntimeAction;output:import('./runtime').RuntimeStatus}
+  runtime:{input:{conversationId:string;action:import('./runtime').RuntimeAction};output:import('./runtime').RuntimeStatus}
   exportSelection: { input:{ conversationId:string; entries:(SourceRef | {id:string;text:string})[] };output:boolean }
   exportStyles: { input: VersionRef[]; output: boolean }
   saveDeveloper: { input: DeveloperKey; output: Profile }

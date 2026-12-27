@@ -62,7 +62,6 @@ function App() {
   const messages = snapshot?.messages
   const path = useMemo(() => ancestry(new Map(messages?.map(m => [m.id, m])), selectedId), [messages, selectedId])
   const org = useOrganization(workspace, path.map(m => m.id))
-  const runs=useRunPicker(workspace,org)
   const { model, tuning } = org
   const settings = Object.keys(tuning).length ? { tuning } : {}
   const selected = path.at(-1)
@@ -80,6 +79,7 @@ function App() {
     .map(m=>m.id),[path,action,targetId])
   const canvas=useCanvas(workspace,scope,inherited,promptId,{profileId,model,tuning:org.promptTuning(profileId,model),
     binding:workspace.catalog?.scope},()=>setTree(true))
+  const runs=useRunPicker(workspace,org,canvas.drafts.board.prompts)
   const {selection}=canvas.main
   const library = useLibrary(workspace,canvas,model)
   const tools=useTools(library)

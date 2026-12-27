@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, realpathSync,readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync,readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname,join,resolve } from 'node:path'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -66,6 +66,38 @@ function rig(t:TestContext,approve:boolean|'pending'=false,review?:Ask) {
   }
   return {runtime,mode,project,turns,changes,children,store,id,log,run,input,start,reviews,direct:()=>direct}
 }
+
+test('Codex stores only the selected folder per conversation and removes it with the chat',t=>{
+  const {id,store,filename,reopen}=temporary(t)
+  const second=store.create()
+  const path=dirname(filename)
+  store.setCodexProject(id,path)
+  assert.equal(store.codexProject(second),undefined)
+  store.setCodexProject(second,join(path,'other'))
+  store.setCodexProject(id,join(path,'changed'))
+  const next=reopen()
+  assert.equal(next.codexProject(id),join(path,'changed'))
+  assert.equal(next.codexProject(second),join(path,'other'))
+  assert.ok(!JSON.stringify(next.read(id)).includes(path))
+  next.library.remove(id,next.library.previewRemoval(id).stamp,true)
+  assert.equal(next.library.db.prepare('SELECT 1 FROM codex_projects WHERE conversationId=?').get(id),undefined)
+  assert.throws(()=>next.setCodexProject(id,path),{issue:'restricted'})
+  assert.equal(next.codexProject(second),join(path,'other'))
+})
+
+test('Codex rejects a redirected saved folder before launch and a different chat using the active session',async t=>{
+  const {runtime,project,children,store,id,input,turns}=rig(t)
+  const redirected=join(dirname(project),'redirected')
+  symlinkSync(project,redirected,'junction')
+  assert.equal((await runtime.connect(redirected,id)).state,'project')
+  assert.equal(children.length,0)
+  assert.equal((await runtime.connect(project,id)).state,'ready')
+  const other=store.create()
+  assert.equal(runtime.statusFor(other),undefined)
+  const req=input('Use this folder')
+  await assert.rejects(turns.preview({...req,conversationId:other}),{issue:'runtimeUnavailable'})
+  assert.equal((await turns.preview(req)).runtime?.workspace,project)
+})
 
 test('Runtime-01 · missing, incompatible, signed out, hidden, removed, paging and scoped efforts',async t=>{
   const {runtime,project,mode,input,turns,log,direct}=rig(t)
@@ -356,7 +388,9 @@ test('Runtime-01 · reject injected options, budget escaped inputs and bind the 
   await runtime.connect(project)
   const body=input('Only once')
   validate('preview',body)
-  assert.throws(()=>validate('runtime',{action:'choose',cwd:project}))
+  validate('runtime',{action:'restore',conversationId:body.conversationId})
+  assert.throws(()=>validate('runtime',{action:'choose',conversationId:body.conversationId,cwd:project}))
+  assert.throws(()=>validate('runtime',{action:'restore',conversationId:project}))
   assert.throws(()=>validate('preview',{...body,runtime:{...body.runtime,exe:process.execPath}}))
   assert.throws(()=>validate('preview',{...body,arguments:['--unsafe']}))
   assert.throws(()=>validate('preview',{...body,runtime:{...body.runtime,kind:'other'}}))

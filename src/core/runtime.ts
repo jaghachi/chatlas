@@ -60,7 +60,7 @@ export interface RuntimeStatus {
   discovery?:string
   primary?:string
 }
-export type RuntimeAction='status'|'choose'|'recheck'|'disconnect'
+export type RuntimeAction='status'|'restore'|'choose'|'recheck'|'disconnect'
 export interface RuntimePreview {
   mode:'fresh'|'resume'|'fork'
   plan?:true

@@ -27,6 +27,7 @@ const events=new Set(['thread/tokenUsage/updated','turn/started','turn/completed
 
 export class CodexRuntime implements AgentRuntime {
   private io?:Stdio
+  private conversationId?:string
   private record:RuntimeStatus={state:'idle'}
   private file?:string
   private catalog?:Discovery
@@ -42,6 +43,7 @@ export class CodexRuntime implements AgentRuntime {
   private interrupt?:()=>void
   constructor(private readonly options:Options={},private readonly searchOnly=false){}
   get status(){return this.record}
+  statusFor(chat:string){return this.conversationId===chat ? this.record : undefined}
   get active(){return this.running || this.connecting}
 
   private disconnected(state:RuntimeStatus['state']) {
@@ -56,6 +58,7 @@ export class CodexRuntime implements AgentRuntime {
     this.interrupt?.()
     this.io?.close()
     this.disconnected('idle')
+    this.conversationId=undefined
     this.record={state:'idle'}
   }
   private notification(io:Stdio,row:Notification) {
@@ -129,13 +132,18 @@ export class CodexRuntime implements AgentRuntime {
     }
     this.queue.push({method,id,params})
   }
-  async connect(path:string):Promise<RuntimeStatus>{
+  async connect(path:string,conversationId?:string):Promise<RuntimeStatus>{
     check(!this.active,'runtimeBusy')
     this.close()
+    this.conversationId=conversationId
     this.connecting=true
     let cwd:string|undefined
     try{
-      try{cwd=project(path)}catch{return this.record={state:'project'}}
+      try{
+        cwd=project(path)
+        // A saved directory must still resolve to the folder the user picked.
+        if(conversationId)check(cwd===path,'runtimePolicy')
+      }catch{return this.record={state:'project',workspace:conversationId ? path : undefined}}
       this.record={state:'idle',workspace:cwd}
       const file=(this.options.locate ?? locateCodex)()
       if(!file)return this.record={state:'missing',workspace:cwd}
@@ -194,6 +202,7 @@ export class CodexRuntime implements AgentRuntime {
     const {catalog,discovery}=this.record
     const binding=this.catalog?.bindings.get(r.model)
     check(this.io && !this.io.closed && this.record.state==='ready' && catalog && binding && r.runtime?.kind==='codex' &&
+      (!this.conversationId || this.conversationId===r.conversationId) &&
       (!r.runtime.plan || this.record.native?.capabilities.plan===true) &&
       r.runtime.scope===catalog.scope && r.runtime.discovery===discovery && r.profileId===catalog.profile.id && !r.agent,'runtimeUnavailable')
     const caps=catalog.capabilities![r.model]!

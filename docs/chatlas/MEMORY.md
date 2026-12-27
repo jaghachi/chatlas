@@ -188,7 +188,7 @@ The workspace owner resolves memory separately from inference providers and cust
 
 **Supported** means the operation is advertised. **Enabled** means the applicable schema, authority or configuration was detected. **Verified** means the check succeeded. **Unknown** means the server supplied insufficient evidence. **Unavailable** signals a disabled or missing requirement. **Degraded** signals a reported fallback. A successful handshake alone proves no vector capability. GBrain handles embeddings, indexing, hybrid retrieval, graph operations, consolidation and maintenance. Chatlas does not run privileged maintenance commands.
 
-For hub credentials, offline handoff and backup restrictions, read [Hub and recovery](HUB.md#desktop-boundaries-and-schema-17). Back up and restore GBrain independently.
+For hub credentials, offline handoff and backup restrictions, read [Hub and recovery](HUB.md#desktop-boundaries-and-schema-18). Back up and restore GBrain independently.
 
 ## Verification
 

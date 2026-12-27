@@ -94,7 +94,7 @@ const cleanup=`
     ${discardShadow}
     DROP TABLE IF EXISTS search_fts;
     DELETE FROM search_items; DELETE FROM model_catalogs;
-    DELETE FROM registrations; DELETE FROM runtime_runs;
+    DELETE FROM registrations; DELETE FROM runtime_runs; DELETE FROM codex_projects;
     DELETE FROM display_answers; DELETE FROM browser_profiles;
     DELETE FROM service_rules WHERE owner='ollama-web' OR owner LIKE 'resources/%';
     UPDATE profiles SET credentialRef=NULL, available=0, account=NULL;

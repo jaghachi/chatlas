@@ -14,17 +14,23 @@ const help:Record<RuntimeStatus['state'],string>={
   blocked:'Codex could not verify this project or service. Choose another folder or recheck the local installation.',
   offline:'Codex disconnected. Check the local installation and recheck to start a fresh session.',
   hub:'Codex runs are available only on the standalone desktop. This workspace uses a hub.',
-  project:'Choose an accessible local project directory.',
+  project:'The project folder is unavailable or has changed. Check the folder or choose another project.',
   ready:''
 }
 
+function runtimeHelp(status:RuntimeStatus){
+  if(status.detail)return status.detail
+  if(status.state==='idle' && status.workspace)return 'Project saved for this conversation. Select Codex or recheck to connect.'
+  return help[status.state]
+}
+
 function RuntimeActions({run,busy}:{run:Pick;busy:boolean}){
-  const {workspace,catalog}=run.status
+  const {workspace}=run.status
   return <>
     <button aria-label={workspace?'Change project':'Choose project'} disabled={busy} onClick={()=>run.action('choose')}>
       <FolderOpen/>{workspace?'Change project':'Choose project'}</button>
     <button aria-label="Recheck Codex" disabled={busy} onClick={()=>run.action('recheck')}><RefreshCw className={run.busy?'spin':''}/>Recheck</button>
-    {catalog && <button aria-label="Disconnect Codex" title="End the local Codex session" disabled={busy}
+    {workspace && <button aria-label="Disconnect Codex" title="Disconnect and forget this conversation’s project folder" disabled={busy}
       onClick={()=>run.action('disconnect')}><Unplug/></button>}
   </>
 }
@@ -41,8 +47,8 @@ export function RuntimeConnection({run,locked}:{run:Pick;locked:boolean}){
       <span className="run-spacer"/>
       <RuntimeActions run={run} busy={busy || locked}/>
     </div>
-    <p>{busy?'Checking local Codex…':status.detail ?? (status.state==='ready'?
-      'Connected. Select Codex in the composer to use this project.':help[status.state])}</p>
+    <p>{busy?'Checking local Codex…':status.state==='ready' && !status.detail?
+      'Connected. Select Codex in the composer to use this project.':runtimeHelp(status)}</p>
     {status.workspace && <p>{status.workspace}</p>}
     {!!status.native?.servers.length && <details className="run-policy">
       <summary>Servers managed by Codex · {status.native.servers.length}</summary>
@@ -55,7 +61,7 @@ export function RuntimePicker({run,locked,panel}:{run:Pick;locked:boolean;panel:
   const {status,caps,model,budget,context,known,effort,invalidEffort}=run
   const {catalog,workspace,state}=status
   const busy=run.busy || locked
-  const description=state!=='ready'?status.detail ?? help[state]:run.changed?'The account or project changed. Select a model again.':
+  const description=state!=='ready'?runtimeHelp(status):run.changed?'The account or project changed. Select a model again.':
     model && !known?'Model removed. Select another Codex model.':
     run.plan && !run.canPlan?'Plan mode is unavailable. Recheck Codex or turn off Plan mode.':
     invalidEffort?'Reasoning effort unavailable. Review the current runtime options.':status.detail ?? help[state]

@@ -91,7 +91,8 @@ function rebuild(file:string,meta:Manifest,ledger?:ReturnType<typeof deletionLed
     UPDATE memory_sync_jobs SET state='failed',issue='memoryLocked',metadata=json_set(metadata,'$.uncertain',1),nextAt=0
       WHERE state IN ('verify','writing') OR (state='pending' AND kind='withdraw');`)
   check(!db.prepare(`SELECT 1 FROM display_answers UNION ALL SELECT 1 FROM browser_profiles
-    UNION ALL SELECT 1 FROM runtime_runs UNION ALL SELECT 1 FROM service_rules WHERE owner='ollama-web'
+    UNION ALL SELECT 1 FROM runtime_runs UNION ALL SELECT 1 FROM codex_projects
+    UNION ALL SELECT 1 FROM service_rules WHERE owner='ollama-web'
     OR owner LIKE 'resources/%'`).get(),'storage')
   const fts=prepareSearch(db,true)
   db.exec('COMMIT')

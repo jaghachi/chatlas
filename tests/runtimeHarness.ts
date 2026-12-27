@@ -16,26 +16,31 @@ export async function environment(t:TestContext,localEfforts?:string[],folder='D
   mkdirSync(dirname(exe),{recursive:true,mode:0o700})
   writeFileSync(exe,'Only for the isolated test launcher')
   chmodSync(exe,0o700)
-  const service=await stub(t)
+  const service=await stub(t,0)
   if(localEfforts) service.efforts.set('test:1:local',localEfforts)
+  const reopen=(selected=project)=>openRuntime(dir,exe,project,selected)
+  return {...await reopen(),service,log,scenario,project,dir,reopen}
+}
+
+async function openRuntime(dir:string,exe:string,project:string,selected:string) {
   const session=await desktop(dir)
   try {
     // Replace the child process in the test-owned Electron main process.
     // The web page uses the production picker, preload, validated IPC, owner,
     // adapter, and a real pipe. There is no renderer launch override.
-    await session.app.evaluate(({dialog},{project,node,server,exe})=>{
-      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[project]})
+    await session.app.evaluate(({dialog},{project,selected,node,server,exe})=>{
+      dialog.showOpenDialog=async()=>({canceled:!selected,filePaths:selected?[selected]:[]})
       dialog.showMessageBox=async()=>({response:0,checkboxChecked:false})
       const cp=process.getBuiltinModule('child_process')!
       const spawn=cp.spawn
       cp.spawn=((file:string,args:string[],opts:import('node:child_process').SpawnOptionsWithoutStdio)=>{
         if(args?.[0]!=='app-server' && !(file===exe && args?.[0]==='debug' && args[1]==='models'))return spawn(file,args,opts)
-        if(file!==exe || opts.cwd!==project || opts.shell!==false)throw Error('Unexpected launcher')
+        if(file!==exe || (opts.cwd!==project && opts.cwd!==selected) || opts.shell!==false)throw Error('Unexpected launcher')
         return spawn(node,[server,...args],opts)
       }) as typeof spawn
       process.getBuiltinModule('module')!.syncBuiltinESMExports()
-    },{project,node:process.execPath,server:resolve('tests/fixtures/codex.cjs'),exe})
-    return {...session,service,log,scenario,project,dir}
+    },{project,selected,node:process.execPath,server:resolve('tests/fixtures/codex.cjs'),exe})
+    return session
   }catch(error){await session.close();throw error}
 }
 export const field=(base:Page|Locator,label:string)=>base.getByLabel(label,{exact:true})

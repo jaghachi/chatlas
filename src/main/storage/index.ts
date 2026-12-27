@@ -171,6 +171,15 @@ export class SQLiteStore implements Repository {
     return config.node.global?'off':'project'
   }
   policy(chat:string) { return this.library.version(chat) }
+  codexProject(chat:string) {
+    check(!this.client && ownership(this.db,chat).state!=='trash','restricted')
+    return this.db.prepare('SELECT workspace FROM codex_projects WHERE conversationId=?').get(chat)?.workspace as string|undefined
+  }
+  setCodexProject(chat:string,workspace:string|null) {
+    check(!this.client && ownership(this.db,chat).state!=='trash','restricted')
+    if(workspace===null)this.db.prepare('DELETE FROM codex_projects WHERE conversationId=?').run(chat)
+    else this.db.prepare('INSERT OR REPLACE INTO codex_projects(conversationId,workspace) VALUES(?,?)').run(chat,workspace)
+  }
   canRetry(chat:string,answerId:string) {
     return !restricted(this.db,answerId) && ownership(this.db,chat).state!=='trash' &&
       (!this.db.prepare('SELECT 1 FROM dependent_sources WHERE id=?').get(answerId)||this.contextAccess(chat,[answerId],false))

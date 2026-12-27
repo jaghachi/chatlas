@@ -74,7 +74,8 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'browser': return check(browserAction.safeParse(value).success)
     case 'toolSettings': return check(settingsAction.safeParse(value).success)
     case 'review': return check(reviewAction.safeParse(value).success)
-    case 'runtime': return check(z.enum(['status','choose','recheck','disconnect']).safeParse(value).success)
+    case 'runtime': return check(z.strictObject({conversationId:uid,
+      action:z.enum(['status','restore','choose','recheck','disconnect'])}).safeParse(value).success)
     case 'authorizeDesktop': return check(z.strictObject({ confirmed:z.literal(true),
       profileId:z.string().refine(id => ['ollama','lmstudio'].includes(localProviderForId(id) ?? '')).optional(),
       model:z.string().min(1).max(512).optional() }).safeParse(value).success)

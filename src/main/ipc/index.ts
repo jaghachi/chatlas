@@ -13,6 +13,7 @@ import { readLocalDocument } from '../storage/document'
 import { app, dialog, ipcMain, shell, type BrowserWindow } from 'electron'
 import type { Method, Result } from '../../core/contracts'
 import type { SQLiteStore } from '../storage'
+import { project } from '../runtime/launch'
 import type { Connections } from '../../core/connections'
 import type { Turns } from '../../core/turns'
 import type { CloudRoutes } from '../providers/developer'
@@ -71,25 +72,39 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   handle('browser',action=>{check(router.browser,'toolUnavailable');return router.browser.act(action)})
   handle('toolSettings',action=>router.act(action))
   handle('review',action=>reviews.act(action))
-  handle('runtime',async action=>{
-    if(action==='status')return codex.status
-    router.disconnect()
+  function disconnectCodex(){
     const profile=codex.status.catalog?.profile.id
+    router.disconnect()
+    if(profile)turns.cancelProfile(profile)
+    codex.close()
+  }
+  handle('runtime',async ({action,conversationId:chat})=>{
+    const saved=store.codexProject(chat)
+    const current=codex.statusFor(chat)
+    const status=current ?? {state:'idle' as const,workspace:saved}
+    // Looking at a conversation only reads local state. Selecting Codex can
+    // reconnect its saved folder, but never opens the chooser on its own.
+    if(action==='status')return status
+    if(action==='restore'){
+      if(!saved || current?.state==='ready')return status
+      if(codex.active)return {...status,detail:'Another Codex run is active. Recheck when it finishes.'}
+    }
     if(action==='disconnect'){
-      if(profile)turns.cancelProfile(profile)
-      codex.close()
-      return codex.status
+      store.setCodexProject(chat,null)
+      if(current)disconnectCodex()
+      return {state:'idle'}
     }
     check(!codex.active,'runtimeBusy')
-    let cwd=codex.status.workspace
+    let cwd=saved
     if(action==='choose'||!cwd) {
       const result=await dialog.showOpenDialog(window,{title:'Choose Codex project',properties:['openDirectory']})
-      if(result.canceled || !result.filePaths[0])return codex.status
-      cwd=result.filePaths[0]
+      if(result.canceled || !result.filePaths[0])return status
+      check(!window.isDestroyed() && window.webContents.getURL()===trustedURL && !codex.active,'runtimeBusy')
+      try{cwd=project(result.filePaths[0])}catch{return {state:'project',workspace:saved}}
+      store.setCodexProject(chat,cwd)
     }
-    check(!window.isDestroyed() && window.webContents.getURL()===trustedURL && !codex.active,'runtimeBusy')
-    if(profile)turns.cancelProfile(profile)
-    return codex.connect(cwd)
+    disconnectCodex()
+    return codex.connect(cwd,chat)
   })
   let authorizing=false
   handle('authorizeDesktop',async({ confirmed,profileId,model })=>{
@@ -172,6 +187,7 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   handle('memoryAction', input=>store.memory!.action(input))
   handle('rebuild', () => store.library.rebuildOnline())
   function afterRemoval(ids:string[]) {
+    if(ids.some(id=>codex.statusFor(id)))disconnectCodex()
     for (const id of ids) router.browser?.dispose(id)
     clear()
     archives.cancel()

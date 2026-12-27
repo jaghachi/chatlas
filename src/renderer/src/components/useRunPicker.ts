@@ -6,26 +6,36 @@ import { runtimeRequest,type RuntimeAction,type RuntimeStatus } from '../../../c
 import { useToolPreferences } from '../toolPreferences'
 import { unwrap,type Workspace } from '../workspace'
 import type { Organization } from '../organization'
+import type { Prompt } from './useDraftBoard'
 
 type Choice={owner?:string;model?:string;effort?:string;context?:number;plan?:boolean}
 const keyFor=(base:TurnRequest)=>base.placement?.id ?? base.conversationId
 
-// Runtime choices are window-local, independently keyed for every composer.
-// A manual capacity is stored through the existing scoped preferences.
-export function useRunPicker(w:Workspace,org:Organization) {
-  const [status,show]=useState<RuntimeStatus>({state:'idle'})
+// Composers keep independent model choices. The desktop owns the folder
+// shared by the composers in one conversation, and the single live CLI.
+export function useRunPicker(w:Workspace,org:Organization,prompts:Prompt[]) {
+  const chat=w.snapshot?.conversation.id
+  const [session,show]=useState<{chat:string;status:RuntimeStatus}>()
   const [picks,set]=useState<Record<string,Choice>>({})
   const [busy,lock]=useState(false)
   const token=useRef(0)
+  const pending=useRef<Promise<unknown>|undefined>(undefined)
   const hub=w.host?.mode==='hub'
-  const current:RuntimeStatus=hub?{state:'hub'}:status
+  const current:RuntimeStatus=hub?{state:'hub'}:session && session.chat===chat?session.status:{state:'idle'}
   const {catalog}=current
   const preferences=useToolPreferences(w,current)
   const tuningScope='@runtime/'+(w.snapshot?.conversation.projectId ?? '')
   const live=w.snapshot?.live
   const previous=useRef(live?.attemptId)
   useEffect(()=>{
-    if(previous.current && !live && status.state==='ready')void refresh('status')
+    if(!chat || hub)return
+    // A closed or already-sent floating draft must not reconnect the CLI.
+    const key=picks[chat]?chat:prompts.find(p=>p.kind==='chat' && !p.archived && !p.sending && picks[p.id])?.id
+    void refresh(key?'restore':'status',key)
+    return ()=>{token.current++}
+  },[chat,hub])
+  useEffect(()=>{
+    if(previous.current && !live && current.state==='ready' && !busy)void refresh('status')
     previous.current=live?.attemptId
   },[live?.attemptId])
   function defaults(next:RuntimeStatus,model=next.primary) {
@@ -36,21 +46,27 @@ export function useRunPicker(w:Workspace,org:Organization) {
     return {owner,model,effort:prefs.effort ?? cap.defaultEffort,context:prefs.context}
   }
   async function refresh(action:RuntimeAction,key?:string) {
-    if(hub)return
+    if(hub || !chat)return
     const ticket=++token.current
-    if(action!=='status')lock(true)
+    lock(action!=='status')
     try {
-      const next=unwrap(await window.chatlas.runtime(action))
+      // Let an in-flight folder change finish before reusing the CLI. Skip
+      // intermediate conversations when navigating during discovery.
+      if(pending.current)await pending.current.catch(()=>{})
       if(ticket!==token.current)return
-      show(next)
+      const call=window.chatlas.runtime({action,conversationId:chat})
+      pending.current=call
+      const next=unwrap(await call)
+      if(ticket!==token.current)return
+      show({chat,status:next})
       if(key && next.catalog)set(all=>{
         const pick=all[key]
         if(!pick || pick.owner || pick.model)return all
         return {...all,[key]:{...defaults(next),plan:pick.plan}}
       })
-      if(action!=='status')w.setIssue(null)
-    }catch(error){w.report(error)}
-    finally{if(ticket===token.current)lock(false)}
+      if(action!=='status' && action!=='restore')w.setIssue(null)
+    }catch(error){if(ticket===token.current)w.report(error)}
+    finally{if(ticket===token.current){pending.current=undefined;lock(false)}}
   }
   function forPrompt(base:TurnRequest){
     const key=keyFor(base)
@@ -107,7 +123,7 @@ export function useRunPicker(w:Workspace,org:Organization) {
       preferences.prefs.services.find(s=>s.id===search.id)?.name ?? 'service unavailable'
     const customPolicy=!!(run.sandbox||run.reviewer||run.approval)
     return {external,customPolicy,searchLabel,preferences,scoped,target,enabled,ready,model,caps,changed,known,invalidEffort,effort,context,budget,request,select,tune,
-      enable:()=>{set(prev=>({...prev,[key]:defaults(current)}));w.setIssue(null);if(!catalog)void refresh('status',key)},
+      enable:()=>{set(prev=>({...prev,[key]:defaults(current)}));w.setIssue(null);if(!catalog)void refresh('restore',key)},
       direct:()=>{set(prev=>{const next={...prev};delete next[key];return next});w.setIssue(null)},
       plan,canPlan,setPlan,status:current,busy,action:(action:RuntimeAction)=>void refresh(action,key)}
   }
