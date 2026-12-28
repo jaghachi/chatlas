@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { ArrowLeft, Box, BrainCircuit, Cable, ChevronRight, Cpu, Frame, Globe2, KeyRound,
   Monitor, Plug, RefreshCw, Server, UserRound, Wrench, X } from 'lucide-react'
 import { HostedConnections, OllamaWeb } from './HostedConnections'
@@ -75,6 +75,12 @@ function Connections({ workspace, run, manage, accounts }: {
   }
   const provider = workspace.prefs.provider!
   const options = choices(workspace.profiles)
+  const remote = workspace.profiles.filter(p => !isLocal(p))
+  useEffect(() => {
+    if (!workspace.connected) return
+    workspace.retryConnections()
+    void workspace.loadProfiles().catch(workspace.report)
+  }, [workspace.connected, workspace.retryConnections, workspace.loadProfiles, workspace.report])
   return <>
     <section>
       <label>Default connection for chats<select value={provider} onChange={e => workspace.chooseConnection(e.target.value, true)}>
@@ -84,6 +90,13 @@ function Connections({ workspace, run, manage, accounts }: {
       </select></label>
       <p>Applies to new chats and chats without a connection of their own.</p>
     </section>
+    {!!remote.length && <section className="model-connections">
+      <h3><KeyRound/>Cloud models</h3>
+      {remote.map(profile => <p key={profile.id} role="status">
+        <strong>{connectionName(profile)}</strong>
+        <span>{workspace.connectionStatus(profile)}</span>
+      </p>)}
+    </section>}
     {workspace.host?.mode === 'standalone' && <>
     <section className="connection-directory">
       <h3>Memory, tools and access</h3>
@@ -112,6 +125,7 @@ function Models({ workspace, org }: { workspace: Workspace; org: Organization })
   const [id, setId] = useState(workspace.profileId)
   const options = choices(workspace.profiles)
   const catalog = workspace.catalogs[id]
+  const profile = workspace.profiles.find(p => p.id === id)
   const model = org.preferred('global', id) ?? org.initial(id)
   const busy = workspace.refreshingIds.has(id) || workspace.switching
   const active = catalog?.studio?.active
@@ -121,7 +135,7 @@ function Models({ workspace, org }: { workspace: Workspace; org: Organization })
         const provider = e.target.value
         setId(provider)
         workspace.setIssue(null)
-        void workspace.fetchModels(provider)
+        if (workspace.catalogs[provider]?.issue) void workspace.fetchModels(provider)
       }}>
         {!options.some(p => p.id === id) && <option disabled value={id}>Unavailable connection</option>}
         {options.map(p => <option value={p.id} key={p.id}>{p.name}</option>)}
@@ -132,7 +146,7 @@ function Models({ workspace, org }: { workspace: Workspace; org: Organization })
       }}><RefreshCw className={workspace.refreshingIds.has(id) ? 'spin' : ''}/>Refresh models</button>
     </div>
     {id === 'chatgpt' ? <p>Sign in with ChatGPT in Connections to choose a model.</p> :
-      !catalog && <p>Refresh models to see what’s available on this connection.</p>}
+      !catalog && <p role="status">{profile ? workspace.connectionStatus(profile) : issues.profile}</p>}
     {catalog?.issue && <p role="alert" className="settings-error">{catalog.cached && 'Cached catalog. '}{issues[catalog.issue]}</p>}
     {catalog && <>
       <label>Preferred model<select value={model} disabled={busy || !catalog.models.length}
@@ -275,7 +289,7 @@ export function Settings({ workspace, org, close, data, tools, library, memory, 
     <footer><span>{workspace.issue === 'storage' ? issues.storage :
       tab === 'Memory' ? 'Apply changes to save them for this workspace.' :
       tab === 'Tools' ? 'Manage accounts, services and MCP connections in Connections.' :
-      tab === 'Connections' ? 'Select saved connections in Models, Memory and Tools.' :
+      tab === 'Connections' ? 'Chatlas checks saved model connections automatically without sending prompts.' :
       tab === 'Hub' ? 'Manage desktop access in Connections.' : 'Changes save automatically on this device.'}</span>
       <button className="primary" onClick={close}>Done</button></footer>
   </Modal>

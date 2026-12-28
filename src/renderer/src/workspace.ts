@@ -6,6 +6,7 @@ import { catalogLifetime, catalogReasoning, excludeModel, rejectReasoning } from
 import { patchPositions,type Graph, type GraphEdit,type PositionPatch } from '../../core/graph'
 import { usePreferences } from './preferences'
 import { filing } from './organization'
+import { modelStatus, needsModelCheck } from './modelConnections'
 
 export function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new Fault(result.issue)
@@ -94,6 +95,9 @@ export function useWorkspace() {
     return () => timers.forEach(timer => window.clearTimeout(timer))
   }, [catalogs])
   const pending = useRef(new Map<string, symbol>())
+  const checkedAt = useRef(new Map<string, number>())
+  const [retryBefore, setRetryBefore] = useState(0)
+  const retryConnections = useCallback(() => setRetryBefore(performance.now()), [])
   const profileLookup = useRef(0)
   const [refreshingIds, setRefreshingIds] = useState(new Set<string>())
   const [switchingId, setSwitchingId] = useState<string>()
@@ -126,15 +130,10 @@ export function useWorkspace() {
   const latest = useRef(new Map<string, Change>())
   const report = useCallback((error: unknown) => setIssue(publicIssue(error)), [])
 
-  const loadProfiles = useCallback(async () => {
-    const revision = ++profileLookup.current
-    const list = unwrap(await api.profiles(undefined))
-    if (revision === profileLookup.current) setProfiles(list)
-    return list
-  }, [])
-
   const acceptCatalog = useCallback((id: string, result?: Catalog) => {
     pending.current.delete(id)
+    if (result) checkedAt.current.set(id, performance.now())
+    else checkedAt.current.delete(id)
     setRefreshingIds(new Set(pending.current.keys()))
     setCatalogs(previous => ({ ...previous, [id]: result }))
     // Studio's profile describes its saved credential. An offline cache
@@ -144,47 +143,75 @@ export function useWorkspace() {
     }
   }, [])
 
-  const fetchModels = useCallback(async (id: string) => {
-    if (id === 'chatgpt' || pending.current.has(id)) return
+  const loadProfiles = useCallback(async (changedId?: string) => {
+    const revision = ++profileLookup.current
+    if (changedId) {
+      // A sign-out or key replacement can race discovery. Retire the old
+      // profile and its request together before reading the new credentials.
+      setProfiles(previous => previous.filter(p => p.id !== changedId))
+      acceptCatalog(changedId)
+    }
+    const list = unwrap(await api.profiles(undefined))
+    if (revision === profileLookup.current) setProfiles(list)
+    return list
+  }, [acceptCatalog])
+
+  const fetchModels = useCallback(async (id: string, profile?: Profile) => {
+    if (!connected || id === 'chatgpt' || pending.current.has(id)) return
     const token = Symbol()
     pending.current.set(id, token)
     setRefreshingIds(new Set(pending.current.keys()))
     try {
-      const list = await loadProfiles()
+      // The automatic pass already has the owner's full profile list.
+      profile ??= (await loadProfiles()).find(p => p.id === id)
       if (pending.current.get(id) !== token) return
-      if (!list.some(p => p.id === id)) { acceptCatalog(id); return }
+      if (!profile) { acceptCatalog(id); return }
       const result = unwrap(await api.models(id))
       if (pending.current.get(id) === token) acceptCatalog(id, result)
     } catch (error) {
       if (pending.current.get(id) !== token) return
+      // A failed background check belongs to that connection alone.
+      if (profile) {
+        acceptCatalog(id, { profile, models: [], issue: publicIssue(error) })
+        return
+      }
       acceptCatalog(id)
       report(error)
     }
-  }, [loadProfiles, acceptCatalog, report])
+  }, [connected, loadProfiles, acceptCatalog, report])
 
-  // A cloud connection can only reach this state after explicit discovery
-  // in this window. Resume once on draft use, never on transcript open.
+  // Discover every saved model connection once per host session. Give the
+  // current draft the first slot, and let each completion free the next one.
+  // A refresh can invalidate a preview or queued request on a cached catalog.
+  const canRetry = !working && !snapshot?.live && !preview && !switching
   useEffect(() => {
-    if (catalog?.issue !== 'expiredCatalog' || !catalog.profile.available) return
-    const resume = (event: Event) => {
-      if (event.target instanceof HTMLTextAreaElement && event.target.closest('.composer')) {
-        void fetchModels(profileId)
-      }
+    if (!host || !connected || !chatId) return
+    const active = profiles.find(p => p.id === profileId)
+    const ordered = active ? [active, ...profiles.filter(p => p !== active)] : profiles
+    for (const profile of ordered) {
+      if (pending.current.size >= 4) break
+      const { id } = profile
+      if (pending.current.has(id) || switchingId === id) continue
+      const retry = canRetry && (checkedAt.current.get(id) ?? 0) < retryBefore
+      if (needsModelCheck(profile, catalogs[id], host.mode === 'hub', retry)) void fetchModels(id, profile)
     }
-    document.addEventListener('input', resume)
-    document.addEventListener('focusin', resume)
+    // A completed pass must not authorize a later timer-driven refresh.
+    if (canRetry && retryBefore && !pending.current.size) setRetryBefore(0)
+  }, [profiles, catalogs, host, connected, chatId, profileId, switchingId, canRetry, retryBefore, fetchModels])
+
+  useEffect(() => {
+    window.addEventListener('online', retryConnections)
+    window.addEventListener('focus', retryConnections)
     return () => {
-      document.removeEventListener('input', resume)
-      document.removeEventListener('focusin', resume)
+      window.removeEventListener('online', retryConnections)
+      window.removeEventListener('focus', retryConnections)
     }
-  }, [catalog, profileId, fetchModels])
+  }, [retryConnections])
 
-  // Reopening a transcript may inspect local services. Remote catalogs are
-  // fetched only after an explicit action and reused in this window.
+  // Studio's active model is shared with other apps and may have changed.
   useEffect(() => {
-    if (connected && chatId && (prefs.provider || approvedDefault) && builtinProfileId(profileId) && !pending.current.has(profileId) &&
-        (!catalog || localProviderForId(profileId) === 'unsloth')) void fetchModels(profileId)
-  }, [chatId, profileId, fetchModels,connected,approvedDefault])
+    if (chatId && catalog?.studio && !switching) void fetchModels(profileId)
+  }, [chatId, profileId, fetchModels])
 
   function changeProvider(id: string, global = false) {
     const overrides = { ...prefs.overrides }
@@ -194,8 +221,8 @@ export function useWorkspace() {
     selectionRevision.current++
     setPreview(null)
     setIssue(null)
-    const next = id === 'inherit' ? prefs.provider : id
-    if (next && !pending.current.has(next)) void fetchModels(next)
+    const next = id === 'inherit' ? prefs.provider ?? approvedDefault : id
+    if (next && catalogs[next]?.issue) void fetchModels(next)
   }
 
   async function saveLocal(input: LocalInput) {
@@ -214,10 +241,9 @@ export function useWorkspace() {
     unwrap(await api.removeLocal(id))
     selectionRevision.current++
     closePreview()
-    acceptCatalog(id)
     // Keep existing chat bindings unavailable until the user chooses another
     // connection. Silently inheriting a cloud default could send a local chat.
-    await loadProfiles()
+    await loadProfiles(id)
     setIssue(null)
   }
 
@@ -320,7 +346,10 @@ export function useWorkspace() {
     const connection=api.subscribeHost(available=>{
       setConnected(available)
       latest.current.clear()
+      profileLookup.current++
+      setProfiles([])
       pending.current.clear()
+      checkedAt.current.clear()
       setRefreshingIds(new Set())
       setCatalogs({})
       setPreview(null)
@@ -491,9 +520,9 @@ export function useWorkspace() {
   return { host,setHost,connected,reload, editGraph, moveMessages, applyGraph, report, snapshot, conversations, catalog, issue, setIssue, manageUsage, prefs, override,
     organizer, organize, saving, allConversations, removed,
     saveCanvas: (canvas: typeof prefs.canvas) => { if (!save({ canvas })) setIssue('storage') },
-    profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, acceptCatalog,
+    profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, retryConnections,
     fetchModels, refreshingIds, refreshing: refreshingIds.has(profileId), saveLocal, removeLocal, switching, switchingId, switchStudio, loadProgress,
-    refresh: () => { setIssue(null); void fetchModels(profileId) },
+    connectionStatus: (p: Profile) => modelStatus(p, catalogs[p.id], refreshingIds.has(p.id), host?.mode === 'hub'),
     open, select, saveView, preview, closePreview, updatePreview, savedSummaries, working, submit, control,memoryFailure,setMemoryFailure }
 }
 

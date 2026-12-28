@@ -429,6 +429,20 @@ test('Provisioning refuses redirects, failed authorization, server and owner dri
     fixture.result.status=code
     await assert.rejects(issue(),e=>e instanceof Error&&'issue' in e&&e.issue===reason&&!e.message.includes(fixture.secret))
   }
+  fixture.result.status=503
+  for(const [hint,reason] of [['source-registration','provisionRegistration'],['source-pending','provisionPending'],
+    ['source-lock-addon','provisionLockAddon'],
+    ['source-access','provisionAccess'],['source-binding','provisionBinding'],['source-receipt','provisionReceipt'],
+    ['client-grant','provisionGrant'],['constructor','provisionService'],[fixture.secret,'provisionService']] as const){
+    fixture.result.issue=hint
+    await assert.rejects(issue(),{issue:reason})
+    assert.ok(!JSON.stringify((await status()).provisioning).includes(fixture.secret))
+  }
+  fixture.result.issue='source-registration'
+  await assert.rejects(service.admin(access),{issue:'provisionService'})
+  fixture.result.status=409
+  await assert.rejects(issue(),{issue:'provisionConflict'})
+  fixture.result.issue=''
   fixture.result.status=0
   fixture.result.wrongProject=true
   await assert.rejects(issue(),{issue:'provisionResponse'})

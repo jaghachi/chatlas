@@ -90,6 +90,8 @@ The other supported value for `credential` is `{"type":"oauth","client_id":"<cli
 
 Chatlas ignores error bodies. A safe optional error shape is `{"error":{"code":"ownership_conflict","message":"Assignment requires operator review."}}`. Do not return secrets, paths, commands or raw upstream errors.
 
+For a failed project PUT with HTTP 503, the [owner service](../../deploy/gbrain-provisioner/owner.py) can return one fixed `X-Chatlas-Provision-Issue` value. Chatlas recognizes `source-registration`, `source-lock-addon`, `source-pending`, `source-access`, `source-binding`, `source-receipt` and `client-grant`. It maps these to local messages and stores only the corresponding Chatlas issue code. Missing or unknown values produce the generic HTTP 503 message. Capability checks ignore this header.
+
 | HTTP result | Meaning and client behavior |
 | --- | --- |
 | 401 / 403 | Invalid provisioning token or workspace authorization. Correct access and reconnect. |

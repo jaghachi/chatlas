@@ -167,8 +167,8 @@ export class OpenAIConnections implements RemoteConnections {
     }
   }
 
-  // Both preview and commit are network-free. Only an explicit connection
-  // selection/refresh loads a catalog. A replacement invalidates every review.
+  // Preview and commit reuse discovery without network calls. Replacing
+  // a catalog invalidates reviews that were bound to its previous digest.
   async resolve(id: string, model: string): Promise<Route> {
     const profile = this.profile(id)
     if (profile.authorization === 'oauth') await this.accounts.checkPlan(id)

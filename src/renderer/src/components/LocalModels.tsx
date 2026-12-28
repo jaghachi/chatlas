@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Play, Server } from 'lucide-react'
-import { isLocal, issues, type Catalog, type LocalProvider, type Profile } from '../../../core/contracts'
+import { isLocal, issues, type LocalProvider, type Profile } from '../../../core/contracts'
 import { publicIssue } from '../../../core/errors'
 import { unwrap, type Workspace } from '../workspace'
 
@@ -19,14 +19,6 @@ function nextName(provider: LocalProvider, profiles: Profile[]) {
   let label = base
   for (let suffix = 2; names.has(label.toLowerCase()); suffix++) label = base + ' ' + suffix
   return label
-}
-
-function status(catalog: Catalog) {
-  if (catalog.issue) return issues[catalog.issue]
-  const active = catalog.studio?.active
-  if (active) return 'Active model is ' + (catalog.names?.[active] ?? active)
-  if (catalog.studio) return 'No active model'
-  return catalog.models.length + (catalog.models.length === 1 ? ' model' : ' models')
 }
 
 function LocalEditor({ workspace, provider, profile, close }: {
@@ -150,7 +142,6 @@ export function LocalModels({ workspace, onAdded }: { workspace: Workspace; onAd
     {editable && typeof edit === 'string' && <LocalEditor workspace={workspace} provider={edit} close={close}/>}
     {!onAdded && profiles.map(profile => {
       const { id, label, provider, destination } = profile
-      const catalog = workspace.catalogs[id]
       const refreshing = workspace.refreshingIds.has(id)
       const template = templates[provider].name
       if (editable && typeof edit === 'object' && edit.id === id) return <LocalEditor key={id}
@@ -162,7 +153,7 @@ export function LocalModels({ workspace, onAdded }: { workspace: Workspace; onAd
             {error && <p role="alert" className="settings-error">{error}</p>}
           </> : <p role="status">
             {label !== template && template + ' · '}{destination.slice('http://'.length)}{provider === 'compatible' && '/v1'}
-            {refreshing ? ' · Checking…' : catalog && ' · ' + status(catalog)}
+            {' · ' + workspace.connectionStatus(profile)}
           </p>}
         </div>
         <div className="local-actions">

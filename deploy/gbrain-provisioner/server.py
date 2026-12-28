@@ -7,7 +7,7 @@ import os
 import re
 import sys
 
-from owner import Conflict, Owner, UUID, unique_object
+from owner import Conflict, Diagnostic, Owner, OwnerFailure, UUID, unique_object
 from provisioner import Config, PERSONAL, Provisioner
 
 
@@ -90,6 +90,7 @@ class Handler:
 
     async def handle(self, reader, writer):
         self.active += 1
+        diagnostic = ""
         try:
             try:
                 check(self.active <= 32, 429)
@@ -103,6 +104,10 @@ class Handler:
                 status = 409
             except TimeoutError:
                 status = 408
+            except OwnerFailure as problem:
+                status = 503
+                if isinstance(problem.diagnostic, Diagnostic):
+                    diagnostic = f"X-Chatlas-Provision-Issue: {problem.diagnostic.value}\r\n"
             except Exception:
                 # No exception text, access logs, request data or CLI output.
                 status = 503
@@ -112,6 +117,7 @@ class Handler:
                 f"HTTP/1.1 {status} {HTTPStatus(status).phrase}\r\n"
                 "Content-Type: application/json; charset=utf-8\r\n"
                 "Cache-Control: no-store\r\nConnection: close\r\n"
+                f"{diagnostic}"
                 f"Content-Length: {len(body)}\r\n\r\n"
             )
             writer.write(headers.encode("ascii") + body)

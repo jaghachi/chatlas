@@ -16,6 +16,7 @@ import type { Organization } from '../organization'
 import { ConnectionsDialog, type SettingsPage } from './ConnectionsDialog'
 
 import { connectionName as labelFor } from '../preferences'
+import { credentialIssue } from '../modelConnections'
 import { StudioSwitch } from './StudioControls'
 
 interface Props {
@@ -49,6 +50,9 @@ export default function Composer({ children, unresolved, recallActive, org, work
   const catalog=workspace.catalogs[profileId]
   const refreshing=workspace.refreshingIds.has(profileId)
   const refresh=()=>{ setIssue(null);void workspace.fetchModels(profileId) }
+  // An open draft may outlive its catalog. Resume only this draft's connection.
+  const resume = !native && catalog?.issue === 'expiredCatalog' && profile?.available
+    ? () => void workspace.fetchModels(profileId) : undefined
   const live = workspace.snapshot?.live
   const [controls, setControls] = useState(false)
   const [settings, setSettings] = useState<SettingsPage>()
@@ -70,12 +74,11 @@ export default function Composer({ children, unresolved, recallActive, org, work
   const previewBlocked = commands.active || fileOnly || !workspace.connected || missing || working || !!live || (!answering && !request.text.trim()) ||
     request.draftSources?.some(source=>!source.text.trim())
   const blocked = unresolved || previewBlocked
-  const limited = profile?.planState === 'limited'
   const unavailable = catalog && model && !catalog.models.includes(model)
-  const notice = native ? issue : (!workspace.connected ? 'hubUnavailable':hub && (profile?.authorization!=='none' && !profile?.available) ? 'hubLocked':null) ?? issue ?? (catalog?.issue === 'unknownBudget' ? null : catalog?.issue) ??
-    (limited ? 'planLimit' : plan && !profile?.available ? 'signIn' :
-      !profile ? 'profile' : studio && !profile.available ? 'studioKey' :
-      unavailable ? 'cloudModel' : catalog && (!studio || model === catalog.studio?.active) ? (request.agent ? budgetIssue:org.budgetIssue ?? budgetIssue) : null)
+  const access = profile ? credentialIssue(profile, hub) : hub ? 'hubLocked' : plan ? 'signIn' : 'profile'
+  const notice = native ? issue : !workspace.connected ? 'hubUnavailable' : access === 'hubLocked' ? access :
+    issue ?? (catalog?.issue === 'unknownBudget' ? null : catalog?.issue) ?? access ??
+    (unavailable ? 'cloudModel' : catalog && (!studio || model === catalog.studio?.active) ? (request.agent ? budgetIssue:org.budgetIssue ?? budgetIssue) : null)
   const signIn = plan && (notice === 'signIn' || notice === 'signInExpired' || notice === 'signInInvalid' ||
     notice === 'signInAccount' || notice === 'signInDenied')
   const manage = !local && (!profile?.available || notice === 'keyInvalid' || notice === 'apiDenied')
@@ -104,8 +107,8 @@ export default function Composer({ children, unresolved, recallActive, org, work
         : manage ? <button onClick={() => setSettings('settings')}>Manage account</button>
         : <button disabled={refreshing} onClick={refresh}>Reconnect</button>}
     </div>}
-    {!native && !notice && profile && !local && !catalog && !refreshing && <div className="catalog-hint">
-      <span>Refresh models to resume with {connectionName}.</span><button onClick={refresh}>Load models</button>
+    {!native && !notice && profile && !catalog && <div className="catalog-hint" role="status">
+      <span>{refreshing ? 'Checking ' + connectionName + '…' : 'Waiting to check ' + connectionName + '…'}</span>
     </div>}
     {!native && studio && catalog?.studio && <StudioSwitch workspace={workspace} catalog={catalog} model={model}/>}
     {workspace.snapshot && <DraftPreview key={request.placement?.id ?? request.targetId ?? request.conversationId}
@@ -125,6 +128,7 @@ export default function Composer({ children, unresolved, recallActive, org, work
         ref={input} rows={1} value={request.text} aria-label={editing ? 'Edit prompt' : 'Message'}
         placeholder={native ? (run.plan?'Describe what to plan…':'Message Codex or type / for commands') : editing ? 'Edit your prompt…' : 'Type a message…'} readOnly={working}
         {...commands.inputProps}
+        onFocus={resume} onInput={resume}
         onChange={e => commands.change(e.target.value)}
         onKeyDown={event => {
           if(commands.keyDown(event))return

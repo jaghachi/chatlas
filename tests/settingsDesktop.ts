@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import type { Requests } from '../src/core/contracts'
 import { button, desktop, send, settled, temporaryProfile } from './harness'
 import { fixtureKey, studioStub } from './studioStub'
-import { stub } from './stub'
+import { stub, stubPort } from './stub'
 import { SQLiteStore } from '../src/main/storage'
 import { pending } from './helpers'
 
@@ -426,7 +426,7 @@ test('import, folder context, tags, archive and trash preserve a chat through re
 test('OAuth is preselected, Studio stays local to a chat through restart and switching requires consent', async t => {
   const dir = temporaryProfile(t)
   const service = await studioStub(t)
-  const ollama = await stub(t)
+  const ollama = await stub(t, 0)
   const { app, page, counts, db, close } = await desktop(dir, { firstRun: true })
   const connection = page.getByLabel('Connection', { exact: true })
   const model = page.getByLabel('Model', { exact: true })
@@ -501,6 +501,7 @@ test('OAuth is preselected, Studio stays local to a chat through restart and swi
     assert.equal(await page.evaluate(key => JSON.stringify(localStorage).includes(key), fixtureKey), false)
     assert.equal(JSON.stringify(db.prepare('SELECT * FROM attempts').all()).includes(fixtureKey), false)
     await model.selectOption({ label: 'Alpha' })
+    if (!await page.locator('.sidebar').count()) await button(page, 'Toggle conversations').click()
     await button(page, 'New conversation').click()
     await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('[aria-label=Connection]')?.value === 'chatgpt')
     assert.equal(await connection.inputValue(), 'chatgpt')
@@ -537,6 +538,7 @@ test('OAuth is preselected, Studio stays local to a chat through restart and swi
     assert.equal(service.requests.length, 1)
     await button(page, 'Settings').click()
     await page.getByLabel('Add local provider').selectOption('ollama')
+    await page.getByLabel('Local port').fill(String(stubPort))
     await button(page, 'Test and save').click()
     const [ollamaId] = await page.getByLabel('Default connection').selectOption({ label: 'Local · Ollama' })
     assert.ok(ollamaId?.startsWith('ollama:'))
@@ -556,7 +558,7 @@ test('OAuth is preselected, Studio stays local to a chat through restart and swi
 test('chat model overrides win over default changes and a Studio model change cannot silently reroute a send', async t => {
   const dir = temporaryProfile(t)
   const service = await studioStub(t)
-  const ollama = await stub(t)
+  const ollama = await stub(t, 0)
   const { page, close } = await desktop(dir)
   try {
     const model = page.getByLabel('Model', { exact: true })

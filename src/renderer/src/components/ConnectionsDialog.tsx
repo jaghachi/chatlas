@@ -39,8 +39,8 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
 
   function useProfile(id: string) {
     if (onUse) onUse(id)
-    else if (workspace.profileId === id) workspace.refresh()
-    else workspace.chooseConnection(id, workspace.profileId === 'chatgpt' && !workspace.override && !edit)
+    else if (workspace.profileId !== id) workspace.chooseConnection(id, workspace.profileId === 'chatgpt' && !workspace.override && !edit)
+    else workspace.setIssue(null)
     close()
   }
 
@@ -48,7 +48,6 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
     if (!onUse || workspace.prefs.provider === 'chatgpt') { useProfile(id); return }
     // Managing an account in Settings must not replace a different default.
     setWelcome(undefined)
-    void workspace.fetchModels(id)
   }
 
   function dismiss() {
@@ -66,8 +65,7 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
       const enablePlan = selected?.planState === 'noPlan' || selected?.planState === 'denied'
       const result = unwrap(await api.signIn({ profileId: account || null, enablePlan }))
       setAccount(result.profile.id)
-      workspace.acceptCatalog(result.profile.id)
-      await workspace.loadProfiles()
+      await workspace.loadProfiles(result.profile.id)
       if (!result.profile.available) {
         setIssue('noPlan')
       } else if (result.welcome) setWelcome(result.profile)
@@ -83,8 +81,7 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
     setIssue(null)
     try {
       const { revoked } = unwrap(await api.signOut(account))
-      workspace.acceptCatalog(account)
-      await workspace.loadProfiles()
+      await workspace.loadProfiles(account)
       if (!revoked) setIssue('revocation')
     } catch (error) { report(error) }
     finally { setBusy(false) }
@@ -107,12 +104,9 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
         ...(workspaceId && { workspace:workspaceId }) }) : api.saveKey(input)
       key.value = ''
       const profile = unwrap(await pending)
-      if (onUse) {
-        await workspace.loadProfiles()
-        workspace.acceptCatalog(profile.id)
-        void workspace.fetchModels(profile.id)
-        setEdit(null)
-      } else useProfile(profile.id)
+      await workspace.loadProfiles(profile.id)
+      if (onUse) setEdit(null)
+      else useProfile(profile.id)
     } catch (error) { report(error) }
     finally { setBusy(false) }
   }
@@ -122,8 +116,7 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
     setIssue(null)
     try {
       unwrap(await api.removeKey(id))
-      workspace.acceptCatalog(id)
-      await workspace.loadProfiles()
+      await workspace.loadProfiles(id)
       setRemoving('')
     } catch (error) { report(error) }
     finally { setBusy(false) }
@@ -154,6 +147,7 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
             {p.label} · {status[p.planState!]}{workspace.profileId === p.id ? ' (selected)' : ''}
           </option>)}
         </select>}
+        {selected?.available && <p role="status">{workspace.connectionStatus(selected)}</p>}
         {selected && <div className="actions">
           {selected.planState !== 'disconnected' && selected.planState !== 'denied' &&
             <button disabled={busy} onClick={signOut}>Sign out</button>}
@@ -200,8 +194,8 @@ export function ConnectionsDialog({ initial, workspace, close, onUse }: {
         </form> : <>
           {keys.map(profile => <div className="profile-row" key={profile.id}>
             <div><strong>{workspace.profileId === profile.id && <Check/>}{isVendor(profile.provider) ? vendors[profile.provider]:'OpenAI'} · {profile.label}</strong>
-              <p>{removing === profile.id ? 'Remove this key? Saved chats will remain.' :
-                profile.available ? 'API key saved' : 'Key needed for this session'}</p>
+              <p role="status">{removing === profile.id ? 'Remove this key? Saved chats will remain.' :
+                profile.available ? 'API key saved · ' + workspace.connectionStatus(profile) : 'Key needed for this session'}</p>
             </div>
             {removing === profile.id ? <>
               <button disabled={busy} onClick={() => setRemoving('')}>Cancel</button>

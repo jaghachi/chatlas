@@ -403,8 +403,126 @@ test('leaving during local AI summary preparation discards the late review witho
   } finally { gate.resolve(); await close() }
 })
 
+test('saved accounts load independently, skip missing credentials and ignore a late result after sign-out', async t => {
+  const { page, app, counts, close } = await desktop(temporaryProfile(t), { firstRun: true })
+  try {
+    const profiles = ['openai','claude','gemini','grok','openai','openai','openai'].map((provider, i): Profile => ({
+      id: randomUUID(), label: 'Profile ' + i, provider, destination: 'fixture.invalid', usage: 'Fixture',
+      authorization: i === 0 || i === 6 ? 'oauth' : 'apiKey', available: i < 5, account: null,
+      ...(i === 0 && { planState: 'authorized' }), ...(i === 6 && { planState: 'disconnected' })
+    }))
+    const current = profiles[4]!
+    const pending = profiles[0]!
+    const checks = await app.evaluateHandle(({ ipcMain }, profiles) => {
+      const requests: string[] = []
+      const gate = Promise.withResolvers<void>()
+      for (const name of ['profiles','models','budget','signOut']) ipcMain.removeHandler('chatlas:' + name)
+      ipcMain.handle('chatlas:profiles', () => ({ ok: true, value: profiles }))
+      ipcMain.handle('chatlas:budget', () => ({ ok: true, value: { context: 8000, reserve: 100, overhead: 0 } }))
+      ipcMain.handle('chatlas:models', async (_, id) => {
+        requests.push(id)
+        const profile = profiles.find(p => p.id === id)
+        if (profile === profiles[0]) await gate.promise
+        if (profile === profiles[1]) return { ok: false, issue: 'keyInvalid' }
+        return { ok: true, value: { profile, models: ['fixture-model'], issue: null } }
+      })
+      ipcMain.handle('chatlas:signOut', () => {
+        profiles[0] = { ...profiles[0]!, available: false, planState: 'disconnected' }
+        return { ok: true, value: { revoked: true } }
+      })
+      return { requests, release: gate.resolve }
+    }, profiles)
+    await page.evaluate(provider => localStorage.setItem('chatvas.preferences', JSON.stringify({ provider })), current.id)
+    await page.reload()
+    await page.getByRole('meter').waitFor()
+    const requests = () => checks.evaluate(state => state.requests)
+    await t.waitFor(async () => assert.equal((await requests()).length, 5))
+    const expected = profiles.slice(0, 5).map(p => p.id).sort()
+    assert.equal((await requests())[0], current.id)
+    assert.deepEqual((await requests()).sort(), expected)
+    await page.fill('textarea', 'Unsent')
+    assert.ok(await button(page, 'Send').isEnabled())
+    assert.equal(await page.getByRole('alert').count(), 0)
+    await button(page, 'Settings').click()
+    const rows = page.locator('.model-connections p')
+    await rows.filter({ hasText: 'Profile 0' }).getByText('Checking…').waitFor()
+    await rows.filter({ hasText: 'Profile 1' }).getByText(/rejected the API key/).waitFor()
+    await t.waitFor(async () => assert.equal(await rows.filter({ hasText: '1 model' }).count(), 3))
+    await button(page, 'Manage accounts').click()
+    await page.getByLabel('ChatGPT account').selectOption(pending.id)
+    await button(page, 'Sign out').click()
+    await button(page, 'Sign out').waitFor({ state: 'detached' })
+    await checks.evaluate(state => state.release())
+    await page.locator('dialog.connections').getByRole('button', { name: 'Close settings' }).click()
+    await rows.filter({ hasText: 'Profile 0' }).getByText(/Sign in to this ChatGPT account/).waitFor()
+    await button(page, 'Done').click()
+    await page.getByLabel('Connection', { exact: true }).selectOption(profiles[3]!.id)
+    await page.getByRole('meter').waitFor()
+    assert.equal(await page.inputValue('textarea'), 'Unsent')
+    assert.deepEqual((await requests()).sort(), expected)
+    const host = (available: boolean) => app.evaluate(({ BrowserWindow }, online) =>
+      BrowserWindow.getAllWindows()[0]!.webContents.send('chatlas:host', online), available)
+    await host(false)
+    await page.getByText(/The local hub is offline/).waitFor()
+    assert.ok(await button(page, 'Send').isDisabled())
+    await host(true)
+    await page.getByRole('meter').waitFor()
+    const remaining = expected.filter(id => id !== pending.id)
+    await t.waitFor(async () => assert.deepEqual((await requests()).slice(expected.length).sort(), remaining))
+    assert.equal(await page.inputValue('textarea'), 'Unsent')
+    assert.equal(counts(), 0)
+  } finally { await close() }
+})
+
+test('saving a key checks it once for both drafts and replacing it loads the new list', async t => {
+  const { page, app, counts, close } = await desktop(temporaryProfile(t), { firstRun: true })
+  try {
+    await button(page, 'Set default').click()
+    const checks = await app.evaluateHandle(({ ipcMain }) => {
+      const requests: string[] = []
+      const gate = Promise.withResolvers<void>()
+      for (const name of ['models','budget']) ipcMain.removeHandler('chatlas:' + name)
+      ipcMain.handle('chatlas:budget', () => ({ ok: true, value: { context: 8000, reserve: 100, overhead: 0 } }))
+      ipcMain.handle('chatlas:models', async (_, id) => {
+        requests.push(id)
+        const models = requests.length === 1 ? ['first'] : ['first','second']
+        await gate.promise
+        const profile: Profile = { id, label: 'Test key', provider: 'openai', destination: 'fixture.invalid',
+          authorization: 'apiKey', available: true, usage: 'Test', account: null }
+        return { ok: true, value: { profile, models, issue: null } }
+      })
+      return { requests, release: gate.resolve }
+    })
+    const connection = page.getByLabel('Connection', { exact: true })
+    await connection.selectOption('add')
+    const dialog = page.locator('dialog.connections')
+    await dialog.getByLabel('Profile name').fill('Test key')
+    await dialog.getByLabel('API key', { exact: true }).fill('fixture-placeholder-key')
+    await button(page, 'Save and use').click()
+    await page.locator('.catalog-hint').getByText(/Checking/).waitFor()
+    const id = await connection.inputValue()
+    await button(page, 'New prompt').click()
+    const floating = page.locator('.floating-prompt')
+    await floating.locator('.catalog-hint').waitFor()
+    await checks.evaluate(state => state.release())
+    await floating.getByRole('meter').waitFor()
+    const pickers = page.getByLabel('Model', { exact: true })
+    assert.deepEqual(await pickers.evaluateAll(items => items.map(el => (el as HTMLSelectElement).value)), ['first','first'])
+    assert.deepEqual(await checks.evaluate(state => state.requests), [id])
+    await button(page, 'Settings').click()
+    await button(page, 'Manage accounts').click()
+    await button(page, 'Replace key').click()
+    await dialog.getByLabel('API key', { exact: true }).fill('replacement-fixture-key')
+    await button(page, 'Save key').click()
+    await dialog.getByText(/API key saved · 2 models/).waitFor()
+    assert.deepEqual(await checks.evaluate(state => state.requests), [id, id])
+    assert.equal(await pickers.locator('option[value="second"]').count(), 2)
+    assert.equal(counts(), 0)
+  } finally { await close() }
+})
+
 test('cloud catalog expiry waits for authorized draft use and refreshes only once', async t => {
-  await stub(t)
+  await stub(t, 0)
   const { page, app, close } = await desktop(temporaryProfile(t))
   try {
     await page.getByRole('meter').waitFor()
@@ -426,8 +544,10 @@ test('cloud catalog expiry waits for authorized draft use and refreshes only onc
       })
       return requests
     }, id)
-    await button(page, 'Refresh models').click()
-    await page.getByLabel('Connection', { exact: true }).selectOption(id)
+    await page.evaluate(provider => localStorage.setItem('chatvas.preferences', JSON.stringify({ provider })), id)
+    await page.reload()
+    await page.getByRole('meter').waitFor()
+    assert.equal(await page.getByLabel('Model', { exact: true }).inputValue(), 'codex-test')
     await page.getByText('The saved model catalog has expired.', { exact: false }).waitFor()
     assert.deepEqual(await calls.jsonValue(), [id])
     await page.fill('.composer textarea', 'Draft only')
@@ -438,7 +558,7 @@ test('cloud catalog expiry waits for authorized draft use and refreshes only onc
 })
 
 test('one Send or Enter starts a remote request, preview remains optional and cancel preserves the draft', async t => {
-  await stub(t)
+  await stub(t, 0)
   const { page, app, close } = await desktop(temporaryProfile(t))
   try {
     await page.waitForFunction(() => document.querySelector<HTMLSelectElement>('[aria-label="Model"]')?.value)
@@ -469,7 +589,7 @@ test('one Send or Enter starts a remote request, preview remains optional and ca
       })
       return calls
     }, { apiId, planId })
-    await button(page, 'Refresh models').click()
+    await page.reload()
     for (const id of [apiId, planId]) {
       await page.getByLabel('Connection', { exact: true }).selectOption(id)
       await page.fill('textarea', 'One click')
@@ -488,7 +608,7 @@ test('one Send or Enter starts a remote request, preview remains optional and ca
 })
 
 test('a failed plan reply and expired account lead to sign-in for the same account without a resend', async t => {
-  const service = await stub(t)
+  const service = await stub(t, 0)
   const dir = temporaryProfile(t)
   const store = new SQLiteStore(join(dir, 'chatvas.sqlite'))
   const id = randomUUID()
@@ -520,7 +640,8 @@ test('a failed plan reply and expired account lead to sign-in for the same accou
     await button(reopened.page, 'Sign in again').waitFor()
     assert.equal(await reopened.page.getByLabel('Connection', { exact: true }).inputValue(), id)
     assert.ok(await reopened.page.locator('.composer .send').isDisabled())
-    assert.equal(service.tags, before, 'reopening an expired cloud account must not switch to Ollama')
+    await t.waitFor(() => assert.equal(service.tags, before + 1, 'the saved local server is checked independently'))
+    assert.equal(service.requests.length, 0, 'a check must not reroute or resend the failed chat')
     assert.equal(reopened.counts(), 1)
   } finally { await reopened.close() }
 })

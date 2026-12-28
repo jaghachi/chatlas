@@ -62,7 +62,7 @@ The remaining constants describe protocol or safety constraints.
 
 ## Failure handling and refresh
 
-Authentication, connection changes, user selections and **Refresh models** refresh the relevant catalog. Duplicate UI lookups are suppressed. Late responses cannot replace newer selections. Opening an existing cloud chat alone sends no network request. Expiration clears stale controls locally. When an explicitly loaded remote catalog expires, the next composer focus or input can refresh it once. There is no background polling for model catalogs.
+Startup and hub reconnection check all saved model profiles with usable credentials, starting with the current draft. Up to four automatic checks run at once. Saving a connection or signing in updates its catalog. The pickers reuse these results. Duplicate lookups are suppressed, and late responses cannot restore a removed profile or signed-out account. Returning to the window, reconnecting to the network or opening **Settings → Connections** retries temporary failures. Expired remote catalogs can also refresh on composer focus or input. Use **Refresh models** to request a fresh list at any time.
 
 A transient failure can show a labeled cached catalog with the previous timestamp. Confirmed denial, an empty catalog or removal supersedes stale data. A malformed sibling cannot hide a healthy row or resurrect an explicit denial. Without a usable result the UI offers a retry. Local generation still requires runtime verification.
 
@@ -71,7 +71,7 @@ An [effort rejection](https://developers.openai.com/siwc/token-sharing-open-sour
 ## Manual checks
 
 1. Open **Settings → Models**, select the intended connection and choose **Refresh models**. Expand **Capabilities and discovery details**. Verify the counts, identifiers, source, timestamp and Codex exclusions.
-2. Choose two models with different efforts. Set a global effort and a chat or branch override. Switch models, return, then restart. Verify the saved valid choices, including **Provider default**. Reopen a cloud chat and explicitly load the catalog.
+2. Choose two models with different efforts. Set a global effort and a chat or branch override. Switch models, return, then restart. Verify the saved valid choices, including **Provider default**. Check that a cloud chat with valid credentials loads its model list automatically.
 3. Check a model with no reported reasoning. Its ordinary chat controls remain available when context is known. For an unknown window use the existing manual field and reset it to automatic. No model registration is required.
 4. With a disposable local provider, stop the service after discovery. Refresh to check the cached notice. Restore it and refresh. Remove a selected model and verify that the chat opens without silently choosing a replacement. A second connection must retain its own choices.
 5. To check an unobserved provider, inspect that provider’s own authenticated list and model details alongside the diagnostics. No inference is needed to verify catalog visibility. Successful inference and acceptance of any particular effort require a separately authorized generation on the relevant endpoint.

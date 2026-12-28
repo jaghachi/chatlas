@@ -63,8 +63,8 @@ export class Accounts {
     const state = this.profile(registration).planState
     if (state !== 'authorized') throw new Fault(issueFor[state])
     check(this.login?.id !== id, 'signInBusy')
-    // Verify the local binding before commit. Only dispatch or an explicitly
-    // requested catalog lookup is allowed to perform a network refresh.
+    // Verify the local binding before commit. Only dispatch and model
+    // discovery are allowed to perform a network refresh.
     const grant = await this.read(registration)
     check(!this.leaving.has(id) && this.login?.id !== id && !this.lifetime.signal.aborted, 'signInBusy')
     check(grant, 'signIn')

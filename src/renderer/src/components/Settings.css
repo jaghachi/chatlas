@@ -37,6 +37,9 @@
 .settings-content input:focus:invalid { outline-color: var(--danger); }
 .settings-content .settings-error, .first-provider [role=alert] { color: var(--danger); }
 .settings-content .settings-status { color: var(--accent); user-select: text; }
+.model-connections p { display: flex; flex-wrap: wrap; gap: 2px 12px; justify-content: space-between; }
+.model-connections strong { color: var(--text); font-weight: 560; }
+.model-connections span { user-select: text; }
 .first-provider > .settings-content { overflow: visible; padding: 0; flex: none; }
 .first-provider .local-models { padding: 0 0 6px; }
 .first-provider:has(.local-editor) > .primary { display: none; }
@@ -118,8 +121,7 @@
   font-size: 12.5px; background: var(--tint); color: var(--secondary); overflow-wrap: anywhere;
 }
 .studio-switch span, .catalog-hint span { flex: 1 1 170px; }
-.studio-switch button, .catalog-hint button { color: var(--accent); max-width: 100%; white-space: normal; padding: 5px 9px; }
-.studio-switch button { background: var(--raised); }
+.studio-switch button { color: var(--accent); max-width: 100%; white-space: normal; padding: 5px 9px; background: var(--raised); }
 .studio-switch svg { width: 16px; height: 16px; }
 .studio-switch progress { accent-color: var(--accent); flex: 1; min-width: 46px; }
 

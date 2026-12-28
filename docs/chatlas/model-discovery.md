@@ -34,7 +34,7 @@ Astra advertised `low`, `medium`, `high`, `xhigh`, `max`, `ultra` and `persisten
 
 ## Discovery and request routing
 
-The original architecture has dedicated adapters, including Unsloth's OpenAI-compatible interface. There was no generic configurable base-URL provider. The added LM Studio adapter shares the existing loopback chat transport. Credentials and provider calls stay in Electron main. Selecting a connection or clicking **Refresh models** refreshes that connection. Reopening a cloud transcript alone makes no remote request.
+The original architecture has dedicated adapters, including Unsloth's OpenAI-compatible interface. There was no generic configurable base-URL provider. The added LM Studio adapter shares the existing loopback chat transport. Credentials and provider calls stay in Electron main. Chatlas checks saved local and cloud model connections at startup and after hub reconnection. These checks request model metadata without sending conversation content. **Refresh models** repeats discovery for one connection.
 
 | Connection | What enters the picker | How the window and request are resolved |
 | --- | --- | --- |

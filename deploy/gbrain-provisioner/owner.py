@@ -1,6 +1,8 @@
 """Narrow adapter for the local GBrain v0.60.886.0 owner CLI."""
 
 import asyncio
+from contextlib import nullcontext
+from enum import Enum
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,47 @@ class Conflict(Exception):
 
 class Unavailable(Exception):
     """The operator CLI could not complete the request."""
+
+
+class Diagnostic(Enum):
+    """The only owner diagnostics that can cross the authenticated HTTP boundary."""
+    REGISTRATION = "source-registration"
+    LOCK_ADDON = "source-lock-addon"
+    PENDING = "source-pending"
+    ACCESS = "source-access"
+    BINDING = "source-binding"
+    RECEIPT = "source-receipt"
+    GRANT = "client-grant"
+
+
+class OwnerFailure(Unavailable):
+    def __init__(self, diagnostic):
+        super().__init__()
+        self.diagnostic = diagnostic
+
+
+def registration_diagnostic(output):
+    # Interpret only known fields in a failed CLI receipt. Messages and
+    # suggestions may contain host paths, SQL, tokens and third-party content.
+    try:
+        data = json.loads(output, object_pairs_hook=unique_object)
+    except (ValueError, RecursionError):
+        return Diagnostic.REGISTRATION
+    if isinstance(data, dict):
+        codes = {data[k] for k in ("code", "error", "write_error", "reason")
+                 if isinstance(data.get(k), str)}
+        message = data.get("message")
+        if "internal_error" in codes and isinstance(message, str) and message.startswith(
+                "Cannot load the native writer lock addon"):
+            return Diagnostic.LOCK_ADDON
+        if data.get("state") in ("pending", "recovering") or "write_pending" in codes:
+            return Diagnostic.PENDING
+        if codes & {"EACCES", "EPERM", "EROFS", "permission_denied"}:
+            return Diagnostic.ACCESS
+        if codes & {"overlapping_path", "foreign_ownership_marker", "writer_manifest_unsafe",
+                    "writer_registration_required", "topology_change_required"}:
+            return Diagnostic.BINDING
+    return Diagnostic.REGISTRATION
 
 
 def require(condition):
@@ -56,6 +99,17 @@ def records(result, key):
     return rows
 
 
+def cli_temp(home):
+    # The compiled Linux CLI extracts its native writer lock add-on at run
+    # time. A writable noexec tmpfs still rejects loading that shared object.
+    # Scope TMPDIR to one process. The grant handoff stays on the original tmpfs.
+    if not getattr(os, "ST_NOEXEC", 0) or not os.statvfs("/tmp").f_flag & os.ST_NOEXEC:
+        return nullcontext(None)
+    if os.statvfs(home).f_flag & os.ST_NOEXEC:
+        raise OwnerFailure(Diagnostic.LOCK_ADDON)
+    return TemporaryDirectory(dir=home, prefix=".chatlas-cli-")
+
+
 class Owner:
     def __init__(self, executable, home, endpoint):
         self.executable = executable
@@ -72,6 +126,10 @@ class Owner:
                             if not line.lstrip().startswith(b"#")))
 
     async def _run(self, *args):
+        with cli_temp(self.home) as scratch:
+            return await self._execute(scratch, *args)
+
+    async def _execute(self, scratch, *args):
         # The CLI gets the owner's installed config, never provisioning secrets,
         # request headers, an inherited admin token or a shell command.
         env = {
@@ -79,6 +137,9 @@ class Owner:
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "GBRAIN_HOOKS": "0", "GBRAIN_TELEMETRY_URL": "",
         }
+        if scratch:
+            private(Path(scratch), directory=True)
+            env["TMPDIR"] = scratch
         process = await asyncio.create_subprocess_exec(
             self.executable, *args, env=env, cwd="/", start_new_session=True,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
@@ -99,6 +160,8 @@ class Owner:
                     b"source_id_taken", b"idempotency_conflict", b"source_changed",
                 )):
                     raise Conflict()
+                if args[:2] == ("sources", "add"):
+                    raise OwnerFailure(registration_diagnostic(output))
                 raise Unavailable()
             return output.decode("utf-8")
         finally:
@@ -110,10 +173,20 @@ class Owner:
                 await process.communicate()
 
     async def _json(self, *args):
-        data = json.loads(await self._run(*args, "--json"), object_pairs_hook=unique_object)
-        if not isinstance(data, dict):
-            raise Unavailable()
-        return data
+        try:
+            data = json.loads(await self._run(*args, "--json"), object_pairs_hook=unique_object)
+            if not isinstance(data, dict):
+                raise ValueError()
+            return data
+        except (OwnerFailure, TimeoutError):
+            raise
+        except (Unavailable, ValueError, RecursionError, OSError) as error:
+            if args[:2] == ("sources", "add"):
+                reason = Diagnostic.RECEIPT if isinstance(error, (ValueError, RecursionError)) else Diagnostic.REGISTRATION
+                raise OwnerFailure(reason) from None
+            if args[:2] == ("mcp", "grant"):
+                raise OwnerFailure(Diagnostic.GRANT) from None
+            raise
 
     async def check(self):
         self.local_only()
@@ -169,7 +242,7 @@ class Owner:
             "--request-id", request, *(["--dry-run"] if replay else []),
         )
         if result.get("state") == "recovering":
-            raise Unavailable()
+            raise OwnerFailure(Diagnostic.PENDING)
         require(result.get("state") == "committed" and result.get("operation") == "add"
                 and result.get("request_id") == request and result.get("source_id") == source
                 and result.get("local_path") == str(path) and not result.get("duplicate_import")

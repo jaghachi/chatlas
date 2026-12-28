@@ -11,6 +11,7 @@ async function server(t: TestContext, reply: string, key?: string) {
   const requests: string[] = []
   const chats: { model: string; messages: { content: string }[] }[] = []
   const rejected: string[] = []
+  const state = { offline: false }
   const service = createServer(async (req, res) => {
     const path = req.method + ' ' + req.url
     requests.push(path)
@@ -19,6 +20,7 @@ async function server(t: TestContext, reply: string, key?: string) {
       return res.writeHead(401).end()
     }
     if (path === 'GET /v1/models') {
+      if (state.offline) return req.socket.destroy()
       return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
         data: [{ id: model, object: 'model', context_length: 8192 }]
       }))
@@ -41,8 +43,46 @@ async function server(t: TestContext, reply: string, key?: string) {
   t.after(() => { service.closeAllConnections(); service.close() })
   const address = service.address()
   assert.ok(address && typeof address !== 'string')
-  return { requests, chats, rejected, port: String(address.port) }
+  return { requests, chats, rejected, state, port: String(address.port) }
 }
+
+test('startup checks unselected servers and recovers an offline server without sending a prompt', async t => {
+  const primary = await server(t, 'Primary')
+  const secondary = await server(t, 'Secondary')
+  const dir = temporaryProfile(t)
+  const first = await desktop(dir, { firstRun: true })
+  try {
+    await add(first.page, 'Primary', primary.port)
+    await button(first.page, 'Set default').click()
+    await button(first.page, 'Settings').click()
+    await add(first.page, 'Secondary', secondary.port)
+    assert.deepEqual(secondary.requests, ['GET /v1/models'], 'saving already tested the server')
+  } finally { await first.close() }
+
+  secondary.state.offline = true
+  const restored = await desktop(dir, { firstRun: true })
+  try {
+    const { page } = restored
+    await page.getByRole('meter').waitFor()
+    await t.waitFor(() => assert.ok(secondary.requests.length > 1))
+    await page.fill('textarea', 'Keep my draft')
+    assert.ok(await button(page, 'Send').isEnabled())
+    assert.equal(await page.getByRole('alert').count(), 0)
+    await button(page, 'Settings').click()
+    const row = page.locator('.local-profile', { hasText: 'Secondary' })
+    await row.getByText(/Cached catalog.*reach the provider/).waitFor()
+    const before = secondary.requests.length
+    secondary.state.offline = false
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await row.getByText(/1 model$/).waitFor()
+    await button(page, 'Done').click()
+    assert.equal(await page.inputValue('textarea'), 'Keep my draft')
+    assert.equal(await page.getByLabel('Connection', { exact: true }).locator('option:checked').textContent(), 'Local · Primary')
+    assert.equal(secondary.requests.length, before + 1)
+    assert.equal(primary.chats.length + secondary.chats.length, 0)
+    assert.equal(restored.counts(), 0)
+  } finally { await restored.close() }
+})
 
 async function add(page: Page, name: string, port: string, key?: string) {
   await page.getByLabel('Add local provider').selectOption('compatible')

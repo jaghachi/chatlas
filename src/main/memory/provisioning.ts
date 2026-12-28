@@ -24,6 +24,14 @@ const credential=z.discriminatedUnion('type',[
   z.strictObject({type:z.literal('oauth'),client_id:z.string().regex(/^[\x21-\x7e]{1,512}$/),client_secret:token})
 ])
 const maxBytes=32*1024
+// Accept only fixed hints from a failed project PUT. Gateways may replace
+// the reply, so never surface a response body or arbitrary header value.
+const provisionIssues=new Map<string,Issue>([
+  ['source-registration','provisionRegistration'],['source-pending','provisionPending'],
+  ['source-lock-addon','provisionLockAddon'],
+  ['source-access','provisionAccess'],['source-binding','provisionBinding'],
+  ['source-receipt','provisionReceipt'],['client-grant','provisionGrant']
+])
 
 function baseAddress(input:string){
   let url:URL
@@ -48,10 +56,10 @@ async function request(p:Profile,workspace:string,secret:string,signal:AbortSign
       cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(20000)])})
     if(res.status!==200&&!(project&&res.status===201)){
       await res.body?.cancel().catch(()=>{})
-      // Use only the HTTP status. A proxy or CLI response may contain private data.
+      const issue=project&&res.status===503?provisionIssues.get(res.headers.get('X-Chatlas-Provision-Issue')??''):undefined
       const failure:Record<number,Issue>={401:'provisionDenied',403:'provisionDenied',409:'provisionConflict',
         408:'provisionTimeout',504:'provisionTimeout',429:'provisionBusy',503:'provisionService'}
-      throw new Fault(failure[res.status]??(res.status>=500?'provisionServer':'provisionResponse'))
+      throw new Fault(issue??failure[res.status]??(res.status>=500?'provisionServer':'provisionResponse'))
     }
     check(res.body && /^application\/json(?:\s*;|$)/i.test(res.headers.get('content-type')??'') &&
       Number(res.headers.get('content-length'))<=maxBytes,'provisionResponse')

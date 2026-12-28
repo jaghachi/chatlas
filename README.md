@@ -41,7 +41,9 @@ On first launch, choose a default connection. **ChatGPT OAuth** is preselected. 
 | **Tools** | Select tool services and saved MCP servers, grant [per-project access](docs/chatlas/TOOLS.md), review approvals and inspect activity. |
 | **Hub** | Check the local owner, desktop authorization and handoff instructions. |
 
-Changing the **Connection** picker in a draft saves a choice for that conversation, including after restart. Select **Use global default** to follow future default changes again. A missing or signed-out connection leaves sending disabled until you reconnect or choose another connection. Reopening a cloud conversation does not contact the provider. Choose **Load models** to resume after a restart.
+Chatlas checks saved model connections and loads their model lists when it starts or reconnects to the hub. This includes cloud accounts with available credentials, even when your default is local. These checks send no prompts or chat history. **Settings → Connections** shows the model count, active Studio model or problem for each connection. Returning to Chatlas, coming back online or opening **Connections** retries temporary connection failures.
+
+Changing the **Connection** picker in a draft saves a choice for that conversation, including after restart. Select **Use global default** to follow future default changes again. A missing or signed-out connection leaves sending disabled until you reconnect or choose another connection.
 
 Chatlas automatically uses the largest available context window for the selected model and connection. Fixed server limits still apply. If no window is available, **Safe default** gives you a 16,384-token planning budget. The input meter also accounts for reply space and provider input limits.
 
@@ -53,7 +55,7 @@ In **Settings → Models**, expand **Capabilities and discovery details** to see
 
 Open **Settings → Connections → Local Models → Add local provider** or use the same dropdown on first launch. Choose a template, name the connection and enter the server’s port. **Test and save** checks the server before saving. Repeat to add another connection, even for the same provider. Only saved connections appear in the pickers.
 
-Use **Check** to refresh the model list, **Edit** to change the name, port or key, and **Remove** to disconnect a profile. Removing a profile keeps the chat history. Chats that used it need a new connection before sending. Changing the port of a keyed profile requires entering the key again.
+Use **Check** for an immediate refresh, **Edit** to change the name, port or key, and **Remove** to disconnect a profile. Removing a profile keeps the chat history. Chats that used it need a new connection before sending. Changing the port of a keyed profile requires entering the key again.
 
 ### Ollama
 
@@ -79,7 +81,7 @@ For hosted OpenAI connections, use **ChatGPT OAuth & OpenAI keys → Manage acco
 1. Install [Unsloth Studio](https://unsloth.ai/docs/basics/api) and download a chat model in Studio. In Chatlas, choose **Add local provider → Unsloth Studio**.
 2. Use the port shown by Studio, normally `8888`. **Start Studio** reuses a responding server or starts the standard user installation on `127.0.0.1`. If Studio is installed elsewhere, launch it yourself and use its actual port. An instance started by Chatlas runs independently with Hugging Face offline mode enabled.
 3. Create a key in Studio’s API settings, paste it into **Studio API key**, and select **Test and save**. The form accepts Studio keys only. **Remove** disconnects Chatlas and leaves Studio and your conversations intact.
-4. Choose **Local · Unsloth Studio** for a conversation or as your default. Refresh the model list to browse downloaded models. If the preferred model differs from the active one, review the current model and select **Switch to …**. This changes the shared Studio backend and may interrupt other clients. Chatlas blocks switching during its own Studio replies.
+4. Choose **Local · Unsloth Studio** for a conversation or as your default. The model list shows your downloaded models. If the preferred model differs from the active one, review the current model and select **Switch to …**. This changes the shared Studio backend and may interrupt other clients. Chatlas blocks switching during its own Studio replies.
 
 Studio handles model discovery, loading and generation. Chatlas uses its loopback API and never scans model directories. Opening a chat never requests a model switch. Before sending, Chatlas verifies the active local model and the context size Studio reports. If Studio omits the window, Chatlas uses the safe default unless you set a manual size. After an offline, permission or load error, check Studio, refresh models and retry the draft. Chatlas does not retry a prompt on another model.
 
@@ -92,7 +94,7 @@ Open **Settings → Connections → Manage accounts**. You can also choose **Add
 | **OpenAI API · separately billed** | Select **Add API key**, name the profile and enter your key. Choose **Save key** in Settings, or **Save and use** from the draft picker. Each profile has its own key. Replace or remove it from Settings. The selected API project pays for inference. |
 | **ChatGPT plan** | Select **Continue with ChatGPT** and approve the connection in your system browser. Plan usage requires an eligible account, workspace and explicit permission. A signed-in account can have plan access disabled. Select that account and continue again to request permission. **Manage usage** opens ChatGPT settings for plan limits and credits. |
 
-Choose the connection and model for your **next** reply. Selecting a remote profile looks up available models. That lookup sends no messages and generates no reply. The picker uses account-listed ChatGPT models or API models with evidence of Responses support. It excludes models with explicit streaming or text incompatibilities. ChatGPT plan and API key connections have separate catalogs and limits. Leave secrets out of profile names and chat messages. Chatlas accepts API keys through the connection form and does not read them from the environment.
+Choose the connection and model for your **next** reply. Signing in or saving a key loads the available models automatically. The picker uses account-listed ChatGPT models or API models with evidence of Responses support. It excludes models with explicit streaming or text incompatibilities. ChatGPT plan and API key connections have separate catalogs and limits. Leave secrets out of profile names and chat messages. Chatlas accepts API keys through the connection form and does not read them from the environment.
 
 On a direct connection **Send**, Enter, **Answer again**, **Regenerate** and **Retry** can send immediately. AI summaries, shared evidence requiring consent, remote agent requests and external tool services pause for review. For a remote connection, OpenAI receives the prompt, selected history and any applicable instructions, including inherited folder instructions and notes. Checked local replies can be shared this way. Use **Full preview** to inspect the exact request, destination and estimated size.
 

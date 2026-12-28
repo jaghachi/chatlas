@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import secrets
 import sqlite3
 import tempfile
@@ -12,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from fixture import Fixture, uid
-from owner import Conflict, Owner
+from owner import Conflict, Diagnostic, Owner, OwnerFailure, Unavailable
 from provisioner import Config, PERSONAL, Provisioner
 import server
 
@@ -87,6 +88,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
         head, raw = response.split(b"\r\n\r\n")
+        self.response_headers = head
         self.assertIn(b"Cache-Control: no-store", head)
         self.assertIn(b"Content-Type: application/json", head)
         self.assertIn(f"Content-Length: {len(raw)}".encode(), head)
@@ -222,13 +224,76 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()) as out:
                     self.assertEqual((await self.call())[0], 503)
                 self.assertEqual(err.getvalue()+out.getvalue(), "")
+                if stage == "status":
+                    self.assertNotIn(b"X-Chatlas-Provision-Issue:", self.response_headers)
+                else:
+                    label = b"source-registration" if stage.endswith("_add") else b"client-grant"
+                    self.assertIn(b"X-Chatlas-Provision-Issue: " + label, self.response_headers)
+                self.assertNotIn(b"owner-token", self.response_headers)
                 await self.restart()
                 status, reply = await self.call()
+                self.assertNotIn(b"X-Chatlas-Provision-Issue:", self.response_headers)
                 self.assertEqual(status, 201 if stage == "status" else 200)
                 self.assertEqual(await self.call(), (200, reply))
                 self.assertEqual(len(self.cli.sources), before+1)
                 self.assertEqual(len(self.cli.clients), before+1)
                 self.assertFalse(any(p.exists() for p in self.cli.outputs))
+
+    async def test_source_failures_only_expose_fixed_diagnostics(self):
+        # Exercise the actual subprocess adapter for add. The rest of the
+        # owner is simulated, so this cannot register sources or issue grants.
+        cli = Owner(self.cfg.executable, self.cfg.home, self.cfg.endpoint)
+        self.cli.add = cli.add
+        for output, exit_code, expected in (
+            ('{"code":"write_pending","message":"private path"}', 1, b"source-pending"),
+            ('{"state":"recovering"}', 0, b"source-pending"),
+            ('{"write_error":"overlapping_path"}', 1, b"source-binding"),
+            ('{"reason":"EACCES"}', 1, b"source-access"),
+            ('{"error":"internal_error","message":"Cannot load the native writer lock addon (private path)"}',
+             1, b"source-lock-addon"),
+            ('{"code":"private-token","message":"write_pending"}', 1, b"source-registration"),
+            ('{"code":"EACCES","code":"private-token"}', 1, b"source-registration"),
+            ('malformed private receipt', 0, b"source-receipt"),
+        ):
+            with self.subTest(expected=expected):
+                self.cfg.executable.write_text(
+                    f"#!/bin/sh\nprintf '%s' '{output}'\nprintf 'private error' >&2\nexit {exit_code}\n")
+                self.cfg.executable.chmod(0o700)
+                self.assertEqual((await self.call())[0], 503)
+                self.assertIn(b"X-Chatlas-Provision-Issue: "+expected, self.response_headers)
+                self.assertNotIn(b"private", self.response_headers)
+        self.assertFalse(self.cli.clients)
+        self.assertEqual(self.service.db.execute("SELECT count(*) FROM projects").fetchone()[0], 1)
+        self.assertEqual(len(list(self.cfg.sources.iterdir())), 1)
+
+    async def test_noexec_tmp_uses_private_cli_scratch_and_preserves_grant_tmpfs(self):
+        cli = Owner(self.cfg.executable, self.cfg.home, self.cfg.endpoint)
+        self.cfg.executable.write_text(
+            '#!/bin/sh\n'
+            'if test -z "$TMPDIR"; then echo default; exit 0; fi\n'
+            'test "$HOME" = "$GBRAIN_HOME" && test "$(stat -c %a "$TMPDIR")" = 700 || exit 2\n'
+            'echo "$TMPDIR"\ntouch "$TMPDIR/lock.node"\n'
+            'if test "$1" = fail; then exit 1; fi\n')
+        self.cfg.executable.chmod(0o700)
+        before = tempfile.gettempdir()
+        def flags(path):
+            return SimpleNamespace(f_flag=os.ST_NOEXEC if str(path) == "/tmp" else 0)
+        with patch.object(os, "statvfs", side_effect=flags):
+            first, second = await asyncio.gather(cli._run("first"), cli._run("second"))
+            self.assertNotEqual(first, second)
+            for path in (Path(first.strip()), Path(second.strip())):
+                self.assertEqual(path.parent, self.cfg.home)
+                self.assertFalse(path.exists())
+            with self.assertRaises(Unavailable):
+                await cli._run("fail")
+            self.assertFalse(list(self.cfg.home.glob(".chatlas-cli-*")))
+            self.assertEqual(tempfile.gettempdir(), before)
+        with patch.object(os, "statvfs", return_value=SimpleNamespace(f_flag=0)):
+            self.assertEqual((await cli._run("normal")).strip(), "default")
+        with patch.object(os, "statvfs", return_value=SimpleNamespace(f_flag=os.ST_NOEXEC)):
+            with self.assertRaises(OwnerFailure) as problem:
+                await cli._run("blocked")
+            self.assertIs(problem.exception.diagnostic, Diagnostic.LOCK_ADDON)
 
     async def test_timeout_and_retry(self):
         self.cli.delay = 1

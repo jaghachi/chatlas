@@ -177,9 +177,10 @@ test('Retrying one failed import destination cannot authorize its siblings or se
   const profile=setup.provisioning!.id
   const plan=await preview([conversation('one','First'),conversation('two','Second')],{...options,organization:'projects'})
   fixture.result.status=503
+  fixture.result.issue='source-registration'
   const {operation}=api.apply(plan.stamp,true,8,{...prefs,provision:true},{profile,stamp:setup.stamp,confirmed:true})
   const failed=await settle(operation)
-  assert.equal(failed.destinations.filter(d=>d.issue==='provisionService').length,2)
+  assert.equal(failed.destinations.filter(d=>d.issue==='provisionRegistration').length,2)
   const request={op:'provision',operation,profile,stamp:failed.stamp,confirmed:true} as const
   await assert.rejects(service.imports.handle({...request,project:unassigned}),{issue:'memoryScope'})
   const project=failed.destinations[0]!.project
@@ -189,7 +190,7 @@ test('Retrying one failed import destination cannot authorize its siblings or se
   assert.equal(fixture.calls.length,4)
   assert.ok(fixture.calls.at(-1)?.path.endsWith('/projects/'+project+'/source'))
   assert.equal(updated.destinations.find(d=>d.project===project)?.issue,undefined)
-  assert.equal(updated.destinations.find(d=>d.project!==project)?.issue,'provisionService')
+  assert.equal(updated.destinations.find(d=>d.project!==project)?.issue,'provisionRegistration')
   assert.equal(updated.destinations.filter(d=>d.provisioned).length,1)
   assert.equal(db.prepare('SELECT 1 FROM memory_sync_jobs').get(),undefined)
 })

@@ -8,7 +8,7 @@ export async function mockProvisioning(t:TestContext,endpoint:string,source:stri
   const secret='fixture-'+randomUUID()
   const projects=new Map<string,{source:string;token:string;status?:number}>()
   const calls:{method:string;path:string;key?:string;body:string}[]=[]
-  const result={status:0,redirect:false,invalid:false,wrongProject:false,endpoint,source,token,
+  const result={status:0,issue:'',redirect:false,invalid:false,wrongProject:false,endpoint,source,token,
     credential:undefined as unknown,delay:undefined as Promise<void>|undefined}
   const server=createServer(async(req,res)=>{
     if(req.headers.authorization!=='Bearer '+secret)return res.writeHead(401).end()
@@ -19,6 +19,7 @@ export async function mockProvisioning(t:TestContext,endpoint:string,source:stri
     if(result.delay)await result.delay
     if(res.destroyed)return
     if(result.redirect)return res.writeHead(307,{location:'/never'}).end()
+    if(result.issue)res.setHeader('X-Chatlas-Provision-Issue',result.issue)
     if(result.status)return res.writeHead(result.status).end('sensitive error '+secret)
     const parts=path.split('/').slice(1)
     const project=projects.get(parts[5]!)

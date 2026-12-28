@@ -397,10 +397,11 @@ async function failedProjectImport(t:TestContext,data:unknown[]){
     await page.getByLabel(/Authorize source creation after local import/).check()
     assert.equal(fixture.calls.length,2)
     fixture.result.status=503
+    fixture.result.issue='source-lock-addon'
     await button(page,'Apply import and provision').click()
     const panel=page.locator('.import-wizard')
     await panel.getByText(/Transfer hasn’t started/).waitFor()
-    await panel.getByText(/HTTP 503/).first().waitFor()
+    await panel.getByText(/native writer lock add-on.*HTTP 503/).first().waitFor()
     await button(page,'Done').click()
     return {...session,choose,panel,fixture,server,peer}
   }catch(error){await close();throw error}
@@ -441,6 +442,7 @@ test('Projects show failed setup separately from missing sources and stay access
     assert.equal(await button(page,'Clear all').count(),0)
     await button(page,'GBrain for Sample project 43 · Setup failed').click()
     await panel.getByText(/47 destinations with errors/).waitFor()
+    await panel.getByText(/native writer lock add-on/).first().waitFor()
     await button(page,'Retry source setup for Sample project 43').waitFor()
     if(process.env.CHATLAS_IMPORT_SHOTS)await panel.screenshot({path:join(process.env.CHATLAS_IMPORT_SHOTS,'review.png')})
     await button(page,'Done').click()

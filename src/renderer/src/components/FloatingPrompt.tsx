@@ -1,4 +1,4 @@
-import { useContext, useRef, useState } from 'react'
+import { useContext, useLayoutEffect, useRef, useState } from 'react'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { ListChecks, MessageSquarePlus, X } from 'lucide-react'
 import { isLocal, type TurnRequest } from '../../../core/contracts'
@@ -40,11 +40,17 @@ function Editor({id,data}:NodeProps<FloatingNode>) {
   function choose(provider:string,name:string) {
     c.drafts.update(id,{profileId:provider,model:name,tuning:org.promptTuning(provider,name),binding:w.catalogs[provider]?.scope})
   }
+  // A prompt can be placed while its connection is still being checked.
+  // Fill only an empty selection and keep existing model and key bindings.
+  useLayoutEffect(()=>{
+    if (p.kind==='chat' && !model && !changed && catalog?.models.length)
+      choose(profileId,org.preferred(c.chat,profileId) ?? org.initial(profileId))
+  },[p.kind,profileId,model,changed,catalog])
   const local:Workspace={...w,profileId,catalog,profile:w.profiles.find(p=>p.id===profileId),override:undefined,
     refreshing:w.refreshingIds.has(profileId),chooseConnection:provider=>{
       const name=org.preferred(c.chat,provider) ?? org.initial(provider)
       choose(provider,name)
-      if(!w.catalogs[provider]) void w.fetchModels(provider)
+      if(w.catalogs[provider]?.issue) void w.fetchModels(provider)
     }}
   const controls:Organization={...org,model,tuning,pickerScope:id,settingsScope:id,scopes:[id],
     ready:!!catalog?.profile.available && !!local.profile?.available && !!catalog.models.includes(model) &&
