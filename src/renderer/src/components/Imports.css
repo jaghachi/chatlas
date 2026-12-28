@@ -90,3 +90,5 @@
   .data-dialog header { flex-wrap:wrap; padding:10px; }
   .import-steps,.import-steps span { gap:5px; }
 }
+.transfer-steps { flex-wrap:wrap; font-size:13px; gap:8px 16px; }
+.import-wizard .import-details > .memory-form { padding-block:10px; border-bottom:var(--line); }

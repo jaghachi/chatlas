@@ -37,7 +37,9 @@ function NetworkView({view,pick}:{view:View;pick:(id:string)=>void}) {
   function tile(item:KnowledgeItem){
     const {source}=item
     return <button key={source.id} aria-pressed={source.id===selected} className="knowledge-node" onClick={()=>pick(source.id)}>
-      <strong>{source.entity||source.category||source.remoteId}</strong><span>{item.text}</span></button>
+      <strong>{source.entity||source.category||source.remoteId}</strong>
+      {source.branch&&<small>{source.branch==='main'?'Main reply':source.branch==='unranked'?'Alternative · no main selected':'Alternative reply'}</small>}
+      <span>{item.text}</span></button>
   }
   return <div className="mm-canvas">
     {center && links.length ? <div className="knowledge-graph">
@@ -66,6 +68,7 @@ export function KnowledgePanel(props:Props) {
   const sources=active.sources??[]
   const [choice,scope]=useState(map&&sources.length>1?'all':sources.find(s=>s.own)?.id??sources[0]?.id)
   const current=sources.find(s=>s.id===choice)
+  const hasHistory=l.transfers.status?.hasImports||l.transfers.status?.headline
   const personal=!!current?.personal
   const capabilities=current?.own?active.capabilities:personal?active.personalCapabilities:undefined
   const unsupported=(k:SearchMode)=>choice==='all'?!['list','hybrid','keyword'].includes(k):capabilities?.[requirements[k]]==='unavailable'
@@ -133,8 +136,11 @@ export function KnowledgePanel(props:Props) {
       <small>{s.provenance||s.remoteId} · revision {s.revision.slice(0,10)}</small>
       <div className="settings-actions">
         {s.origin && <button onClick={()=>{l.showMap(undefined);l.locate(s.origin!)}}>Open source</button>}
-        {s.counterpart && <button disabled={busy} onClick={()=>void browse({op:'exchange',pin:ref(item)})}>
-          {s.role==='assistant'?'View prompt':'View reply'}</button>}
+        {s.replies&&s.replies.length>1?s.replies.map((r,i)=><button key={r.remoteId} disabled={busy}
+          onClick={()=>void browse({op:'exchange',pin:ref(item),reply:r.remoteId})}>
+          {r.main?'View main reply':'View alternative '+(s.replies![0]?.main?i:i+1)}</button>):
+          s.counterpart&&<button disabled={busy} onClick={()=>void browse({op:'exchange',pin:ref(item)})}>
+            {s.role==='assistant'?'View prompt':'View reply'}</button>}
         <button disabled={busy||!pinned&&pins.length>=16} onClick={()=>pin(ref(item))}><Pin/>{pinned?'Unpin':'Pin for this turn'}</button>
         {s.object==='page' && <button disabled={busy} onClick={()=>void browse({op:'inspect',pin:ref(item)})}><FileText/>Inspect page</button>}
         {(s.entity||s.object==='page') && <button disabled={busy} onClick={()=>void browse({op:'related',pin:ref(item)},item)}><Network/>Relationships</button>}
@@ -203,7 +209,14 @@ export function KnowledgePanel(props:Props) {
       <div className="settings-actions"><button className="primary" disabled={busy} onClick={()=>void perform(confirm)}>Confirm change</button>
         <button onClick={()=>approve(undefined)}>Cancel</button></div>
     </div>}
-    {view && map?<div className="mm-body">
+    {hasHistory&&sources.length>0&&!busy&&!form&&!confirm&&(!view||view.input.op==='list'&&!view.data.items.length&&!view.data.notice)?
+      <div className={map?'mm-empty':'knowledge-details'}>
+        <BrainCircuit/>
+        {view&&<strong>No matching facts</strong>}
+        <p>Transferred chats are saved as pages. Use {capabilities?.embeddings==='unavailable'?'Page search':'Hybrid search'} or Keyword search to find them.
+          Active facts lists saved facts separately. No query is sent while you type.</p>
+        <button onClick={()=>{l.showMap(undefined);l.open('Transfers')}}>View transfers</button>
+      </div>:view && map?<div className="mm-body">
       <NetworkView view={view} pick={selected=>show({...view,selected})}/>
       <section className="mm-inspector" aria-label="Knowledge details">{selected && inspect(selected)}</section>
     </div>:view?<>{view.center && inspect(view.center)}

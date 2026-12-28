@@ -1,4 +1,7 @@
-import {useEffect,useMemo,useState} from 'react'
+import {accepted,transferProgress} from '../../../core/transfers'
+import {TransferSearch} from './TransferSearch'
+import {TransferTotals} from './TransferTotals'
+import {useEffect,useMemo,useRef,useState} from 'react'
 import type {ImportPreview,ProvisionApproval} from '../../../core/archives'
 import {issues} from '../../../core/contracts'
 import {publicIssue} from '../../../core/errors'
@@ -41,12 +44,16 @@ export function ImportProposal({preview,automatic,approval,authorize}:{
   const ready=!!(p?.active&&p.unlocked&&proposed)
   return <section className="import-section" aria-label="Proposed GBrain assignments">
     <h3>GBrain destinations</h3>
-    {targets.map(d=><div className="import-owner" key={d.project}><strong>{d.name}</strong>
-      <span>{destination(d,ready)}{d.automatic?' · recall already on':''}</span></div>)}
+    <p>Unassigned chats use Personal. Each named project needs its own source. Linking alone sends no messages.</p>
+    <details className="import-details" open={targets.length<=3}><summary>{targets.filter(d=>!d.global).length} named projects
+      {targets.some(d=>d.global)?' and Personal':''} · Review proposed destinations</summary>
+      {targets.map(d=><div className="import-owner" key={d.project}><strong>{d.name}</strong>
+        <span>{destination(d,ready)}{d.automatic?' · recall already on':''}</span></div>)}
+    </details>
     {!targets.length&&<p>No new destinations in this preview.</p>}
     {ready&&p?<label className="import-type"><input type="checkbox" checked={!!approval} onChange={e=>
       authorize(e.target.checked?{profile:p.id,stamp:config.stamp,confirmed:true}:undefined)}/>
-      <span>Authorize source creation after local import<small>{p.base} · Only listed, eligible projects. New sources start private with future capture off.</small></span>
+      <span>Authorize source creation after local import · {count(targets.filter(d=>d.status==='missing').length,'project')}<small>{p.base} · Only listed, eligible projects. New sources start private with future capture off.</small></span>
     </label>:proposed&&<p>Provisioning is unavailable. You can set it up after saving locally.</p>}
     <p>No messages will be sent until you review and approve the transfer.</p>
   </section>
@@ -95,6 +102,11 @@ export function ImportMemoryReview({operation,configure,library,finish}:{
   const [error,report]=useState('')
   const active=!!state?.activity
   const pending=!!state&&transferring(state)
+  const reviewRef=useRef<HTMLDivElement>(null)
+  const reviewId=!active&&state?.draft?.review
+  useEffect(()=>{
+    if(reviewId&&!library.review?.project)reviewRef.current?.scrollIntoView({block:'start'})
+  },[reviewId,library.review?.project])
   useEffect(()=>{
     if(busy)return
     let live=true
@@ -146,24 +158,51 @@ export function ImportMemoryReview({operation,configure,library,finish}:{
       {d.source&&inspecting===d.project&&<ImportVerification key={d.source.id} operation={operation} library={library}
         destination={d} title={title} disabled={busy||active} refresh={()=>void act({op:'status',operation,offset})}/>}
     </div>
+  const approved=state.runs.filter(r=>r.state!=='preview')
+  const needs=destinations.filter(d=>d.issue||!d.source||['locked','offline','denied'].includes(d.source.state))
+  const showSetup=active||!approved.length&&!state.draft
+  const linked=destinations.filter(d=>d.source).length
+  const reviewable=destinations.some(d=>d.source&&d.source.state!=='locked')
+  const stage=state.activity?.phase==='provisioning'?1:state.draft||state.activity?.phase==='preparing'?2:
+    approved.length?(pending||approved.some(r=>r.state==='paused')?3:4):1
+  const prepare=()=>void act({op:'prepare',operation,stamp})
   return <section className="import-section" aria-label="GBrain transfer">
-    <h3>GBrain transfer</h3>
-    <ImportSummary state={state} busy={busy} act={act}/>
+    {!state.progress.catchUp&&<div className="import-steps transfer-steps" aria-label="GBrain setup steps">
+      {['Save chats','Link projects','Review transfer','Transfer','Summary'].map((label,i)=>
+        <span key={label} aria-current={i===stage?'step':undefined}>{i+1}. {label}</span>)}
+    </div>}
+    <div className="import-heading"><h3>GBrain transfer</h3>
+      <small>{state.options.mode==='automatic'?'Automatic preparation':'Guided setup'} · {number(linked)} of {number(destinations.length)} linked</small></div>
+    <ImportSummary state={state}/>
+    {showSetup&&<SourceSetup state={state} busy={busy} act={act}/>}
+    {showSetup&&<SourceIssues state={state}/>}
     {state.issue&&<p role="alert" className="import-error">{issues[state.issue]}</p>}
     {error&&<p role="alert">{error}</p>}
+    {(!state.draft||state.draft.stale)&&!approved.length&&!!destinations.length&&<div className="import-next">
+      <div><strong>{state.draft?'Rebuild your preview':reviewable?'Next · Review messages':'Connect a destination'}</strong>
+        <p>{!reviewable?'Set up or unlock a source below. Unassigned chats use Personal.':
+          'Check access and preview eligible messages. Approve all ready destinations together. Blocked projects stay local.'}</p></div>
+      {reviewable||active?<button className="primary" disabled={busy||active} onClick={prepare}>
+        {state.draft?'Rebuild preview':'Prepare transfer preview'}</button>:
+        <button disabled={busy} onClick={()=>configure({project:destinations[0]?.project??library.active,
+          tab:destinations[0]?.status==='native'||destinations[0]?.status==='disabled'?'Preferences':'Connections'})}>Configure access</button>}
+    </div>}
+    {state.draft&&!active&&<div ref={reviewRef}>
+      <Outgoing key={state.draft.review} state={state} offset={offset} page={page} title={title} busy={busy} act={act}/>
+    </div>}
+    <TransferProgress state={state} busy={busy} act={act}/>
+    {!!approved.length&&!active&&!pending&&!state.draft&&<button disabled={busy} onClick={prepare}>Check this import again</button>}
+    {state.draft&&(!state.draft.stale||!!approved.length)&&<button disabled={busy||active} onClick={prepare}>Rebuild preview</button>}
+    {!showSetup&&<>
+      <SourceSetup state={state} busy={busy} act={act}/>
+      <SourceIssues state={state}/>
+    </>}
+    {!!needs.length&&<p><strong>{number(needs.length)} {needs.length===1?'needs':'need'} attention.</strong> {needs.slice(0,3).map(d=>d.name).join(', ')}{needs.length>3?' and '+(needs.length-3)+' more':''}. Review access below.</p>}
     {focused&&renderDestination(focused)}
     {!!others.length&&<details className="import-details" open={destinations.length<=3}>
       <summary>Review {otherLabel} individually</summary>
-      {others.map(renderDestination)}
+      {[...others].sort((a,b)=>+needs.includes(b)-+needs.includes(a)).map(renderDestination)}
     </details>}
-    <TransferProgress state={state} busy={busy} act={act}/>
-    <div className="import-next">
-      <div><strong>Review messages before sending</strong>
-        <p>Preview eligible messages and choose replies for branched chats. Only an approved transfer sends messages.</p></div>
-      <button disabled={busy||active} onClick={()=>void act({op:'prepare',operation,stamp})}>
-        {state.draft?'Rebuild transfer preview':'Prepare transfer preview'}</button>
-    </div>
-    {state.draft&&<Outgoing key={state.draft.review} state={state} offset={offset} page={page} title={title} busy={busy||active} act={act}/>}
     {!pending&&!active&&!state.runs.some(r=>r.state==='paused')&&<details className="import-details">
       <summary>Finish this review</summary>
       <p>Discard any unsent preview and close this reminder. Local chats and synchronized records stay available. You can still use Memory transfer in Settings.</p>
@@ -215,13 +254,19 @@ function SourceSetup({state,busy,act}:ReviewActions){
   </>
 }
 
-function ImportSummary({state,busy,act}:ReviewActions){
+function SourceIssues({state}:{state:ImportReview}){
+  const failures=new Map<NonNullable<ImportDestination['issue']>,number>()
+  for(const d of state.destinations)if(d.issue)failures.set(d.issue,(failures.get(d.issue)??0)+1)
+  if(state.activity?.phase==='provisioning')return null
+  return <>{[...failures].map(([issue,n])=><p key={issue} role="alert" className="import-error">
+    <strong>{count(n,'destination')} with errors.</strong> {issues[issue]}</p>)}</>
+}
+
+function ImportSummary({state}:{state:ImportReview}){
   const {destinations,progress}=state
   const approved=state.runs.filter(r=>r.state!=='preview')
   const jobs=(...keys:string[])=>approved.reduce((sum,r)=>sum+keys.reduce((n,k)=>n+(r.counts[k]??0),0),0)
-  const submitted=approved.reduce((n,r)=>n+(r.submitted??0),0)
-  const failures=new Map<NonNullable<ImportDestination['issue']>,number>()
-  for(const d of destinations)if(d.issue)failures.set(d.issue,(failures.get(d.issue)??0)+1)
+  const saved=approved.reduce((n,r)=>n+accepted(r.counts),0)
   const unresolved=destinations.filter(d=>d.issue||['missing','personal','blocked','unassigned'].includes(d.status))
     .reduce((sum,d)=>sum+(d.active??0),0)
   const paths=state.draft?.needed??destinations.reduce((n,d)=>{
@@ -229,18 +274,13 @@ function ImportSummary({state,busy,act}:ReviewActions){
     return n+(s?.skipped['Needs a completed path']??0)
   },0)
   const labels:[number,string][]=[
-    [progress.added+progress.updated,'Chats saved locally'],[destinations.filter(d=>!d.global&&d.source).length,'Projects with sources'],
-    [submitted,'Messages submitted'],[jobs('indexed'),'Confirmed indexed']
+    [progress.catchUp?progress.total:progress.added+progress.updated,progress.catchUp?'Imported chats':'Chats saved locally'],[destinations.filter(d=>!d.global&&d.source).length,'Projects with sources'],
+    [saved,'Messages accepted'],[jobs('indexed'),'Confirmed indexed']
   ]
   return <>
     <div className="import-counts">{labels.map(([n,label])=><div key={label}><strong>{number(n)}</strong><small>{label}</small></div>)}</div>
-    {!approved.length&&<p><strong>Transfer hasn’t started.</strong> Linking a source leaves your chats in Chatlas until you approve a transfer.</p>}
-    <SourceSetup state={state} busy={busy} act={act}/>
-    {state.activity?.phase!=='provisioning'&&[...failures].map(([issue,n])=><p key={issue} role="alert" className="import-error">
-      <strong>{count(n,'destination')} with errors.</strong> {issues[issue]}</p>)}
-    <p>{!!approved.length&&<>{number(jobs('pending','writing','verify'))} pending · {number(jobs('failed','conflict'))} failed or conflicted · </>}
-      {count(unresolved,'chat')} awaiting source access{(state.draft||!!paths)&&' · '+number(paths)+' needing path review'}</p>
-    {!!submitted&&!jobs('indexed')&&<small>GBrain hasn’t confirmed indexing for these messages. Use a paraphrased query to check retrieval.</small>}
+    {!approved.length&&!progress.catchUp&&<p><strong>{destinations.every(d=>d.source)?'Projects linked. No messages sent yet.':'Transfer hasn’t started.'}</strong> Chats stay local until you approve a preview.</p>}
+    {(unresolved>0||paths>0)&&<p>{count(unresolved,'chat')} awaiting source access{!!paths&&' · '+number(paths)+' needing path review'}</p>}
   </>
 }
 
@@ -248,7 +288,11 @@ function TransferProgress({state,busy,act}:ReviewActions){
   const runs=state.runs.filter(r=>r.state!=='preview')
   if(!runs.length)return null
   return <section className="import-section" aria-label="Transfer progress">
-    <p>Approved transfers run in the background while Chatlas is open. Committed means GBrain accepted the write. Embedding and indexing each require server confirmation.</p>
+    <TransferTotals progress={transferProgress(runs)}/>
+    {!transferring(state)&&<TransferSearch runs={runs.map(r=>({id:r.id,counts:r.counts,messages:r.summary.messages,
+      name:(state.destinations.find(d=>d.project===r.project)?.name??'Original location')+' · '+r.target}))}/>}
+    <p>Follow progress in the sidebar or the GBrain indicator while Chatlas is open.</p>
+    <details className="import-details" open={runs.length<=3}><summary>Transfer by destination ({runs.length})</summary>
     {runs.map(run=>{
       const d=state.destinations.find(d=>d.project===run.project)
       const counts=run.counts,n=(key:string)=>counts[key]??0
@@ -261,8 +305,8 @@ function TransferProgress({state,busy,act}:ReviewActions){
         void act({op:'control',operation:state.progress.operation,run:run.id,action,confirmed:true})
       return <article className="memory-form import-run" key={run.id}>
         <div className="import-heading"><strong>{d?.name??'Original location'} → {run.target}</strong><span>{label}</span></div>
-        <progress aria-label={'Transfer to '+run.target} max={run.summary.messages} value={Math.max(0,run.summary.messages-todo)}/>
-        <p>{n('pending')} pending · {n('writing')} uploading · {n('verify')} checking receipts · {n('committed')+n('embedded')+n('indexed')} committed · {n('embedded')} embedded only · {n('indexed')} indexed</p>
+        <progress aria-label={'Transfer to '+run.target} max={run.summary.messages} value={accepted(counts)}/>
+        <p>{n('pending')} pending · {n('writing')} uploading · {n('verify')} checking receipts · {accepted(counts)} accepted · {n('embedded')} embedded only · {n('indexed')} indexed</p>
         <p>{n('skipped')} skipped · {failed} failed or conflicted · {n('cancelled')} cancelled</p>
         {!!todo&&!available&&<p role="alert">The original source must be active and unlocked. Restore access or cancel remaining work and review a new destination.</p>}
         {run.problems?.map(p=><p key={p.issue}>{p.count} · {issues[p.issue]}</p>)}
@@ -274,7 +318,7 @@ function TransferProgress({state,busy,act}:ReviewActions){
             <button disabled={busy||!available} onClick={()=>control('retry')}>Retry failed records</button>}
         </div>
       </article>
-    })}
+    })}</details>
   </section>
 }
 
@@ -290,26 +334,39 @@ function Outgoing({state,title,busy,act,offset,page}:{
   const sum=(key:'eligible'|'users'|'assistants'|'bytes'|'unchanged'|'proposed'|'messages')=>
     previews.reduce((n,r)=>n+(r.summary[key]??0),0)
   const messages=sum('messages')
+  const ready=previews.filter(r=>r.summary.messages)
+  const attention=state.destinations.filter(d=>d.issue||!d.source).length
+  const targets=ready.map(r=>{
+    const d=state.destinations.find(d=>d.project===r.project)!
+    return <p key={r.id}>{d.global?'Personal · Unassigned':d.name} → {d.source?.sourceId} · {d.source?.endpoint} · {count(r.summary.messages,'message')}</p>
+  })
+  const skipped:Record<string,number>={}
+  for(const r of previews)for(const [key,n] of Object.entries(r.summary.skipped))skipped[key]=(skipped[key]??0)+n
+  const unresolved=state.destinations.some(d=>d.issue||!d.source)||!!state.progress.catchUp?.unmatched||Object.keys(skipped).length>0
   return <section className="import-section" aria-label="Outgoing messages">
     <div className="import-heading"><h3>Outgoing messages</h3>
       <small>Review expires {new Date(expires).toLocaleTimeString()}</small></div>
-    {!!total&&<>
-      <strong>{count(needed,'conversation')} {needed===1?'needs':'need'} a path</strong>
-      <p>Choose a completed reply for this transfer only, then rebuild. Unselected branches stay in Chatlas. The permanent main path will stay unchanged.</p>
-      {paths.map(({chat,project,chosen})=><PathChoice key={chat} project={project} chat={chat} title={title(chat)}
-        chosen={chosen} disabled={busy} pick={tip=>void act({op:'choose',operation,review,chat,tip:tip||null})}/>)}
-      {total>10&&<div className="settings-actions">
-        <button disabled={!offset||busy} onClick={()=>page(offset-10)}>Previous paths</button>
-        <button disabled={offset+10>=total||busy} onClick={()=>page(offset+10)}>Next paths</button>
-      </div>}
-    </>}
     {stale?<p role="alert">This review changed or expired. Rebuild the preview before sending.</p>:<>
       <div className="import-counts">
         {[[number(sum('eligible')),'Eligible chats'],[number(sum('users')),'User messages'],
           [number(sum('assistants')),'Assistant replies'],[bytes(sum('bytes')),'Estimated data']].map(([n,label])=>
             <div key={label}><strong>{n}</strong><small>{label}</small></div>)}
       </div>
-      <p>{number(sum('unchanged'))} already synchronized · {number(sum('proposed'))} completed single paths proposed · {number(state.progress.omitted)} in Recovery</p>
+      <strong>Review {count(ready.length,'ready destination')} · {count(messages,'message')}
+        {attention>0&&' · '+count(attention,'destination')+' kept local'}</strong>
+      <p>{number(sum('unchanged'))} already synchronized · {state.options.allBranches?'All eligible completed branches':
+        number(sum('proposed'))+' completed single paths proposed'} · {number(state.progress.omitted)} in Recovery</p>
+      {Object.entries(skipped).length>0&&<p>Excluded · {Object.entries(skipped).map(([why,n])=>number(n)+' '+why).join(' · ')}</p>}
+      {messages?<>{targets.length===1?targets[0]:
+        <details className="import-details"><summary>Review destinations ({targets.length})</summary>{targets}</details>}
+        <label className="import-type"><input type="checkbox" checked={approved} disabled={busy}
+        onChange={e=>approve(e.target.checked)}/><span>I approve sending these {number(messages)} messages to the listed sources
+          <small>Assistant responses are quoted, unverified evidence. No facts are extracted. Chatlas Native memories stay local.</small></span></label>
+        <button className="primary" disabled={!approved||busy} onClick={()=>void act({op:'start',review,operation,stamp:state.stamp,confirmed:true})}>
+          Start transfer</button></>:<p role="status">{state.progress.catchUp&&!unresolved?'No missing messages found.':
+            'No eligible new messages for verified destinations. Nothing will be sent.'}
+            {unresolved&&' Review the exclusions or source access before considering this complete.'}</p>}
+      <details className="import-details" open={previews.length<=3}><summary>Destinations and outgoing records ({previews.length})</summary>
       {previews.map(run=>{
         const d=state.destinations.find(d=>d.project===run.project)
         const s=run.summary
@@ -322,11 +379,17 @@ function Outgoing({state,title,busy,act,offset,page}:{
             title={title} busy={busy} run={run.id}/>}
         </div>
       })}
-      {messages?<><label className="import-type"><input type="checkbox" checked={approved} disabled={busy}
-        onChange={e=>approve(e.target.checked)}/><span>I approve sending these {number(messages)} messages to the listed sources
-          <small>Assistant responses are quoted, unverified evidence. No facts are extracted. Chatlas Native memories stay local.</small></span></label>
-        <button className="primary" disabled={!approved||busy} onClick={()=>void act({op:'start',review,operation,stamp:state.stamp,confirmed:true})}>
-          Start background transfer</button></>:<p>No eligible new messages for verified destinations. Nothing will be sent.</p>}
+      </details>
+    </>}
+    {!!total&&<>
+      <strong>{count(needed,'conversation')} {needed===1?'needs':'need'} a path</strong>
+      <p>Choose a completed reply for this transfer only, then rebuild. Unselected branches stay in Chatlas. The permanent main path will stay unchanged.</p>
+      {paths.map(({chat,project,chosen})=><PathChoice key={chat} project={project} chat={chat} title={title(chat)}
+        chosen={chosen} disabled={busy} pick={tip=>void act({op:'choose',operation,review,chat,tip:tip||null})}/>)}
+      {total>10&&<div className="settings-actions">
+        <button disabled={!offset||busy} onClick={()=>page(offset-10)}>Previous paths</button>
+        <button disabled={offset+10>=total||busy} onClick={()=>page(offset+10)}>Next paths</button>
+      </div>}
     </>}
   </section>
 }

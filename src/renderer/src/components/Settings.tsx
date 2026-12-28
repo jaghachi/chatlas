@@ -270,7 +270,7 @@ export function Settings({ workspace, org, close, data, tools, library, memory, 
           </button>
         </div>}
         {page === 'Connections' && <Connections workspace={workspace} run={run} manage={navigate} accounts={setAccounts}/>}
-        {memoryOwner !== undefined && <MemorySettings library={library} manage={page === 'GBrain' ? memoryOwner : undefined}
+        {memoryOwner !== undefined && <MemorySettings library={library} leave={close} manage={page === 'GBrain' ? memoryOwner : undefined}
           inactive={page === 'Connections'}
           connections={project => navigate('GBrain', project)}/>}
         {page === 'Models' && <Models workspace={workspace} org={org}/>}
@@ -287,7 +287,7 @@ export function Settings({ workspace, org, close, data, tools, library, memory, 
     {accounts && <ConnectionsDialog initial={accounts} workspace={workspace} close={() => {setAccounts(undefined); preferences.refresh()}}
       onUse={id => workspace.chooseConnection(id, true)}/>}
     <footer><span>{workspace.issue === 'storage' ? issues.storage :
-      tab === 'Memory' ? 'Apply changes to save them for this workspace.' :
+      tab === 'Memory' ? 'Done closes Settings. Approved transfers continue while Chatlas is open.' :
       tab === 'Tools' ? 'Manage accounts, services and MCP connections in Connections.' :
       tab === 'Connections' ? 'Chatlas checks saved model connections automatically without sending prompts.' :
       tab === 'Hub' ? 'Manage desktop access in Connections.' : 'Changes save automatically on this device.'}</span>

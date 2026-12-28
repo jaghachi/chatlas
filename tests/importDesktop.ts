@@ -30,6 +30,7 @@ test('Import wizard · folder, project selection, Recovery, expandable history a
   }
   try {
     await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},source)
+    if(!await page.locator('.sidebar').isVisible())await button(page,'Toggle conversations').click()
     await button(page,'Import conversations').click()
     await page.getByRole('button',{name:/Extracted folder/}).click()
     await shot('source')
@@ -46,8 +47,10 @@ test('Import wizard · folder, project selection, Recovery, expandable history a
     const transfer=page.getByLabel('Transfer imported conversations to GBrain')
     assert.equal(await transfer.isChecked(),false)
     await transfer.check()
-    for(const name of ['Include eligible user messages','Include eligible assistant responses','Propose completed single paths'])
+    for(const name of ['Include eligible user messages','Include eligible assistant responses','Include all completed branches'])
       assert.equal(await page.getByLabel(name).isChecked(),true)
+    assert.equal(await page.getByRole('button',{name:/Automatic preparation/}).getAttribute('aria-pressed'),'true')
+    await page.getByRole('button',{name:/Guided setup/}).click()
     assert.equal(await page.getByLabel('Automatically create missing GBrain project sources').isChecked(),false)
     await button(page,'Configure GBrain and provisioning').click()
     await page.getByText('GBrain connections',{exact:true}).waitFor()
@@ -120,6 +123,7 @@ test('Project name suggestions · check the titles, accept a hint, edit and revi
   const {app,page,db}=session
   try {
     await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},file)
+    if(!await page.locator('.sidebar').isVisible())await button(page,'Toggle conversations').click()
     await button(page,'Import conversations').click()
     await button(page,'Choose files and preview').click()
     const suggestions=page.getByRole('checkbox',{name:/Use suggested names/})
@@ -204,6 +208,7 @@ test('Large import sidebar reaches the last chat and keeps search and archive fi
   const {app,page}=session
   try {
     await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},file)
+    if(!await page.locator('.sidebar').isVisible())await button(page,'Toggle conversations').click()
     await button(page,'Import conversations').click()
     await button(page,'Choose files and preview').click()
     await button(page,'Review import').click()
@@ -248,6 +253,7 @@ test('Guided JSON import · verify reading order, choose auto organization and j
   const {app,page,db}=session
   try {
     await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},file)
+    if(!await page.locator('.sidebar').isVisible())await button(page,'Toggle conversations').click()
     await button(page,'Import conversations').click()
     await button(page,'Choose files and preview').click()
     await page.getByLabel('Source name').fill('Example service')
@@ -282,7 +288,7 @@ test('Unified import · review exact messages, verify a known page and inspect r
     a:{parent:'q',message:{author:{role:'assistant'},content:{parts:['The planter is on the western balcony.']}}}
   }}]))
   writeFileSync(secret,server.secret+'\r\n')
-  const model=await stub(t)
+  const model=await stub(t,0)
   const {app,page,close,rows}=await desktop(dir)
   const pick=(path:string)=>app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},path)
   const panel=page.locator('.import-wizard')
@@ -291,6 +297,7 @@ test('Unified import · review exact messages, verify a known page and inspect r
     page.setDefaultTimeout(10000)
     await page.getByRole('meter').waitFor()
     await pick(file)
+    if(!await page.locator('.sidebar').isVisible())await button(page,'Toggle conversations').click()
     await button(page,'Import conversations').click()
     await button(page,'Choose files and preview').click()
     await page.getByLabel('Transfer imported conversations to GBrain').check()
@@ -312,14 +319,14 @@ test('Unified import · review exact messages, verify a known page and inspect r
     await button(page,'Review import').click()
     await panel.getByLabel('Proposed GBrain assignments').getByText(/Personal · personal/).waitFor()
     await button(page,'Apply import').click()
-    await action('Prepare transfer preview').click()
+    await panel.getByText('Projects linked. No messages sent yet.').waitFor()
     await action('Inspect outgoing records').click()
     await panel.locator('.memory-records summary').last().click()
     await panel.getByText(/Unverified assistant response/).waitFor()
     assert.equal(server.pages.size,0)
-    assert.equal(await action('Start background transfer').isDisabled(),true)
+    assert.equal(await action('Start transfer').isDisabled(),true)
     await panel.getByLabel(/I approve sending these 2 messages/).check()
-    await action('Start background transfer').click()
+    await action('Start transfer').click()
     await panel.getByText('Completed',{exact:true}).waitFor({timeout:18000})
     assert.equal(server.pages.size,2)
     assert.equal(server.facts.size,0)
@@ -344,6 +351,7 @@ test('Unified import · review exact messages, verify a known page and inspect r
     assert.equal(model.requests.length,0)
     assert.equal(rows().length,2)
     await action('Search GBrain knowledge').click()
+    await page.getByText(/Transferred chats are saved as pages/).waitFor()
     await page.getByLabel('GBrain search type').selectOption('hybrid')
     await page.getByLabel('Search GBrain',{exact:true}).fill('violets')
     await page.locator('.knowledge-search').getByRole('button',{name:'Search',exact:true}).click()
@@ -363,10 +371,14 @@ async function failedProjectImport(t:TestContext,data:unknown[]){
   const pick=(path:string)=>app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},path)
   async function choose(){
     await pick(file)
+    if(!await page.locator('.sidebar').isVisible())await button(page,'Toggle conversations').click()
     await button(page,'Import conversations').click()
     await button(page,'Choose files and preview').click()
     await page.getByRole('button',{name:/Separate Chatlas projects/}).click()
     await page.getByLabel('Transfer imported conversations to GBrain').check()
+    await page.getByRole('button',{name:/Guided setup/}).click()
+    // Retain the previous single-path scenario for archives already in review.
+    await page.getByLabel('Include all completed branches').uncheck()
     await page.getByLabel('Automatically create missing GBrain project sources').check()
   }
   try{
@@ -511,6 +523,38 @@ test('Projects show failed setup separately from missing sources and stay access
     await button(page,'GBrain for Unassigned · Linked · 0 sent').waitFor()
     await button(page,'GBrain for Sample project 48 · Needs setup').waitFor()
     assert.equal(fixture.calls.length,97)
+
+    // A fresh catch-up can now include the branched project that was
+    // ineligible under the older single-path approval.
+    await button(page,'GBrain for Sample project 48 · Needs setup').click()
+    await button(page,'Transfer missing messages').click()
+    await panel.getByText(/Review 48 ready destinations/).waitFor({timeout:30000})
+    assert.equal(await button(page,'Start transfer').count(),1)
+    assert.equal(await button(page,'Inspect paths').count(),0)
+    const finalSource=server.peer('sample-48')
+    fixture.projects.set(id(48),{source:'sample-48',token:finalSource.secret,status:0})
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setSize(840,600))
+    await button(page,'Set up source').click()
+    await panel.getByText(/Review 49 ready destinations/).waitFor({timeout:30000})
+    const start=button(page,'Start transfer')
+    assert.equal(await start.count(),1)
+    assert.equal(await start.isDisabled(),true)
+    const visible=await start.evaluate(el=>{
+      const r=el.getBoundingClientRect(),pane=el.closest('.import-wizard')!.getBoundingClientRect()
+      return r.top>=pane.top&&r.bottom<=pane.bottom
+    })
+    assert.ok(visible)
+    assert.equal(server.calls.filter(c=>c.name==='put_page').length,0)
+    await panel.getByLabel(/I approve sending these 99 messages/).check()
+    if(process.env.CHATLAS_IMPORT_SHOTS)await page.screenshot({path:join(process.env.CHATLAS_IMPORT_SHOTS,'all-destinations.png'),animations:'disabled'})
+    await start.click()
+    await button(page,'View transfers').click()
+    await panel.getByText(/Missing messages · 49 destinations/).waitFor()
+    await panel.getByText(/GBrain accepted 99 of 99 messages/).waitFor({timeout:45000})
+    assert.equal(server.pages.size,2)
+    assert.equal(finalSource.pages.size,3)
+    assert.equal(server.calls.filter(c=>c.name==='put_page').length,99)
+    assert.equal(db.prepare("SELECT count(DISTINCT connection) n FROM memory_projections").get()!.n,49)
   }finally{await close()}
 })
 
@@ -537,17 +581,18 @@ test('Unified project import · verify provisioning, recover the pending review 
     await button(page,'Done').click()
     await button(page,'GBrain for Orchard · Linked · 0 sent').waitFor()
     await button(page,'Open project Unassigned').click()
-    await page.locator('.sidebar-import').filter({hasText:/0 submitted/}).click()
-    await panel.getByText(/Transfer hasn’t started/).waitFor()
+    await page.locator('.sidebar-import').filter({hasText:/0 accepted/}).click()
+    await panel.getByText('Projects linked. No messages sent yet.').waitFor()
     await button(page,'Done').click()
+    if(!await page.locator('.sidebar').isVisible())await button(page,'Toggle conversations').click()
     await button(page,'Import conversations').click()
     await page.getByRole('button',{name:/Continue GBrain review/}).click()
     await button(page,'Prepare transfer preview').click()
     await panel.getByLabel(/I approve sending these 2 messages/).check()
-    await button(page,'Start background transfer').click()
+    await button(page,'Start transfer').click()
     await button(page,'Done').click()
     await t.waitFor(()=>assert.equal(peer.pages.size,2),{timeout:15000})
-    await button(page,'GBrain for Orchard · 2 submitted').waitFor()
+    await button(page,'GBrain for Orchard · 2 accepted').waitFor()
     await choose()
     await button(page,'Review import').click()
     await button(page,'Apply import').click()
@@ -560,4 +605,156 @@ test('Unified project import · verify provisioning, recover the pending review 
     assert.equal(db.prepare('SELECT count(*) n FROM conversations WHERE source IS NOT NULL').get()!.n,1)
     assert.equal(db.prepare('SELECT count(*) n FROM memory_sync_jobs').get()!.n,2)
   }finally{await close()}
+})
+
+test('Earlier approvals stay separate without pushing catch-up below a long list of projects',{timeout:60000},async t=>{
+  const dir=temporaryProfile(t),server=await simulatedMemory(t,'personal')
+  await stub(t,0)
+  const {SQLiteStore}=await import('../src/main/storage')
+  const {Archives}=await import('../src/main/storage/archives')
+  const {Vault}=await import('../src/main/credentials/vault')
+  const {MemoryService}=await import('../src/main/memory/service')
+  const {unassigned}=await import('../src/core/library')
+  const store=new SQLiteStore(join(dir,'chatvas.sqlite'))
+  const service=new MemoryService(store,Vault.sessionOnly(''),false)
+  try{
+    const personal=await server.connect(service,'personal')
+    await service.admin({op:'defaults',settings:{...defaults,provider:'gbrain',policy:{...initialPolicy,server:personal,personal}},confirmed:true})
+    const file=join(dir,'earlier.json')
+    writeFileSync(file,JSON.stringify(Array.from({length:49},(_,i)=>({id:'previous'+i,title:'Previous chat '+i,mapping:{
+      q:{parent:null,message:{author:{role:'user'},content:{parts:['Question '+i]}}},
+      a:{parent:'q',message:{author:{role:'assistant'},content:{parts:['Answer '+i]}}}
+    }}))))
+    const api=new Archives(store)
+    const plan=await api.preview([file],{alias:'earlier',projectId:unassigned,linkLegacy:false,restore:false,content:['text']})
+    assert.equal(api.apply(plan.stamp,true,100).added,49)
+    for(const {id} of store.library.db.prepare('SELECT id FROM conversations WHERE source IS NOT NULL').all()){
+      const run=await service.history.analyze({project:unassigned,chats:[String(id)],paths:{},messages:true,assistants:true,
+        unambiguous:true,memories:false,summaries:false})
+      service.history.changeRuns([run.id],'start')
+      service.history.changeRuns([run.id],'pause')
+    }
+    // Older Settings approvals lack a shared batch ID, even on the same source.
+    store.library.db.exec("UPDATE memory_sync_runs SET summary=json_remove(summary,'$.batchId','$.approvedAt')")
+  }finally{service.close();store.close()}
+  const requests=server.state.requests
+  const {app,page,close}=await desktop(dir)
+  try{
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setContentSize(840,580))
+    if(!await page.locator('.sidebar').isVisible())await button(page,'Toggle conversations').click()
+    await page.locator('.sidebar-transfer').click()
+    const panel=page.locator('.transfer-center')
+    await panel.getByText('All ongoing transfers (49)').waitFor()
+    await panel.getByText(/GBrain accepted 0 of 98 messages/).waitFor()
+    const rows=panel.getByRole('region',{name:'Ongoing transfers'}).locator('.transfer-row')
+    assert.equal(await rows.count(),49)
+    const check=button(page,'Transfer missing messages')
+    assert.ok(await check.evaluate(el=>{
+      const r=el.getBoundingClientRect(),pane=el.closest('.transfer-center')!.getBoundingClientRect()
+      return r.top>=pane.top&&r.bottom<=pane.bottom
+    }))
+    if(process.env.CHATLAS_IMPORT_SHOTS)await page.screenshot({path:join(process.env.CHATLAS_IMPORT_SHOTS,'previous-transfers.png'),animations:'disabled'})
+    const row=rows.first()
+    await row.locator('summary').first().press('Enter')
+    await row.getByText(/GBrain accepted 0 of 2 messages/).waitFor()
+    assert.equal(await panel.locator('.transfer-batch').count(),1)
+    assert.equal(server.state.requests,requests)
+  }finally{await close()}
+})
+
+test('Missing messages · closed import, all branches, one approval, progress and optional search at narrow width',{timeout:100000},async t=>{
+  const dir=temporaryProfile(t),server=await simulatedMemory(t,'personal')
+  await stub(t,0)
+  const file=join(dir,'previous.json')
+  const entry=(role:string,parent:string|null,text:string,status?:string)=>({parent,message:{author:{role},content:{parts:[text]},status}})
+  writeFileSync(file,JSON.stringify([{id:'previous',title:'Ceramic pots',mapping:{
+    q:entry('user',null,'Where should the pots go?'),a:entry('assistant','q','In the greenhouse.'),
+    b:entry('assistant','q','On the porch.'),f:entry('user','b','How much water?'),p:entry('assistant','f','Incomplete','in_progress')
+  }}]))
+  const {app,page,close,db}=await desktop(dir)
+  const shot=async(name:string)=>{
+    if(process.env.CHATLAS_IMPORT_SHOTS)await page.screenshot({path:join(process.env.CHATLAS_IMPORT_SHOTS,name+'.png'),scale:'css',animations:'disabled'})
+  }
+  const panel=page.locator('.import-wizard')
+  try{
+    await app.evaluate(({BrowserWindow,dialog},path)=>{
+      BrowserWindow.getAllWindows()[0]!.setContentSize(840,600)
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})
+    },file)
+    assert.ok(await page.evaluate(async({connection,secret,defaults,initialPolicy})=>{
+      const grant=await window.chatlas.memoryAdmin({op:'connect',connection,secret,confirmed:true})
+      if(!grant.ok)return false
+      const personal=grant.value.connections[0]!.id
+      return (await window.chatlas.memoryAdmin({op:'defaults',confirmed:true,settings:{...defaults,provider:'gbrain',
+        automatic:false,policy:{...initialPolicy,personal,server:personal}}})).ok
+    },{connection:server.connection('personal'),secret:server.secret,defaults,initialPolicy}))
+    if(!await page.locator('.sidebar').isVisible())await button(page,'Toggle conversations').click()
+    await button(page,'Import conversations').click()
+    await button(page,'Choose files and preview').click()
+    await button(page,'Review import').click()
+    await button(page,'Apply import').click()
+    await panel.getByText('Import complete',{exact:true}).waitFor()
+    assert.equal(db.prepare("SELECT count(*) n FROM import_operations WHERE state='closed'").get()!.n,1)
+    await button(page,'Done').click()
+    await button(page,'Settings').click()
+    await page.locator('dialog.preferences').getByRole('button',{name:'Memory',exact:true}).click()
+    await button(page,'Transfer').click()
+    await button(page,'Transfer missing messages').click()
+    await panel.getByText(/Review 1 ready destination/).waitFor()
+    await panel.getByLabel(/I approve sending these 3 messages/).check()
+    assert.equal(server.pages.size,0)
+    assert.equal(await panel.getByRole('button',{name:'Inspect paths'}).count(),0)
+    await button(page,'Start transfer').focus()
+    await shot('missing-approval')
+    assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth))
+    const hold=Promise.withResolvers<void>()
+    server.state.delayOp='put_page'
+    server.state.delay=hold.promise
+    try{
+      await page.keyboard.press('Enter')
+      await panel.getByText(/GBrain accepted 0 of 3/).waitFor()
+      await button(page,'Done').click()
+      await page.locator('.sidebar-transfer').getByText('0 of 3 accepted').waitFor()
+      await shot('transfer-live')
+      await button(page,'Toggle conversations').click()
+      await page.locator('.transfer-chip').click()
+      await panel.getByText(/GBrain accepted 0 of 3/).waitFor()
+      await shot('transfer-details')
+    }finally{hold.resolve()}
+    await panel.getByText(/Transfer complete · 100%/).waitFor({timeout:22000})
+    await panel.getByText(/Indexing unconfirmed/).waitFor()
+    assert.equal(server.pages.size,3)
+    await shot('transfer-summary')
+    const before=server.state.requests
+    await button(page,'Test search').click()
+    await panel.getByLabel('Accepted message').waitFor()
+    await button(page,'Done').click()
+    assert.equal(server.state.requests,before)
+    await page.locator('.transfer-chip').click()
+    await button(page,'Test search').click()
+    await panel.getByLabel('Accepted message').waitFor()
+    const id=await panel.getByLabel('Accepted message').inputValue()
+    server.state.semanticPage=String(db.prepare('SELECT remoteId FROM memory_projections WHERE localId=(SELECT localId FROM memory_sync_jobs WHERE id=?)').get(id)!.remoteId)
+    await panel.getByLabel('Paraphrased question').fill('Any suggested location for the planters?')
+    await shot('transfer-test')
+    await button(page,'Run read-only check').click()
+    await panel.getByText(/Semantic search found this sample first/).waitFor()
+    await panel.getByText(/Indexing unconfirmed/).waitFor()
+    assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth))
+    await button(page,'Transfer missing messages').click()
+    await panel.getByText(/No eligible new messages/).waitFor()
+    await panel.getByText(/3 already synchronized/).waitFor()
+    assert.equal(server.calls.filter(c=>c.name==='put_page').length,3)
+    assert.equal(server.calls.filter(c=>c.name==='query').length,1)
+    await button(page,'Done').click()
+    const reads=server.state.requests
+    await button(page,'Memory map').click()
+    const knowledge=page.locator('.knowledge-map')
+    await knowledge.getByText(/Transferred chats are saved as pages/).waitFor()
+    await shot('knowledge-transfers')
+    await knowledge.getByRole('button',{name:'View transfers'}).click()
+    await panel.getByText(/GBrain accepted 3 of 3/).waitFor()
+    assert.equal(server.state.requests,reads)
+  }catch(e){await shot('missing-failure');throw e}
+  finally{await close()}
 })

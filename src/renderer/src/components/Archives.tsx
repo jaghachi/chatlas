@@ -9,6 +9,7 @@ import { bytes,ContentPicker,count,ImportCounts,MappingEditor,number,ProjectPick
 import './Imports.css'
 import {ImportProposal,ImportMemoryReview,ContinueImport} from './ImportReview'
 import type {ImportMemoryOptions,ProvisionApproval} from '../../../core/archives'
+import {MissingMessages} from './MissingMessages'
 import {ImportMemoryChoices} from './ImportMemoryOptions'
 import {MemorySettings,type MemoryTarget} from './MemorySettings'
 
@@ -51,7 +52,7 @@ function PreviewDetails({plan}:{plan:ImportPreview}) {
         {sample.items.map((item,n)=><p key={n}>{n+1} · {item.role} · {item.reason??(item.parent?'after '+item.parent:'opening')} · {item.text}</p>)}
       </article>)}
     </details>}
-    <p>Imported history stays out of automatic recall until you designate a main path.
+    <p>Chatlas Native uses the main path for automatic chat recall. GBrain can recall approved branch evidence when recall is enabled.
       A cancelled import keeps completed batches. Select the same source and alias to resume.</p>
   </>
 }
@@ -190,9 +191,9 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
       connections={project=>configure({tab:'Connections',project})}/>
   </div><footer className="import-footer"><button className="primary" onClick={()=>configure(undefined)}>Return to import</button></footer></>
   return <><div ref={body} className="work-body import-wizard">
-    <div className="import-steps" aria-label="Import steps">{(['source','choose','review','done'] as Step[]).map((s,i)=>
+    {!(done&&memory&&(memory.users||memory.assistants))&&<div className="import-steps" aria-label="Import steps">{(['source','choose','review','done'] as Step[]).map((s,i)=>
       <span key={s} aria-current={s===step||((step==='map'||step==='reader')&&s==='choose')?'step':undefined}>
-        {i>0&&<ChevronRight/>}{['Source','Options','Review','Complete'][i]}</span>)}</div>
+        {i>0&&<ChevronRight/>}{['Source','Options','Review',memory?'Save chats':'Complete'][i]}</span>)}</div>}
     {busy?<section className="import-status" role="status">
       <h3>{status}</h3>
       <progress max={total||1} value={total?processed:undefined}/>
@@ -203,6 +204,7 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
     </section>:step==='source'?<>
       <div><h2>Bring your conversations into Chatlas</h2>
         <p>Preview a ChatGPT export, a Chatlas archive or another JSON history. Large ZIPs don’t need splitting.</p></div>
+      {l.transfers.status?.hasImports&&<MissingMessages library={l}/>}
       <ContinueImport open={state=>{update(state.progress);chooseMemory(state.options);move('done')}}/>
       <div className="import-options">
         <button aria-pressed={!options.folder} onClick={()=>patch({folder:false})}><FileArchive/>
@@ -225,9 +227,13 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
       </details>
       <p className="import-local"><ShieldCheck/> Files stay on this device. Nothing is saved to the library until you apply the import.</p>
     </>:done&&progress?<><section className="import-section">
-        <div className="import-heading"><h2><CheckCircle2/> {memory?'Local import complete':'Import complete'}</h2><span>Receipt {progress.batch.slice(0,12)}</span></div>
-        <p>{count(progress.added,'chat')} added · {number(progress.updated)} updated · {number(progress.skipped)} skipped.</p>
-        {preview&&<><p>{count(preview.archivedChats,'chat')} marked archived in the source. {count(progress.omitted,'individual message')} in Recovery.</p>
+        {progress.catchUp?<><div className="import-heading"><h2>Transfer missing messages</h2>
+          <span>{count(progress.catchUp.imports,'completed import')}</span></div>
+          <p>Reviewing {count(progress.total,'chat')} for eligible user messages and quoted replies on all completed branches. No new import or changes to future capture.</p>
+          {!!progress.catchUp.unmatched&&<p role="status">{number(progress.catchUp.unmatched)} older messages couldn’t be matched to an import. They stay local.</p>}
+        </>:<><div className="import-heading"><h2><CheckCircle2/> {memory?'Local import complete':'Import complete'}</h2><span>Receipt {progress.batch.slice(0,12)}</span></div>
+        <p>{count(progress.added,'chat')} added · {number(progress.updated)} updated · {number(progress.skipped)} skipped.</p></>}
+        {preview&&<details className="import-details" open={!memory}><summary>Local import details</summary><p>{count(preview.archivedChats,'chat')} marked archived in the source. {count(progress.omitted,'individual message')} in Recovery.</p>
         <p>{count(preview.readable,'new readable message')} · {count(preview.files,'verified file')} · {count(preview.unavailable,'missing reference')} · {number(preview.unverified)} unverified.</p>
         {!!newProjects&&<p>Open {count(newProjects,'new project')} under <strong>Projects</strong> in the sidebar. Each project has its own chat list.</p>}
         {!!newFolders&&<p>Find {count(newFolders,'new folder')} under <strong>Folders</strong> in {destination}.</p>}
@@ -239,10 +245,11 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
           if(target){l.close();void l.workspace.open(target.id)}
           else void l.switchProject(d.projectId)
         }}>{d.name} · {count(d.count,'chat')}<ChevronRight/></button>)}
-        </div></details>}</>}
+        </div></details>}</details>}
       </section>
         {memory&&(memory.users||memory.assistants)&&<ImportMemoryReview operation={progress.operation} configure={configure}
-          library={l} finish={()=>chooseMemory(undefined)}/>}
+          library={l} finish={()=>{if(progress.catchUp)l.open('Transfers');else chooseMemory(undefined)}}/>}
+        {!progress.catchUp&&l.transfers.status?.hasImports&&<MissingMessages library={l}/>}
       </>:preview&&<>
         <div className="import-heading"><h2>{step==='review'?'Review import':preview.provider}</h2>
           <span>{preview.parts} {preview.parts===1?'part':'parts'} · {destination}</span></div>
@@ -279,9 +286,10 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
     </>}
     {error&&<p role="alert">{error}</p>}
   </div><footer className="import-footer">
-    {done?<><button onClick={()=>void reset()}>Import another</button>
+    {done?<>{!progress?.catchUp&&<button onClick={()=>void reset()}>Import another</button>}
       {!!progress?.omitted&&<button onClick={()=>l.open('Archive')}>Open Recovery</button>}
-      <button className="primary" onClick={l.close}>Done</button></>:<>
+      {memory&&<button onClick={()=>l.open('Transfers')}>View transfers</button>}
+      <button className={memory?undefined:'primary'} onClick={l.close}>Done</button></>:<>
       {(busy||preview)&&<button onClick={()=>void reset()}>{busy?'Cancel import':'Start over'}</button>}
       {!busy&&step==='review'&&!preview?.portable&&<button onClick={()=>{authorize(undefined);patch({resume:undefined});move('choose')}}>Change choices</button>}
       <button className="primary" disabled={busy||!!preview?.problems?.length||!options.alias.trim()||

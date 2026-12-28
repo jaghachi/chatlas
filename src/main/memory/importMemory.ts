@@ -7,8 +7,8 @@ import type {ProvisionApproval} from '../../core/archives'
 import {importBinding,importDestinations,importMemoryAction,type importTargets,type ImportMemoryAction,type ImportReview} from '../../core/importMemory'
 import {policyModel} from '../../core/memoryPolicy'
 import {fingerprint} from '../storage/library'
-import {importChats,importOperation,importProjects} from '../storage/importScope'
-import {eligibleImport,importPath,syncRuns,type HistoryMigration} from './migration'
+import {importChats,importOperation,importProjects,missingReview} from '../storage/importScope'
+import {eligibleImport,emptyDestination,importPath,syncRuns,type HistoryMigration} from './migration'
 import type {MemorySettingsStore} from './settings'
 
 type Config=ReturnType<MemorySettingsStore['info']>
@@ -72,16 +72,34 @@ export class ImportMemory {
     const setup=this.setups.get(operation)
     const scan=activity?.phase==='preparing'&&this.history.progress
     const runs=syncRuns(this.db,operation).filter(r=>r.state!=='preview'||draft?.review===r.summary.review)
+    const changed=runs.some(r=>r.state==='preview'&&r.summary.messages&&
+      (r.counts.preview!==r.summary.messages||!this.settings.usable(r.connection)))
     return {progress,options,activity:activity&&{...activity,...(scan&&{scanned:scan.scanned})},
       destinations,profile:profile(config),stamp,issue:this.errors.get(operation),setup:setup&&{...setup},
       runs:runs.map(r=>({...r,target:config.connections.find(c=>c.id===r.connection)?.sourceId})),
       draft:draft&&{review:draft.review,expires:draft.expires,total:draft.paths.size,
         needed:[...draft.paths.keys()].filter(chat=>!choices?.has(chat)).length,
-        stale:draft.dirty||stamp!==draft.stamp||Date.now()>=draft.expires,
+        stale:changed||draft.dirty||stamp!==draft.stamp||Date.now()>=draft.expires,
         paths:[...draft.paths].slice(offset,offset+10).map(([chat,project])=>({chat,project,chosen:choices?.get(chat)}))}}
   }
   async handle(action:ImportMemoryAction):Promise<ImportReview|null>{
     check(!this.closed&&importMemoryAction.safeParse(action).success)
+    if(action.op==='missing'){
+      check(!this.preparing&&!this.history.progress,'busy')
+      const previous=this.db.prepare(`SELECT id FROM import_operations o WHERE state='review'
+        AND json_extract(memoryOptions,'$.catchUp') AND NOT EXISTS(
+          SELECT 1 FROM memory_sync_runs r WHERE json_extract(r.summary,'$.importId')=o.id AND r.state!='preview')
+        ORDER BY updatedAt DESC LIMIT 1`).get()
+      const reuse=previous?String(previous.id):undefined
+      if(reuse){
+        check(!this.activity.has(reuse),'busy')
+        this.clearDraft(reuse)
+        this.choices.delete(reuse)
+      }
+      const operation=missingReview(this.db,reuse)
+      void this.prepare(this.status(operation))
+      return this.status(operation)
+    }
     if(action.op==='status'){
       const row=action.operation?this.db.prepare("SELECT id FROM import_operations WHERE state='review' AND id=?").get(action.operation):
         this.db.prepare("SELECT id FROM import_operations WHERE state='review' ORDER BY updatedAt DESC,rowid DESC LIMIT 1").get()
@@ -136,8 +154,15 @@ export class ImportMemory {
       const draft=this.drafts.get(operation)
       check(draft&&draft.review===action.review&&!state.draft?.stale&&draft.ids.length,'changed')
       check(draft.ids.every(id=>state.runs.some(r=>r.id===id&&r.state==='preview'&&r.counts.preview===r.summary.messages&&
-        this.settings.ready(r.connection))),'changed')
-      this.history.changeRuns(draft.ids,'start',{operation,review:action.review})
+        this.settings.usable(r.connection))),'changed')
+      const omissions=state.destinations.filter(d=>!d.source||d.issue).map(d=>({
+        project:d.project,reason:d.issue?'Source check failed':d.reason??(
+          d.status==='native'?'Native storage':d.status==='disabled'?'Memory disabled':
+          d.global?'Personal needs setup':'Needs source setup')
+      }))
+      const empty=state.runs.filter(r=>r.state==='preview'&&!r.summary.messages).map(emptyDestination)
+      try{this.history.changeRuns(draft.ids,'start',{operation,review:action.review,omissions:[...omissions,...empty]})}
+      catch(e){draft.dirty=true;throw e}
       this.clearDraft(operation)
       return this.status(operation)
     }
@@ -166,8 +191,24 @@ export class ImportMemory {
         this.assigned()
         this.outcome(operation,project)
       }finally{this.activity.delete(operation)}
+      this.advance(operation)
     }
     return this.status(operation)
+  }
+  // Automatic mode can verify access and build a local preview. It has
+  // no path to start a run. Only an explicit approval can do that.
+  async afterSave(operation:string,grant?:Grant){
+    if(this.closed||!this.db.prepare("SELECT 1 FROM import_operations WHERE id=? AND state='review'").get(operation))return
+    if(grant?.permissions.size)await this.provision(operation,grant)
+    else this.advance(operation)
+  }
+  private advance(operation:string){
+    if(this.closed||this.activity.has(operation)||this.preparing||this.history.progress||this.errors.has(operation))return
+    try{
+      const state=this.status(operation)
+      if(state.options.mode==='automatic'&&!state.runs.some(r=>r.state!=='preview')&&
+        state.destinations.some(d=>d.source&&d.source.state!=='locked'))void this.prepare(state)
+    }catch(e){if(!this.closed)this.errors.set(operation,publicIssue(e,'memoryUnavailable'))}
   }
   private clearDraft(operation:string){
     this.drafts.delete(operation)
@@ -178,7 +219,6 @@ export class ImportMemory {
     const controller=new AbortController(),{signal}=controller
     const activity:Activity={phase:'preparing',project:''}
     this.preparing={operation,controller}
-    this.setups.delete(operation)
     this.activity.set(operation,activity)
     this.errors.delete(operation)
     const draft:Draft={review:randomUUID(),stamp,expires:Date.now()+3600000,paths:new Map(),ids:[],dirty:false}
@@ -205,10 +245,10 @@ export class ImportMemory {
           }
           this.outcome(operation,project)
           const run=await this.history.analyze({project,chats:[],paths:{},messages:true,assistants:options.assistants,
-            unambiguous:options.unambiguous,summaries:false,memories:false},false,
-            {operation,options,review:draft.review,choices,paths:draft.paths,signal})
+            unambiguous:options.unambiguous,allBranches:options.allBranches,summaries:false,memories:false},false,
+            {operation,options,review:draft.review,choices,paths:draft.paths,signal,catchUp:!!state.progress.catchUp})
           if(run.summary.messages)draft.ids.push(run.id)
-        }else if(d.status==='missing'||d.status==='unassigned'){
+        }else if(!options.allBranches&&(d.status==='missing'||d.status==='unassigned')){
           // A missing source can itself be waiting on an explicit path.
           let after=''
           for(;;){
@@ -305,6 +345,7 @@ export class ImportMemory {
       if(!this.closed&&signal.aborted)this.errors.set(operation,'provisionStopped')
       this.provisioning.delete(operation)
       this.activity.delete(operation)
+      this.advance(operation)
     }
   }
 }

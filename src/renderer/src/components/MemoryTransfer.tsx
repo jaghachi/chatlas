@@ -1,4 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import {accepted,transferProgress} from '../../../core/transfers'
+import {MissingMessages} from './MissingMessages'
+import {TransferSearch} from './TransferSearch'
+import {TransferTotals} from './TransferTotals'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { issues } from '../../../core/contracts'
 import { publicIssue } from '../../../core/errors'
 import { unassigned,type Project } from '../../../core/library'
@@ -13,7 +17,7 @@ interface Props {
 }
 type Details=Props & {title:(id:string)=>string}
 const describe=(data:Record<string,number>)=>Object.entries(data).filter(([,n])=>n).map(([s,n])=>n.toLocaleString()+' '+s).join(' · ')
-const initial={messages:true,memories:false,summaries:false,assistants:false,unambiguous:false}
+const initial={allBranches:true,messages:true,memories:false,summaries:false,assistants:false,unambiguous:false}
 
 export function PathChoice({chat,project,title,chosen,pick,disabled}:{
   chat:string;project:string;title:string;chosen?:string;pick:(id:string)=>void;disabled?:boolean
@@ -81,9 +85,8 @@ export function Records({project,admin,config,busy,run,title,verify}:{
 
 function Run(props:Details & {run:SyncRun}){
   const {run:r,config,admin,busy}=props
-  const [view,toggle]=useState(false),[approve,check]=useState(false)
+  const [view,toggle]=useState(false)
   const s=r.summary,c=r.counts
-  const todo=(c.pending??0)+(c.writing??0)+(c.verify??0)
   const count=s.messages+s.memories+s.summaries
   const dest=config.connections.find(i=>i.id===r.connection)
   const action=(action:'start'|'pause'|'resume'|'retry'|'cancel')=>void admin({op:'run',id:r.id,action,confirmed:true})
@@ -98,19 +101,17 @@ function Run(props:Details & {run:SyncRun}){
       <span><strong>{s.messages}</strong>messages</span><span><strong>{s.summaries}</strong>summaries</span>
       <span><strong>{s.memories}</strong>memories</span><span><strong>{(s.bytes/1024).toLocaleString(undefined,{maximumFractionDigits:1})}</strong>KiB estimated</span>
     </div>
-    <p>{s.unchanged} unchanged or already handled · {s.proposed} single paths proposed</p>
+    <p>{s.unchanged} unchanged or already handled{!!s.proposed&&' · '+s.proposed+' single paths proposed'}</p>
     {!!Object.keys(s.skipped).length && <p>Skipped · {describe(s.skipped)}</p>}
     {r.state==='preview' ? <>
       {!!count && <><button onClick={()=>toggle(!view)}>{view?'Hide':'Inspect'} outgoing records</button>
         {view && <Records {...props} run={r.id}/>}
-        <label className="check"><input type="checkbox" checked={approve} onChange={()=>check(!approve)}/>
-          I approve sending these paths, text and source IDs to {dest?.name}. {s.memories>0 && 'GBrain will own transferred memories. Native records become read-only after confirmation.'}</label></>}
+      </>}
       <div className="settings-actions">
-        <button className="primary" disabled={busy||!count||!approve||!allowed} onClick={()=>action('start')}>Start transfer</button>
         <button disabled={busy} onClick={()=>action('cancel')}>Discard preview</button>
       </div>
     </>:<>
-      {!!count && <progress aria-label="Transfer progress" max={count} value={Math.max(0,count-todo)}/>}
+      {!!count && <progress aria-label="Transfer progress" max={count} value={accepted(c)}/>}
       <p>{describe(c)}</p>
       <div className="settings-actions">
         {r.state==='running' && <button disabled={busy} onClick={()=>action('pause')}>Pause</button>}
@@ -126,6 +127,7 @@ function Selection({project,library,config,admin,busy,title,ids,ready}:Details &
   ids:string[];ready:(result?:MemorySettings)=>void
 }) {
   const id=project.id
+  const version=useRef(0)
   const [options,set]=useState(initial),[all,every]=useState(true)
   const [query,filter]=useState(''),[selected,select]=useState<string[]>([])
   const [offset,move]=useState(0),[start,from]=useState(''),[end,to]=useState('')
@@ -141,9 +143,12 @@ function Selection({project,library,config,admin,busy,title,ids,ready}:Details &
       ...(start && {since:+new Date(start+'T00:00')}),...(end && {until:+date})}
     page(0)
     ready()
-    void admin(ids.length===1?{op:'analyze',scope}:{op:'batch',scope,projects:ids},ready)
+    const request=++version.current
+    void admin(ids.length===1?{op:'analyze',scope}:{op:'batch',scope,projects:ids},result=>{
+      if(request===version.current)ready(result)
+    })
   }
-  return <div className="memory-form" onChange={()=>ready()}>
+  return <div className="memory-form" onChange={()=>{version.current++;ready()}}>
     <label>Conversation selection<select value={all?'all':'selected'} onChange={e=>every(e.target.value==='all')}>
       <option value="all">All eligible chats in {ids.length===1?locationName(project):ids.length+' locations'}</option>
       <option value="selected">Choose conversations · {selected.length} selected</option>
@@ -158,11 +163,13 @@ function Selection({project,library,config,admin,busy,title,ids,ready}:Details &
       </div></>}
     <div className="tuning-grid"><label>From<input type="date" value={start} onChange={e=>from(e.target.value)}/></label>
       <label>Through<input type="date" value={end} onChange={e=>to(e.target.value)}/></label></div>
-    <label className="check"><input type="checkbox" checked={options.messages} onChange={()=>set({...options,messages:!options.messages,assistants:false})}/>User messages on completed main paths</label>
+    <label className="check"><input type="checkbox" checked={options.messages} onChange={()=>set({...options,messages:!options.messages,assistants:false})}/>Eligible user messages</label>
     {options.messages && <label className="check"><input type="checkbox" checked={options.assistants} onChange={()=>set({...options,assistants:!options.assistants})}/>Complete exchanges · include eligible assistant replies as quoted, unverified evidence</label>}
     <label className="check"><input type="checkbox" checked={options.summaries} onChange={()=>set({...options,summaries:!options.summaries})}/>Eligible main-path summaries as quoted evidence</label>
     <label className="check"><input type="checkbox" checked={options.memories} onChange={()=>set({...options,memories:!options.memories})}/>Transfer ownership of eligible approved facts, decisions and preferences</label>
-    <label className="check"><input type="checkbox" checked={options.unambiguous} onChange={()=>set({...options,unambiguous:!options.unambiguous})}/>Propose completed single paths for chats without a main tip</label>
+    {options.messages&&<label className="check"><input type="checkbox" checked={options.allBranches}
+      onChange={()=>set({...options,allBranches:!options.allBranches})}/>Include all completed branches · shared messages count once</label>}
+    {(!options.allBranches||options.summaries)&&<label className="check"><input type="checkbox" checked={options.unambiguous} onChange={()=>set({...options,unambiguous:!options.unambiguous})}/>Propose completed single paths for chats without a main tip</label>}
     {!!ambiguous.length && <details className="discovery"><summary>{ambiguous.length} chats need a path · {Object.keys(paths).length} selected</summary>
       <p>Skipped until you choose a path and rebuild the preview. All branches stay in Chatlas.</p>
       {ambiguous.slice(index,index+10).map(({chat,owner})=><PathChoice key={chat} project={owner} chat={chat} title={title(chat)} chosen={paths[chat]}
@@ -172,40 +179,62 @@ function Selection({project,library,config,admin,busy,title,ids,ready}:Details &
         <button disabled={index+10>=ambiguous.length} onClick={()=>page(index+10)}>Next</button>
       </div></details>}
     <button disabled={busy || !all && !selected.length || !options.messages&&!options.summaries&&!options.memories || !!start&&!!end&&end<start}
-      onClick={analyze}>{previews.length?'Rebuild local preview':'Preview locally'}</button>
-    {!!previews.length && <p>Changing filters above requires rebuilding. Start applies only to the saved preview below.</p>}
+      onClick={analyze}>{previews.length?'Rebuild preview':'Preview locally'}</button>
+    {!!previews.length && <p>After a change, rebuild the preview to review the new selection.</p>}
   </div>
 }
 
-function Batch({runs,admin,config,busy}:Pick<Props,'config'|'busy'|'admin'> & {runs:SyncRun[]}){
+function Batch({runs,admin,config,busy,invalidate}:Pick<Props,'config'|'busy'|'admin'> & {runs:SyncRun[];invalidate:()=>void}){
+  const preview=useRef<HTMLDivElement>(null)
+  useEffect(()=>{preview.current?.scrollIntoView({block:'nearest'})},[])
   const [ok,approve]=useState(false)
   const records=(r:SyncRun)=>r.summary.messages+r.summary.memories+r.summary.summaries
   const pending=runs.filter(r=>r.state==='preview'&&records(r))
-  const ready=pending.every(r=>config.connections.some(c=>c.id===r.connection&&!['locked','denied'].includes(c.state)))
-  const change=(action:'start'|'resume'|'pause'|'cancel',list:SyncRun[])=>void admin({op:'runs',ids:list.map(r=>r.id),action,confirmed:true})
+  const total=pending.reduce((n,r)=>n+records(r),0)
+  const selected=runs.filter(r=>r.state!=='preview')
+  const change=async(action:'start'|'resume'|'pause'|'cancel',list:SyncRun[])=>{
+    const ok=await admin({op:'runs',ids:list.map(r=>r.id),action,confirmed:true})
+    if(!ok&&action==='start')invalidate()
+  }
   const running=runs.filter(r=>r.state==='running'),paused=runs.filter(r=>r.state==='paused')
-  return <div className="memory-form mp-note">
-    {!!pending.length && <><strong>Review this batch</strong>
-      {pending.map(r=>{
-        const c=config.connections.find(c=>c.id===r.connection)
-        return <p key={r.id}>{sourceName(config.projects.find(p=>p.id===r.project)!)} → {c?.sourceId} · {c?.endpoint} · {records(r)} records</p>
-      })}
-      <label className="check"><input type="checkbox" checked={ok} onChange={()=>approve(!ok)}/>
-        I approve sending these previews to their listed destinations. Transferred Native memories become read-only.</label>
-      <button className="primary" disabled={busy||!ok||!ready} onClick={()=>change('start',pending)}>Start reviewed transfers</button></>}
-    <div className="settings-actions">
+  const sum=(key:'messages'|'memories'|'summaries'|'unchanged'|'eligible')=>runs.reduce((n,r)=>n+r.summary[key],0)
+  const skipped:Record<string,number>={}
+  for(const r of runs)for(const [why,n] of Object.entries(r.summary.skipped))skipped[why]=(skipped[why]??0)+n
+  return <div className="memory-form mp-note" ref={preview}>
+    {selected.length>0?<><TransferTotals progress={transferProgress(selected.map(r=>({...r,...r.summary})))}/>
+      {!running.length&&<TransferSearch runs={selected.map(r=>({id:r.id,messages:r.summary.messages,counts:r.counts,hasAcceptedMessage:r.hasAcceptedMessage,
+        name:config.connections.find(c=>c.id===r.connection)?.name??'Original destination'}))}/>}</>:<>
+      <strong>Review this batch</strong>
+      <p>{pending.length} ready destinations · {sum('eligible').toLocaleString()} eligible chats · {sum('messages').toLocaleString()} messages
+        {' · '}{sum('summaries')} summaries · {sum('memories')} memories · {sum('unchanged').toLocaleString()} already handled</p>
+      {!!Object.keys(skipped).length&&<p>Excluded · {describe(skipped)}</p>}
+      {!!pending.length?<><details className="discovery" open={pending.length<=3}>
+        <summary>Review destinations ({pending.length})</summary>
+        {pending.map(r=>{
+          const c=config.connections.find(c=>c.id===r.connection)
+          return <p key={r.id}>{sourceName(config.projects.find(p=>p.id===r.project)!)} → {c?.sourceId} · {c?.endpoint} · {records(r)} records</p>
+        })}</details>
+        <label className="check"><input type="checkbox" disabled={busy} checked={ok} onChange={()=>approve(!ok)}/>
+          I approve sending these previews to their listed destinations ({total.toLocaleString()} records).
+          {!!sum('memories')&&' Transferred Native memories become read-only.'}</label>
+        <button className="primary" disabled={busy||!ok} onClick={()=>change('start',pending)}>Start transfer</button></>:
+        <p>Nothing new is eligible for the selected destinations. No messages will be sent.</p>}
+    </>}
+    {runs.length>1&&<div className="settings-actions">
       {!!running.length&&<button disabled={busy} onClick={()=>change('pause',running)}>Pause batch</button>}
       {!!paused.length&&<button disabled={busy} onClick={()=>change('resume',paused)}>Resume batch</button>}
       {!!(running.length+paused.length)&&<button disabled={busy} onClick={()=>change('cancel',[...running,...paused])}>Cancel remaining batch</button>}
-    </div>
+    </div>}
   </div>
 }
 
-export function MemoryTransfer(props:Props){
+export function MemoryTransfer(props:Props&{leave?:()=>void}){
   const {project,library,config,admin,busy}=props
   const [tracked,show]=useState(false)
   const [scope,choose]=useState(project.id),[selection,pick]=useState([project.id])
-  const [reviewed,review]=useState<string[]>([]),[omissions,omit]=useState<MemorySettings['omissions']>()
+  const [reviewed,review]=useState<string[]>([])
+  const [stamp,remember]=useState(''),[expired,expire]=useState(false)
+  const [omissions,omit]=useState<MemorySettings['omissions']>()
   const ids=scope==='workspace'?config.projects.map(p=>p.id):scope==='multiple'?selection:[scope]
   const titles=useMemo(()=>new Map(library.workspace.allConversations.map(c=>[c.id,c.title])),[library.workspace.allConversations])
   const title=(id:string)=>titles.get(id)??'Unavailable conversation'
@@ -214,9 +243,21 @@ export function MemoryTransfer(props:Props){
   const details=(p:Project)=>({...props,project:p,title})
   const runs=config.runs.filter(r=>ids.includes(r.project))
   const batch=runs.filter(r=>reviewed.includes(r.id))
+  const draft=batch.filter(r=>r.state==='preview')
+  const expiry=draft.length?Math.min(...draft.map(r=>r.createdAt))+3600000:0
+  useEffect(()=>{
+    expire(false)
+    if(!expiry)return
+    const timer=setTimeout(()=>expire(true),Math.max(1,expiry-Date.now()))
+    return ()=>clearTimeout(timer)
+  },[expiry])
+  const fresh=!!batch.length&&(!draft.length||!expired&&Date.now()<expiry&&stamp===config.stamp&&batch.length===reviewed.length&&draft.every(r=>
+    (r.counts.preview??0)===r.summary.messages+r.summary.memories+r.summary.summaries&&
+    config.connections.some(c=>c.id===r.connection&&!['locked','denied','offline'].includes(c.state))))
   const ready=(result?:MemorySettings)=>{
+    remember(result?.stamp??'')
     omit(result?.omissions)
-    review(ids.length>1&&result?result.runs.filter(r=>r.state==='preview' && ids.includes(r.project) &&
+    review(result?result.runs.filter(r=>r.state==='preview' && ids.includes(r.project) &&
       !result.omissions?.some(o=>o.project===r.project)).map(r=>r.id):[])
   }
   const available=selected.filter(p=>{
@@ -224,6 +265,9 @@ export function MemoryTransfer(props:Props){
     return n.provider==='gbrain'&&!n.pending&&!!n.primary
   })
   return <section className="memory-form">
+    {props.leave&&<div className="settings-row"><h3>GBrain transfers</h3>
+      <button onClick={()=>{props.leave!();library.open('Transfers')}}>View transfers</button></div>}
+    {props.leave&&library.transfers.status?.hasImports&&<MissingMessages library={library} leave={props.leave} disabled={busy}/>}
     <h3>Archive transfer</h3>
     <p>Preview reads your Chatlas archive locally. Only starting a transfer sends records. GBrain and its configured services may process them. Pausing or cancelling leaves completed or in-flight writes intact.</p>
     <label>Transfer from<select disabled={busy} value={scope} onChange={e=>{ready();choose(e.target.value);show(false)}}>
@@ -237,20 +281,25 @@ export function MemoryTransfer(props:Props){
       }}/>{locationName(p)}</label>)}</div>}
     {selected.length>0 && <div className="mp-note">
       <strong>{available.length} of {selected.length} locations have dedicated destinations</strong>
-      {selected.map(p=>{
+      <details className="discovery" open={selected.length<=3}><summary>Selected locations</summary>{selected.map(p=>{
         const n=model.nodes.get(p.id)!,c=config.connections.find(c=>c.id===n.primary)
         return <p key={p.id}>{locationName(p)} → {n.provider==='gbrain'?n.pending??
           (c?.name+' · '+c?.sourceId+' · '+c?.endpoint+' · '+c?.state+(n.mode==='isolated'?' · isolated':'')):
           n.provider==='disabled'?'Skipped · memory disabled':'Skipped · Native storage'}</p>
-      })}
+      })}</details>
     </div>}
     {!!available.length?<Selection {...details(selected[0]!)} ids={ids} key={ids.join()} ready={ready}/>:
       <p>Select a location with its own GBrain assignment in Preferences. Jobs for inactive sources wait.</p>}
     {config.analyzing && <div className="settings-row"><p>{config.analyzing.scanned.toLocaleString()} conversations scanned locally</p>
       <button onClick={()=>void admin({op:'stopAnalysis'})}>Stop preview</button></div>}
-    {omissions?.map(o=><p key={o.project}>Skipped · {locationName(model.nodes.get(o.project)!.project)} · {o.reason}</p>)}
-    {batch.some(r=>['preview','running','paused'].includes(r.state))&&<Batch key={batch.filter(r=>r.state==='preview').map(r=>r.id).join()} runs={batch} {...props}/>}
-    {runs.map(r=><Run key={r.id} {...details(model.nodes.get(r.project)!.project)} run={r}/>)}
+    {!!omissions?.length&&<details className="discovery"><summary>{omissions.length} need attention · kept local</summary>
+      {omissions.map(o=><p key={o.project}>{locationName(model.nodes.get(o.project)!.project)} · {o.reason}</p>)}</details>}
+    {fresh?<Batch key={draft.map(r=>r.id).join()} runs={batch} invalidate={()=>ready()} {...props}/>:
+      !busy&&runs.some(r=>r.state==='preview')&&<p role="status">This selection changed, expired or needs access. Rebuild the preview before approval.</p>}
+    {runs.length>0&&<details className="discovery" open={runs.length<=3}><summary>Project details and records ({runs.length})</summary>
+      {runs.filter(r=>r.state!=='preview'||fresh&&reviewed.includes(r.id)).map(r=>
+        <Run key={r.id} {...details(model.nodes.get(r.project)!.project)} run={r}/>)}
+    </details>}
     {selected.length===1&&<><button onClick={()=>show(!tracked)}>{tracked?'Hide records':'Review synchronized records'}</button>
       {tracked && <Records key={selected[0]!.id} {...details(selected[0]!)}/>}</>}
     <div className="settings-row"><h3>Workspace activity</h3><button disabled={busy} onClick={()=>void admin({op:'status'})}>Refresh status</button></div>

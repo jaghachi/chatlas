@@ -4,7 +4,7 @@ import type { CardRevision } from '../../core/graph'
 import type { Citation, ExternalSource } from '../../core/library'
 import { check } from '../../core/errors'
 import { bindings } from './memoryScope'
-import { hiddenMessage,onPath,replyPages,shareable,visibleInputs } from './memoryLineage'
+import { completedBranches,hiddenMessage,onPath,replyPages,shareable,visibleInputs } from './memoryLineage'
 import { scrub } from '../tools/target'
 import { fingerprint } from './library'
 import { dependents, ownership, revokeMemory } from './policy'
@@ -12,11 +12,11 @@ import { externalId, type Mutation } from '../memory/provider'
 
 export type SourceKind='message'|'memory'|'summary'
 export interface Meta {
-  importId?:string
+  importId?:string;textImportId?:string
   editor?:string;format?:2;privacy?:boolean
   pages?:{slug:string;revision:string;localId:string}[]
   message?:{role:'assistant'|'user';parent:string|null;exchange:string;model?:string;provider?:string;at?:number}
-  approvedTip?:string; dependencies?:string[]; citations?:Citation[]; transfer?:boolean; personal?:boolean
+  branchTips?:string[]; approvedTip?:string; dependencies?:string[]; citations?:Citation[]; transfer?:boolean; personal?:boolean
   object?:'fact'|'page'; remoteId?:string; revision?:string; replaces?:string; index?:string
   operation?:Mutation['op']; automatic?:boolean; cancelled?:boolean; outboundHash?:string; incoming?:boolean; uncertain?:boolean;intent?:string
 }
@@ -38,6 +38,15 @@ export function projection(db:DatabaseSync,connection:string,localId:string){
   return db.prepare('SELECT * FROM memory_projections WHERE connection=? AND localId=?').get(connection,localId) as unknown as Projection|undefined
 }
 export const activeConversation=`coalesce(json_extract(w.organizer,'$.chats."'||c.id||'".state'),CASE WHEN c.importedArchive THEN 'archive' ELSE '' END)=''`
+// A mixed batch can accept summaries or memories before any message
+// arrives. Only a still-active message in this run can be a search sample.
+export function hasAcceptedMessage(db:DatabaseSync,run:string){
+  return !!db.prepare(`SELECT 1 FROM memory_sync_jobs j JOIN memory_projections p
+    ON p.connection=j.connection AND p.localId=j.localId AND p.hash=j.hash
+    WHERE j.run=? AND j.kind='message' AND j.state IN ('committed','embedded','indexed')
+      AND p.kind='message' AND p.state='active' LIMIT 1`).get(run)
+}
+
 export function activeChat(db:DatabaseSync,chat:string,project:string) {
   return db.prepare(`SELECT c.id,c.mainId,c.classified,c.epoch FROM conversations c CROSS JOIN workspace w WHERE c.id=? AND c.projectId=?
     AND ${activeConversation}`)
@@ -110,7 +119,10 @@ export function loadPayload(db:DatabaseSync,key:SourceKey,meta:Meta={},knownPath
   const workspace=workspaceId(db)
   let text:string,at:number|undefined,revision=0,role:string,dependencies:string[]=[]
   if(kind==='message'){
-    if(!(knownPath?knownPath.has(localId):onApprovedPath(db,key,meta.approvedTip,!!meta.importId)))return
+    const eligible=knownPath?knownPath.has(localId):meta.branchTips?
+      meta.branchTips.some(tip=>completedBranches(db,chat,tip).get(localId)?.includes(tip)):
+      onApprovedPath(db,key,meta.approvedTip,!!meta.importId)
+    if(!eligible)return
     if(hiddenMessage(db,chat,localId))return
     const m=db.prepare(`SELECT m.text,m.role,m.createdAt,m.parentId,i.unknownTime,
       coalesce(a.reportedModel,json_extract(a.route,'$.model'),n.model) model,
@@ -119,14 +131,15 @@ export function loadPayload(db:DatabaseSync,key:SourceKey,meta:Meta={},knownPath
       LEFT JOIN attempts a ON a.answerId=m.id
       LEFT JOIN imported_nodes n ON n.messageId=m.id
       LEFT JOIN import_history h ON h.messageId=m.id WHERE m.id=? AND m.conversationId=? AND m.status='completed'
-      AND (h.kind IS NULL OR h.kind IN ('text','transcripts')) AND m.id NOT IN (SELECT answer FROM display_answers)
+      AND h.transferBlock IS NULL AND (h.kind IS NULL OR h.kind IN ('text','transcripts'))
+      AND m.id NOT IN (SELECT answer FROM display_answers)
       AND m.text!='[Google-grounded answer · available in desktop chat history only]'`).get(localId,chat)
     if(!m)return
     text=String(m.text);role=String(m.role);at=m.unknownTime?undefined:Number(m.createdAt)
     if(role!=='assistant'&&role!=='user')return
     if(role==='assistant'){
       if(m.parentId && (unavailable(db,String(m.parentId))||hiddenMessage(db,chat,String(m.parentId))))return
-      if(m.attemptId&&!visibleInputs(db,chat,[localId],localId,!!meta.automatic,knownPath))return
+      if(m.attemptId&&!visibleInputs(db,chat,[localId],localId,!!meta.automatic,meta.branchTips?undefined:knownPath))return
       const pages=replyPages(db,localId,project)
       if(!pages)return
       if(pages.length){
@@ -236,9 +249,15 @@ export function importConflict(db:DatabaseSync,connection:string|null,chat:strin
   if(db.prepare('SELECT 1 FROM memory_withdrawals WHERE localId=?').get(local))return 'Previously withdrawn'
   if(db.prepare('SELECT 1 FROM memory_projections WHERE chat=? AND localId=? AND connection IS NOT ?').get(chat,local,connection))
     return 'Previously synchronized elsewhere'
-  if(db.prepare(`SELECT 1 FROM memory_sync_jobs WHERE chat=? AND localId=? AND id!=? AND
-    (state IN ('writing','verify','conflict','failed') OR state='pending' AND (? IS NULL OR connection!=?))`)
-    .get(chat,local,job??'',job??null,connection))return 'Already queued or awaiting reconciliation'
+  const prior=db.prepare(`SELECT state FROM memory_sync_jobs WHERE chat=? AND localId=? AND id!=?
+    AND (state IN ('pending','writing','verify','conflict','failed')
+      OR state='cancelled' AND json_extract(metadata,'$.uncertain')) LIMIT 1`).get(chat,local,job??'')
+  if(prior){
+    if(prior.state==='pending')return 'Already queued'
+    if(prior.state==='failed')return 'Retry previous transfer'
+    if(prior.state==='conflict')return 'Review previous conflict'
+    return 'Awaiting receipt'
+  }
 }
 export function hiddenEvidence(db:DatabaseSync,connection:string,local:string,dependencies:string[]=[]){
   return !!db.prepare(`SELECT 1 FROM memory_withdrawals WHERE connection=? AND object='evidence'

@@ -174,6 +174,8 @@ Projects control recall and sharing. Unassigned starts private. Use Memory to pr
 
 **Settings → Memory** is independent of model selection. Chatlas Native is the default and works offline. Save sources in **Settings → Connections → GBrain**. In **Memory → Preferences**, choose GBrain and select a Personal connection for Global conversations and a dedicated connection for each named project. **Preferences** controls workspace sharing, per-project isolation and opt-in capture of prompts or complete exchanges. **Memory Map** edits directed permissions. **Transfer** previews historical uploads by destination. Connecting never uploads history. [Set up GBrain and optional automatic provisioning](docs/chatlas/MEMORY.md).
 
+For imported chats, choose **Automatic preparation** or **Guided setup**. Linking a project gives it a destination. Review eligible messages across completed branches and choose **Start transfer** once for the ready projects. For an earlier import, choose **Data → Transfers → Transfer missing messages**. Follow accepted counts in the sidebar or collapsed header. The [transfer guide](docs/chatlas/MEMORY.md#follow-an-approved-transfer) explains indexing and the optional search check.
+
 ### Trace memory on the canvas
 
 Open **Memory map** beside **Timeline**. Select a card to read its text, follow the highlighted connections and see why it appears. **Show on canvas** locates the source when it is available.

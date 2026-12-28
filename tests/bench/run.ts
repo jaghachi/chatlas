@@ -12,7 +12,7 @@ const [label='local',iterations='3',...filter]=process.argv.slice(2)
 const runs=Number(iterations)
 assert.ok(!testEnvironment().exe && /^[a-z0-9-]{1,50}$/.test(label) && Number.isInteger(runs) && runs>=1 && runs<=10)
 const selected=filter.length ? filter:cases
-assert.ok(selected.every(c=>cases.includes(c) || c==='maintenance' || c==='soak' || c==='locate'))
+assert.ok(selected.every(c=>cases.includes(c) || c==='maintenance' || c==='soak' || c==='locate' || c==='transfers'))
 const digest=createHash('sha256')
 for (const file of readdirSync('out',{recursive:true,withFileTypes:true}).filter(f=>f.isFile()).map(f=>join(f.parentPath,f.name)).sort()) {
   digest.update(file).update(readFileSync(file))

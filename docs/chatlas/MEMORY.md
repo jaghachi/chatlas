@@ -156,21 +156,35 @@ In **Preferences → Conversational capture**, choose **Disabled**, **User promp
 | Approve a fact, preference or decision | The approved text, category and stable provenance identifiers. Corrections use the original fact ID. |
 | Enable future capture for a project | New eligible prompts after successful main-path completion. Complete exchanges also sends the corresponding visible assistant answer. Reviewed summaries are a separate option. |
 | Approve a transfer in the import wizard | Newly imported eligible messages on the reviewed paths. An incremental update excludes older messages. |
+| Approve **Transfer missing messages** | Only the newly reviewed, eligible messages from completed imports, even when the earlier review was closed. |
 | Start an archive transfer | Only the eligible records shown in the saved preview, including any separately selected assistant evidence or transfers of accepted Native memories. |
 
 Chatlas sends each eligible message in full on a separate quoted page with `facts_backstop: false`. Stable workspace, owner, conversation, message, parent and exchange IDs link the records. The local archive retains the branch tree, available model and provider, timestamps and revisions. GBrain handles chunking, embeddings and indexing. Search and model inputs use bounded excerpts. Use **View prompt**, **View reply** or **Open source** where available. Assistant suggestions stay unverified and excluded from fact extraction. Approved memories require a separate action.
 
 Automatic capture excludes speculative branches, retries, interrupted generations, imported prompts, debate output, tool payloads, hidden answers, draft-dependent responses and unapproved summaries. Replies containing evidence from another owner or unverifiable external dependencies stay local. Reuse of a Chatlas-owned message in the same source requires the page revision to remain current. Per-message context compression stays local. Chatlas filters common secrets and hidden reasoning tags. Avoid entering secrets in a conversation eligible for capture. Other clients and downstream processing remain subject to the GBrain operator's controls.
 
-**Committed** confirms server acceptance. **Embedded** reports an embedding acknowledgment. **Indexed** requires explicit index confirmation from GBrain. A missing confirmation leaves indexing unknown. The separate semantic check uses a known page and a keyword control. **Preview context** shows which evidence a particular request would actually include.
+### Review and start a transfer
 
-**Settings → Memory → Transfer** reads existing Chatlas data directly. No export is required.
+For a new import, use the [five setup steps](imports/README.md#optional-gbrain-transfer). For existing imports, **Data → Transfers → Transfer missing messages** builds a fresh preview using saved import receipts. It checks original message IDs and destinations across transfers. It excludes accepted, withdrawn, restricted, pending and uncertain work. Failed work stays with the original retry action. Older messages without reliable import membership stay local. You can keep using an existing transfer while you review.
 
-1. In **Transfer from**, choose Global conversations, a project, multiple locations or all eligible workspace conversations. You can narrow the selection to individual chats. Each location has its own destination. Filter by date and choose record types. Run **Preview locally**.
-2. Check the destination, counts, omissions and paged outbound records. Imported chats without a main path need a chosen completed tip or the explicit single-path option. This choice leaves every branch and the Chatlas main path intact. Archived or trashed conversations, unsupported content and restricted sources are skipped. Date filters exclude undated material.
-3. Rebuild after changing the selection. Approve a single preview and start it, or approve the listed destinations and select **Start reviewed transfers** for a batch. A preview expires after an hour or a policy change. Each job checks the current source and hash again before it writes.
-4. Review progress and any failures. Pause and resume work across restarts. Cancel stops remaining uploads. Completed and in-flight writes can still exist at the destination. Use **Review synchronized records** to withdraw an owned record.
-5. Repeat a preview to see unchanged items skipped. An acknowledged write can still be waiting for indexing. A lost reply is checked by the original request ID before a reproducible write can be retried. If a manual write has no accessible receipt, check GBrain before entering the text again. The job log does not retain the manual text.
+**Settings → Memory → Transfer** covers the wider Chatlas archive, including chats created locally. No export is required.
+
+1. In **Transfer from**, choose Global conversations, a project, multiple locations or all eligible workspace conversations. Narrow by conversation, date and record type. Undated material stays out of date-filtered transfers. Use **Complete exchanges** to include assistant replies. Summaries and transfers of approved Native memories require separate selections.
+2. Choose **Preview locally**. **Include all completed branches** keeps each eligible question once and includes each completed reply when selected. The final reply can be unfinished without losing earlier completed exchanges. Archived or trashed chats, hidden messages, unsupported content and restricted sources stay out. For main-path-only messages or summaries, choose a completed path where needed.
+3. Check totals, excluded projects, destination addresses and outgoing records. Approve the listed destinations together and choose **Start transfer**. A selection change, a change in access or a preview older than one hour requires **Rebuild preview**. Each job checks the original source and content before writing. Repairing access to a skipped project requires a new review.
+
+Open **Memory map → Knowledge** and use **Hybrid search** or **Keyword search** for transferred chat pages. **Active facts** lists saved facts separately. An empty facts list can coexist with a completed transfer.
+
+Transferred alternatives remain quoted evidence. When automatic recall is enabled, Chatlas prefers relevant main-branch replies among returned alternatives. With no chosen main path, relevance determines the order. Explicit pins keep priority. Changing the main reply preserves other explicitly approved branches for manual search. Approval covers the reviewed messages only. Enabling recall and future capture are separate choices.
+
+### Follow an approved transfer
+
+Open the **GBrain transfer** card in the sidebar, the GBrain indicator in the header when the sidebar is collapsed, or **Data → Transfers**. Closing Settings keeps transfers running while Chatlas is open. Approved work survives restart. Unlock the original connection if prompted. Older transfers with no saved batch identity appear separately.
+
+- **Accepted** counts each committed, embedded or indexed record once. Only approved jobs contribute to the total. A batch containing summaries or saved memories shows a record breakdown. **Embedded** confirms embedding. **Indexed** requires an explicit indexing acknowledgment. **Indexing unconfirmed** means no such acknowledgment was received.
+- **Project details** shows progress and errors by destination. Pause, resume or retry failed work there. Cancelling stops remaining uploads. Already accepted and in-flight records can still exist at the destination. Lost responses are checked against the original request before retry, including after restart. If a manual write has no accessible receipt, check GBrain before re-entering the text. The job log does not retain the manual text.
+- **Test search** lets you choose one accepted message from the batch. Only running the check sends your paraphrase to the selected source. A successful sample requires a first-place semantic match that keyword search missed. An inconclusive result leaves transfer counts unchanged. A sample never confirms indexing for the whole batch. **Preview context** shows which evidence a particular request would actually include.
+- Use **Settings → Memory → Transfer → Review synchronized records** to withdraw an owned record.
 
 Switching providers keeps both stores intact. Deliberately moving an accepted Native memory hands ownership to GBrain after acknowledgment. The prior local row is retained as inactive history and excluded from recall and search. Moving a supported GBrain fact back stages it privately, then publishes the Native row only after verified withdrawal. A remote duplicate owned by another client is never automatically deleted by Chatlas.
 
@@ -198,6 +212,8 @@ For hub credentials, offline handoff and backup restrictions, read [Hub and reco
 ## Verification
 
 `npm test` includes a controlled MCP peer, recovery checks and a synthetic 4,499-conversation archive. `npm run build` followed by `npm run test:desktop` exercises the Electron workflow with disposable profiles and simulated services.
+
+For a larger local check after building, run `npm run test:bench -- transfer-check 1 transfers`. Use a fresh label in place of `transfer-check` for each run. It measures setup, approval, progress and two scans of 4,500 synthetic chats across 49 destinations. It verifies that all 45,800 message IDs appear once in the queue, with the sender disabled and no GBrain page writes.
 
 The following **live checks write to a real test server**. Use fresh, disposable, non-federated sources named `orchard` and `harbor`, with distinct OAuth grants. Set `CHATLAS_GBRAIN_FIXTURE` to the private directory containing their `orchard.json` and `harbor.json` handoffs. The test accepts only numeric IPv4 loopback HTTP or HTTPS endpoints. Never use a production source.
 

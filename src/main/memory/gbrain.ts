@@ -95,21 +95,27 @@ export class GBrainMemory implements ExternalProvider {
     this.caps=brainCapabilities(session)
   }
   capabilities(){return {...this.caps}}
-  async diagnose(question:string,slug:string,signal?:AbortSignal) {
+  async diagnose(question:string,slug:string,signal?:AbortSignal,revision?:string) {
     check(this.session.has('search','match','source_id') && this.session.has('query','query','source_id','include_meta'),
       'memoryCapability')
-    const keyword=await this.list({conversationId:'',op:'search',mode:'keyword',query:question},signal)
+    const keyword=await this.read('search',{query:question,match:'keyword',...this.args('search',{limit:20,include_meta:true})},signal)
+    const exact=z.array(hit).max(200).safeParse(keyword.data).data
+    if(!exact)return false
+    this.caps.keyword='verified'
     const result=await this.read('query',{query:question,expand:false,include_meta:true,limit:20},signal)
     const rows=z.array(z.unknown()).max(200).safeParse(result.data).data
     check(rows,'memoryCapability')
-    const matches=await this.pages(rows,signal)
     const vector=result.meta?.retrieval
-    if(vector?.vector_enabled && !vector.degraded?.length && matches[0]?.source.remoteId===slug &&
-      !keyword.items.some(i=>i.source.remoteId===slug)){
+    if(!vector?.vector_enabled||vector.degraded?.length||exact.some(i=>i.slug===slug)||
+      hit.safeParse(rows[0]).data?.slug!==slug)return false
+    const first=(await this.pages(rows.slice(0,1),signal))[0]?.source
+    if(first?.remoteId===slug&&(!revision||first.pageRevision===revision)){
       this.caps.semantic='verified'
       this.caps.hybrid='verified'
       this.caps.embeddings='verified'
+      return true
     }
+    return false
   }
   private args(op:Operation,values:Record<string,unknown>) {
     return Object.fromEntries(Object.entries(values).filter(([key,v])=>v!==undefined && this.session.has(op,key)))

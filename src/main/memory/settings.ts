@@ -284,8 +284,11 @@ export class MemorySettingsStore {
     const ref=this.temporaryRefs.get(id)??this.connection(id).credentialRef
     return !!ref && this.vault.has(ref)
   }
+  availability(id:string){
+    return this.ready(id)?this.health.get(id)?.state??'untested':'locked'
+  }
   usable(id:string){
-    return this.ready(id)&&!['offline','denied'].includes(this.health.get(id)?.state??'')
+    return !['locked','offline','denied'].includes(this.availability(id))
   }
   async use<T>(id:string,guard:()=>void,run:(brain:GBrainMemory,signal:AbortSignal)=>Promise<T>,signal?:AbortSignal){
     const record=this.connection(id)

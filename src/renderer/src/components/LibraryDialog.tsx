@@ -7,6 +7,7 @@ import type { Unsupported,RecoveryPage } from '../../../core/archives'
 import { unwrap } from '../workspace'
 import { type DataTab, type LibraryPanel } from './useLibrary'
 import { Modal } from './Controls'
+import { TransferCenter } from './TransferCenter'
 import { ExportArchive, ImportArchive } from './Archives'
 import { nameOf } from './useCanvas'
 import { KnowledgePanel, type PinControl } from './KnowledgePanel'
@@ -245,12 +246,12 @@ function Archive({library:l}:Props) {
   </div>
 }
 
-const tabs:DataTab[] = ['Projects','Search','Memory','Import','Export','Archive','Trash','Delete']
+const tabs:DataTab[] = ['Projects','Search','Memory','Import','Transfers','Export','Archive','Trash','Delete']
 export function LibraryDialog({ library:l, ...control }:Props & PinControl) {
   const { info,tab,workspace:w } = l
   return <Modal className="work-dialog materials data-dialog" label="Projects and data" close={l.close}>
     <header><h2>Data</h2>
-      {tabs.map(t => <button key={t} aria-pressed={tab===t} onClick={() => l.open(t)}>{t==='Archive'?'Recovery':t}</button>)}
+      {tabs.filter(t=>t!=='Transfers'||w.host?.mode==='standalone').map(t => <button key={t} aria-pressed={tab===t} onClick={() => l.open(t)}>{t==='Archive'?'Recovery':t}</button>)}
       <button className="icon" aria-label="Close data" onClick={l.close}><X/></button></header>
     {w.issue && <button role="alert" onClick={() => w.setIssue(null)}>{issues[w.issue]}<X/></button>}
     {info && info.active===l.active && (tab==='Projects' ? <Projects library={l}/> : tab==='Search' ? <Find library={l}/> :
@@ -259,7 +260,8 @@ export function LibraryDialog({ library:l, ...control }:Props & PinControl) {
       tab==='Archive' ? <Archive library={l}/> :
       tab==='Trash' ? <ConversationTrash key={l.active} library={l}/> :
       tab==='Delete' ? <RemovalReview key={l.canvas.chat} library={l} target={l.canvas.chat} back={l.close}/> :
-      tab==='Import' ? <ImportArchive library={l}/> :
+      tab==='Transfers' ? <TransferCenter library={l}/> :
+      tab==='Import' ? <ImportArchive key={l.review?.progress.operation} library={l}/> :
         <ExportArchive project={l.active} workspace={w}/>)}
   </Modal>
 }

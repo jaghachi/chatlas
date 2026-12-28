@@ -68,7 +68,7 @@ export interface ActiveMemory {
 }
 const historyScope=z.strictObject({
   project:uid,chats:z.array(uid).max(10000), paths:z.record(uid,uid).refine(v=>Object.keys(v).length<=10000),
-  unambiguous:z.boolean(),messages:z.boolean(),assistants:z.boolean(),memories:z.boolean(),summaries:z.boolean(),
+  unambiguous:z.boolean(),allBranches:z.boolean().optional(),messages:z.boolean(),assistants:z.boolean(),memories:z.boolean(),summaries:z.boolean(),
   since:revisionNo.optional(),until:revisionNo.optional()
 }).refine(v=>(v.messages||v.summaries||v.memories)&&(!v.assistants||v.messages)&&
   (v.since===undefined||v.until===undefined||v.until>=v.since))
@@ -106,9 +106,9 @@ export const memoryAdmin=z.discriminatedUnion('op',[
     permissions:z.strictObject({revision:revisionNo,recall:z.boolean(),personal:z.boolean()}).optional()}),
   z.strictObject({op:z.literal('analyze'),scope:historyScope}),
   z.strictObject({op:z.literal('batch'),scope:historyScope,projects:sources}),
-  z.strictObject({op:z.literal('runs'),ids:sources,action:z.enum(['start','pause','resume','cancel','retry']),confirmed:consent}),
+  z.strictObject({op:z.literal('runs'),ids:sources,action:z.enum(['start','pause','resume','cancel','retry','verify']),confirmed:consent}),
   z.strictObject({op:z.literal('stopAnalysis')}),
-  z.strictObject({op:z.literal('run'),id:uid,action:z.enum(['start','pause','resume','cancel','retry']),confirmed:consent}),
+  z.strictObject({op:z.literal('run'),id:uid,action:z.enum(['start','pause','resume','cancel','retry','verify']),confirmed:consent}),
   z.strictObject({op:z.literal('retry'),id:uid}),
   z.strictObject({op:z.literal('withdraw'),id:uid,connection:uid,confirmed:consent})
 ])
@@ -130,14 +130,16 @@ export function validateMemoryRequest(value:unknown,method:'memoryAdmin'|'memory
   throw new Fault('memorySettingsInput')
 }
 
+export interface TransferOmission {project:string;reason:string;skipped?:Record<string,number>;unchanged?:number}
 export interface SyncSummary {
+  omissions?:TransferOmission[]
   selected:number; eligible:number; messages:number; memories:number; summaries:number; bytes:number
   unchanged:number; skipped:Record<string,number>; ambiguous:string[]; proposed:number
-  importId?:string; review?:string; users?:number; assistants?:number
+  batchId?:string; approvedAt?:number; catchUp?:boolean; importId?:string; review?:string; users?:number; assistants?:number
 }
 export interface SyncRun {
   id:string;connection:string;project:string;state:string;createdAt:number;summary:SyncSummary;counts:Record<string,number>
-  submitted?:number;problems?:{issue:Issue;count:number}[]
+  hasAcceptedMessage?:boolean;submitted?:number;problems?:{issue:Issue;count:number}[]
 }
 export interface MemorySettings {
   defaults:MemoryDefaults;bindings:Record<string,MemoryBinding>;connections:ConnectionInfo[]
@@ -147,7 +149,7 @@ export interface MemorySettings {
   provisioning?:{id:string;base:string;endpoint:string;automatic:boolean;unlocked:boolean;active:boolean
     running:string[];errors:Record<string,Issue>}
   workspaceId:string
-  omissions?:{project:string;reason:string}[]
+  omissions?:TransferOmission[]
   vault:'protected'|'session'; runs:SyncRun[]; activity:Record<string,number>
   issues:{id:string;connection:string;chat:string;kind:string;state:string;issue:Issue}[]
   preview?:SyncRun
@@ -164,7 +166,7 @@ export interface TransferPage {records:TransferRecord[];more:boolean}
 export const memoryBrowse=z.strictObject({
   conversationId:uid,op:z.enum(['list','search','related','exchange','inspect','synthesize','pack','changes']),
   source:uid.optional(),all:z.boolean().optional(),
-  pin:externalPin.optional(),query:bodyText(1600).optional(),personal:z.boolean().optional(),
+  reply:bodyText(1024).optional(),pin:externalPin.optional(),query:bodyText(1600).optional(),personal:z.boolean().optional(),
   mode:z.enum(['keyword','hybrid']).optional(),cursor:bodyText(4096).optional(),since:revisionNo.optional()
 })
 export type MemoryBrowse=z.infer<typeof memoryBrowse>

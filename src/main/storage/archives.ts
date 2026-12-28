@@ -135,7 +135,7 @@ export class Archives {
     routes.committed(this.store.library.db,updated)
     if(next.done){
       this.discardStage()
-      if(staged.grant)void this.store.memory?.imports.provision(next.operation,staged.grant)
+      void this.store.memory?.imports.afterSave(next.operation,staged.grant)
     }
     else {
       staged.progress=next

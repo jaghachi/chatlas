@@ -8,12 +8,12 @@ import type { MemoryProps } from './MemorySettings'
 
 const labels=(c:ConnectionInfo)=>c.name+' · '+c.sourceId
 
-export function SemanticFields({slug,expect,question,ask,busy,run}:{
-  slug:string;expect:(s:string)=>void;question:string;ask:(s:string)=>void;busy:boolean;run:()=>void
+export function SemanticFields({slug,expect,question,ask,busy,run,fixed}:{
+  slug:string;expect?:(s:string)=>void;question:string;ask:(s:string)=>void;busy:boolean;run:()=>void;fixed?:boolean
 }){
   return <div className="memory-form">
     <p>Use a known page and a paraphrase with no distinctive words in common. This sends the question to this connection only. A pass requires vector search to rank the page first and keyword search to miss it.</p>
-    <label>Expected page slug<input value={slug} maxLength={1024} onChange={e=>expect(e.target.value)}/></label>
+    {!fixed&&<label>Expected page slug<input value={slug} maxLength={1024} onChange={e=>expect?.(e.target.value)}/></label>}
     <label>Paraphrased question<input value={question} maxLength={1000} onChange={e=>ask(e.target.value)}/></label>
     <button disabled={busy||!slug.trim()||!question.trim()} onClick={run}>Run read-only check</button>
   </div>

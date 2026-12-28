@@ -13,7 +13,7 @@ import type { MemorySettingsStore } from './settings'
 import { bindings } from '../storage/memoryScope'
 import { activeChat, projectionOrigin } from '../storage/memorySync'
 import { cleanEvidence,type Meta } from '../storage/memorySync'
-import { canSendRecent, previousEvidence } from '../storage/memoryLineage'
+import { canSendRecent, onMainPath, previousEvidence } from '../storage/memoryLineage'
 import { bounded,retrieveSources } from './retrieval'
 
 interface Handle {
@@ -67,11 +67,31 @@ export class MemoryAccess {
       const assistant=row?.role==='assistant'
       source.role=assistant?'assistant':'user'
       source.exchange=assistant?String(row?.parentId??origin.localId):origin.localId
-      const opposite=this.db.prepare(`SELECT p.remoteId FROM memory_projections p JOIN messages m ON p.localId=m.id
-        WHERE p.connection=? AND p.kind='message' AND p.state='active' AND p.chat=?
-        AND ((? AND m.id=? AND m.role='user') OR (NOT ? AND m.parentId=? AND m.role='assistant')) LIMIT 1`)
-        .get(origin.connection,origin.chat,+assistant,source.exchange,+assistant,origin.localId)
-      if(opposite)source.counterpart=String(opposite.remoteId)
+      // A retained handle can outlive a new main selection or a withdrawal.
+      // Rebuild links from active pages in this same source and conversation.
+      delete source.counterpart
+      delete source.replies
+      delete source.branch
+      const opposite=this.db.prepare(`SELECT p.remoteId,p.localId,p.revision FROM memory_projections p JOIN messages m ON p.localId=m.id
+        WHERE p.connection=? AND p.kind='message' AND p.state='active' AND p.chat=? AND p.project=?
+        AND ((? AND m.id=? AND m.role='user') OR (NOT ? AND m.parentId=? AND m.role='assistant')) ORDER BY m.ordinal`)
+        .all(origin.connection,origin.chat,origin.project,+assistant,source.exchange,+assistant,origin.localId)
+        .filter(p=>{
+          try{
+            return !!projectionOrigin(this.db,{...source,remoteId:String(p.remoteId),pageRevision:String(p.revision)})
+          }catch(e){if(publicIssue(e)==='memoryConflict')return false;throw e}
+        })
+      if(assistant){
+        if(opposite.length)source.counterpart=String(opposite[0]!.remoteId)
+        const main=this.db.prepare('SELECT mainId FROM conversations WHERE id=? AND classified=1').get(origin.chat)?.mainId
+        if(main)source.branch=onMainPath(this.db,origin.chat,origin.localId)?'main':'alternative'
+        else if(meta.branchTips&&this.db.prepare(`SELECT 1 FROM messages WHERE conversationId=? AND role='assistant'
+          AND parentId IS ? AND id!=? AND status='completed'`).get(origin.chat,row?.parentId??null,origin.localId))source.branch='unranked'
+      }else if(opposite.length){
+        source.replies=opposite.map(p=>({remoteId:String(p.remoteId),main:onMainPath(this.db,origin.chat,String(p.localId))}))
+          .sort((a,b)=>+b.main-+a.main)
+        source.counterpart=source.replies[0]!.remoteId
+      }
       if(meta.message?.model)source.model=meta.message.model
       if(meta.message?.provider)source.inference=meta.message.provider
     }
@@ -213,6 +233,7 @@ export class MemoryAccess {
         if(!origin)continue
         if(origin!==true)row.covered=[origin.localId,...origin.dependencies]
         this.attribute(row)
+        if(row.source.branch==='alternative')row.priority++
         this.rememberHandle(chat,policy,row,data.grants[row.source.connection]!)
         review.candidates.push(row)
       }
@@ -263,7 +284,9 @@ export class MemoryAccess {
     const s=item.source
     if(!s.role)return
     const label=s.role==='assistant'?'Assistant response · unverified':s.role==='user'?'User message':'Reviewed summary'
-    item.label='GBrain · '+s.sourceId+' · '+label+(s.model?' · '+s.model:'')
+    const branch=s.branch==='main'?' · Main branch':s.branch==='alternative'?' · Alternative branch':
+      s.branch==='unranked'?' · Alternative branch (no main selected)':''
+    item.label='GBrain · '+s.sourceId+' · '+label+branch+(s.model?' · '+s.model:'')
   }
   async browse(input:MemoryBrowse):Promise<Knowledge> {
     const chat=input.conversationId
@@ -293,7 +316,8 @@ export class MemoryAccess {
         const {source}=handle.item
         if(input.op==='exchange'){
           check(source.object==='page' && source.counterpart && source.exchange,'memoryScope')
-          const opposite=await brain.pageItem(source.counterpart,signal)
+          if(input.reply)check(source.replies?.some(r=>r.remoteId===input.reply),'memoryScope')
+          const opposite=await brain.pageItem(input.reply??source.counterpart,signal)
           const found=this.origin(opposite.source,scope.projectId)
           check(found && opposite.source.exchange===source.exchange && opposite.source.role!==source.role,'memoryScope')
           data={items:[opposite]}

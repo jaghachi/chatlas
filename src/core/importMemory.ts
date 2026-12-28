@@ -7,6 +7,7 @@ import {locationName,policyModel} from './memoryPolicy'
 
 const approved={operation:uid,stamp:z.hash('sha256'),confirmed:z.literal(true)}
 export const importMemoryAction=z.discriminatedUnion('op',[
+  z.strictObject({op:z.literal('missing')}),
   z.strictObject({op:z.literal('status'),operation:uid.optional(),offset:z.int().nonnegative().optional()}),
   z.strictObject({op:z.literal('prepare'),operation:uid,stamp:z.hash('sha256')}),
   z.strictObject({op:z.literal('stop'),operation:uid}),

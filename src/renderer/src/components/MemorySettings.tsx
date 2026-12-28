@@ -14,8 +14,8 @@ import './MemorySettings.css'
 export type Admin=(action:MemoryAdmin,done?:(result:Configuration)=>void)=>Promise<boolean>
 export interface MemoryProps {config:Configuration;admin:Admin;busy:boolean;projects:Project[];integrated?:boolean}
 export type MemoryTarget={tab:'Preferences'|'Connections';project:string}
-export function MemorySettings({library:l,manage,connections,target,inactive=false}:{
-  library:LibraryPanel;manage?:string;connections:(project:string)=>void;target?:MemoryTarget;inactive?:boolean
+export function MemorySettings({library:l,manage,connections,target,inactive=false,leave}:{
+  library:LibraryPanel;manage?:string;connections:(project:string)=>void;target?:MemoryTarget;inactive?:boolean;leave?:()=>void
 }){
   const [tab,select]=useState<'Preferences'|'Memory Map'|'Transfer'>('Preferences')
   const [config,update]=useState<Configuration>()
@@ -88,7 +88,7 @@ export function MemorySettings({library:l,manage,connections,target,inactive=fal
         </div>
       </div>}
       {!inactive && !manage && tab==='Memory Map'&&<PermissionMap {...props} initial={project.id} edit={id=>{choose(id);select('Preferences')}}/>}
-      {!inactive && !manage && tab==='Transfer'&&<MemoryTransfer {...props} library={l} project={project} key={project.id}/>}
+      {!inactive && !manage && tab==='Transfer'&&<MemoryTransfer {...props} leave={leave} library={l} project={project} key={project.id}/>}
     </>}
   </div>
 }

@@ -12,6 +12,9 @@ import { MemorySettingsStore } from './settings'
 import { bindings,liveBinding } from '../storage/memoryScope'
 import { shareable } from '../storage/memoryLineage'
 import { unassigned } from '../../core/library'
+import type {TransferSearch} from '../../core/transfers'
+import {checkTransferSearch} from './transferSearch'
+import { transferStatus } from './transferStatus'
 import { MemorySync } from './sync'
 import { HistoryMigration,syncRuns } from './migration'
 import { ImportMemory } from './importMemory'
@@ -29,6 +32,8 @@ export class MemoryService extends MemoryAccess {
     this.imports=new ImportMemory(this.db,this.settings,this.history,()=>this.clearHandles())
     store.memory=this
   }
+  searchTransfer(input:TransferSearch){return checkTransferSearch(this.db,this.settings,input)}
+  transfers(details:boolean){return transferStatus(this.db,this.settings,details)}
   close(){
     this.imports.close()
     this.clearHandles()
@@ -58,6 +63,16 @@ export class MemoryService extends MemoryAccess {
     validateMemoryRequest(action)
     let preview:SyncRun|undefined
     let omissions:MemorySettings['omissions']
+    const availability=(id:string)=>!this.settings.ready(id)?'Unlock the original connection':
+      !this.settings.usable(id)?'Check source access':undefined
+    if((action.op==='runs'||action.op==='run')&&['start','resume','retry','verify'].includes(action.action)){
+      for(const id of action.op==='runs'?action.ids:[action.id]){
+        const row=this.db.prepare('SELECT connection FROM memory_sync_runs WHERE id=?').get(id)
+        check(row,'changed')
+        check(this.settings.ready(String(row.connection)),'memoryLocked')
+        if(action.action==='start')check(this.settings.usable(String(row.connection)),'memoryUnavailable')
+      }
+    }
     switch(action.op){
       case 'status':break
       case 'test':await this.settings.use(action.id,()=>{},async()=>{});break
@@ -78,7 +93,7 @@ export class MemoryService extends MemoryAccess {
       case 'link':await this.settings.link(action);break
       case 'layout':this.settings.layout(action.positions,action.reset);break
       case 'analyze':preview=await this.history.analyze(action.scope);break
-      case 'batch':omissions=await this.history.analyzeProjects(action.scope,action.projects);break
+      case 'batch':omissions=await this.history.analyzeProjects(action.scope,action.projects,availability);break
       case 'runs':this.history.changeRuns(action.ids,action.action);break
       case 'stopAnalysis':this.history.cancel();break
       case 'run':this.history.change(action);break

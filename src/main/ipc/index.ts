@@ -165,6 +165,8 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
     }
   }
   handle('memoryAdmin', manageMemory)
+  handle('transferSearch', input=>store.memory!.searchTransfer(input))
+  handle('transferStatus', ({details})=>store.memory!.transfers(details))
   handle('importMemory', input=>store.memory!.imports.handle(input))
   store.memory!.imports.onAssignment=()=>{gateway.revalidate();turns.revalidateSources()}
   handle('memoryCredential',async action=>{

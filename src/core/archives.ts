@@ -53,7 +53,8 @@ export const importOptions = z.strictObject({ alias:bodyText(100),projectId:uid,
 export type ImportOptions = z.infer<typeof importOptions>
 // Deliberately separate from reader options, source matching and archive fingerprints.
 export const importMemoryOptions=z.strictObject({
-  users:z.boolean(),assistants:z.boolean(),unambiguous:z.boolean(),provision:z.boolean()
+  users:z.boolean(),assistants:z.boolean(),unambiguous:z.boolean(),provision:z.boolean(),
+  mode:z.enum(['automatic','guided']).optional(),allBranches:z.boolean().optional()
 })
 export type ImportMemoryOptions=z.infer<typeof importMemoryOptions>
 export const initialImportMemory:ImportMemoryOptions={users:true,assistants:true,unambiguous:true,provision:false}
@@ -94,7 +95,10 @@ export type ImportPreview = {
   recovery:number; unlinked:number; files:number; unavailable:number; unverified:number; enrichments:number
   destinations:{name:string;projectId:string;folder?:string;count:number;chat:string;create?:'folder'|'project'}[]
 }
-export interface ImportProgress extends ImportReport { operation:string;processed:number; total:number; batch:string; done:boolean }
+export interface ImportProgress extends ImportReport {
+  operation:string;processed:number; total:number; batch:string; done:boolean
+  catchUp?:{imports:number;unmatched:number}
+}
 export const provisionApproval=z.strictObject({profile:uid,stamp:z.hash('sha256'),confirmed:z.literal(true)})
 export type ProvisionApproval=z.infer<typeof provisionApproval>
 export const applyImport=z.strictObject({stamp:uid,confirmed:z.literal(true),memory:importMemoryOptions.optional(),

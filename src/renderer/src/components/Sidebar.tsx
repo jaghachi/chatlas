@@ -1,5 +1,6 @@
 import { BrainCircuit, ChevronDown, ChevronRight, CircleAlert, Database, FolderKanban, Inbox, Link2, ScanSearch, Palette, Plus, Search, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { accepted } from '../../../core/transfers'
 import { issues, type Conversation } from '../../../core/contracts'
 import { checkedSources, type ImportDestination, type ImportReview } from '../../../core/importMemory'
 import { unassigned } from '../../../core/library'
@@ -7,6 +8,7 @@ import { type Theme, themes } from '../themes'
 import { Mark } from './Brand'
 
 import { Folders } from './Folders'
+import { TransferIndicator } from './TransferCenter'
 import { usePendingImport } from './ImportReview'
 import { filing, type Organization } from '../organization'
 
@@ -139,8 +141,8 @@ function sourceStatus(review: ImportReview, d: ImportDestination) {
   if (runs.some(r => r.counts.failed || r.counts.conflict)) return { label: 'Transfer error', error: 'Review failed or conflicting records.' }
   if (runs.some(r => r.state === 'running' || r.counts.writing || r.counts.verify)) return { label: 'Transferring' }
   if (runs.some(r => r.state === 'paused')) return { label: 'Paused' }
-  const submitted = runs.reduce((n,r) => n + (r.submitted ?? 0), 0)
-  if (submitted) return { label: submitted.toLocaleString() + ' submitted' }
+  const saved = runs.reduce((n,r) => n + accepted(r.counts), 0)
+  if (saved) return { label: saved.toLocaleString() + ' accepted' }
   return { label: 'Linked · 0 sent', linked: true, hint: 'Source linked. No messages sent from this import. Click to review the transfer.' }
 }
 
@@ -180,7 +182,11 @@ function ProjectList({ library, review, choose }: {
       <div className="project-list">
         {shown.map(p => {
           const count = counts.get(p.id) ?? 0
-          const status = statuses.get(p.id)
+          const setup = statuses.get(p.id)
+          const progress = library.transfers.status?.projects[p.id]
+          const showProgress = progress && !setup?.error && (!setup || setup.linked || progress.unresolved)
+          const status = showProgress ? {label:progress.unresolved?progress.label:progress.accepted.toLocaleString()+' accepted',
+            error:progress.failed||progress.conflict?'Open transfer details':undefined,linked:false,hint:undefined} : setup
           return <div className="project-row" key={p.id}>
             <button ref={p.id === active ? currentRow : null}
               aria-current={p.id === active ? 'true' : undefined} aria-label={'Open project ' + p.name}
@@ -188,10 +194,10 @@ function ProjectList({ library, review, choose }: {
               onClick={() => { setFilter(''); if (p.id !== active) choose(p.id) }}>
               {p.id === unassigned ? <Inbox/> : <FolderKanban/>}<span>{p.name}</span><small>{count.toLocaleString()}</small>
             </button>
-            {review && status && <button className="project-transfer" data-error={!!status.error}
+            {status && <button className="project-transfer" data-error={!!status.error}
               aria-label={'GBrain for ' + p.name + ' · ' + status.label}
               title={'GBrain · ' + p.name + ' · ' + (status.error ?? status.hint ?? status.label)}
-              onClick={() => library.openReview(review,p.id)}>
+              onClick={() => showProgress || !review ? library.open('Transfers') : library.openReview(review,p.id)}>
               {status.error ? <CircleAlert/> : status.linked ? <Link2 color="var(--accent)"/> : <BrainCircuit/>}<span>{status.label}</span>
             </button>}
           </div>
@@ -204,7 +210,7 @@ function ProjectList({ library, review, choose }: {
 
 function ImportStatus({ review, open }: { review: ImportReview; open: () => void }) {
   const errors = review.destinations.filter(d => d.issue).length
-  const submitted = review.runs.reduce((n,r) => n + (r.submitted ?? 0), 0)
+  const saved = review.runs.reduce((n,r) => n + accepted(r.counts), 0)
   const setup = review.setup
   const detail = review.activity ? review.activity.phase === 'preparing' ? 'Preparing preview' :
     setup ? checkedSources(setup).toLocaleString() + ' of ' + setup.total.toLocaleString() + ' projects checked' : 'Setting up sources' :
@@ -214,7 +220,7 @@ function ImportStatus({ review, open }: { review: ImportReview; open: () => void
     review.runs.some(r => r.state === 'running') ? 'Transferring' :
     review.runs.some(r => r.state === 'paused') ? 'Transfer paused' : 'Review import'
   return <button className="sidebar-import" onClick={open} title="Open GBrain import review">
-    <BrainCircuit/><span>GBrain · {submitted.toLocaleString()} submitted<small>{detail}</small></span><ChevronRight/>
+    <BrainCircuit/><span>GBrain · {saved.toLocaleString()} accepted<small>{detail}</small></span><ChevronRight/>
   </button>
 }
 
@@ -251,7 +257,9 @@ export default function Sidebar({ org, library, settingsOpen, conversations, cur
     </label>
     <Folders key={folderKey} collapseKey={folderKey} org={org} conversations={conversations.filter(c => c.projectId===library.active)} current={current} open={open}
       search={search} importChats={() => library.open('Import')} manageTrash={() => library.open('Trash')}/>
-    {review && <ImportStatus review={review} open={() => library.openReview(review)}/>}
+    {review && !library.transfers.status?.headline?.unresolved && (review.activity || !library.transfers.status?.headline ||
+      (review.draft&&!review.runs.some(r=>r.state!=='preview'))) ?
+      <ImportStatus review={review} open={() => library.openReview(review)}/> : <TransferIndicator library={library}/>}
     <button className="sidebar-trash" aria-label="Trash" title="View and manage Trash in this project" onClick={() => library.open('Trash')}>
       <Trash2/>Trash <span>{library.trash.length.toLocaleString()}</span>
     </button>

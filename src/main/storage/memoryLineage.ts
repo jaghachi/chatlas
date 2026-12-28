@@ -8,6 +8,46 @@ export function onPath(db:DatabaseSync,chat:string,tip:string,id:string){
     WHERE conversationId=? AND parentId IS NOT NULL AND status='completed')
     SELECT 1 FROM path WHERE id=?`).get(tip,chat,id)
 }
+// Keep each message once, with the completed replies that made it
+// eligible at preview time. Hiding one reply leaves the shared prompt
+// eligible through its other original replies, never a reply added later.
+// Parents precede children by schema invariant. At write time validate
+// only the original ancestry, up to the approved reply.
+export function completedBranches(db:DatabaseSync,chat:string,tip?:string){
+  const ancestors=tip?`WITH RECURSIVE branch(id) AS (SELECT ? UNION
+    SELECT parentId FROM messages JOIN branch ON messages.id=branch.id
+    WHERE conversationId=? AND parentId IS NOT NULL)`:''
+  const rows=db.prepare(`${ancestors}
+    SELECT m.id,m.parentId,m.role,a.attemptId FROM messages m
+    LEFT JOIN import_history h ON h.messageId=m.id LEFT JOIN attempts a ON a.answerId=m.id
+    WHERE m.conversationId=? ${tip?'AND m.id IN (SELECT id FROM branch)':''}
+      AND m.status='completed' AND h.transferBlock IS NULL
+      AND (h.kind IS NULL OR h.kind IN ('text','transcripts'))
+      AND m.text!='[Google-grounded answer · available in desktop chat history only]'
+      AND NOT EXISTS(SELECT 1 FROM display_answers WHERE answer=m.id)
+      AND NOT EXISTS(SELECT 1 FROM restricted_items WHERE id=m.id UNION ALL SELECT 1 FROM forgotten WHERE id=m.id)
+      AND m.id NOT IN (SELECT value FROM graph_states g,json_each(g.data,'$.hiddenMessages') WHERE g.conversationId=?)
+    ORDER BY m.ordinal`).all(...(tip?[tip,chat]:[]),chat,chat)
+  const parents=new Map<string,string|null>(),replies=new Map<string,string[]>()
+  for(const row of rows){
+    const id=String(row.id),parent=row.parentId?String(row.parentId):null
+    if(parent&&!parents.has(parent))continue
+    if(row.attemptId&&!visibleInputs(db,chat,[id],id,false))continue
+    parents.set(id,parent)
+    if(row.role!=='assistant')continue
+    let current:string|null=id
+    // Stop at the previous completed exchange. An unfinished follow-up
+    // never disqualifies the completed exchanges before it.
+    while(current){
+      const tips=replies.get(current)
+      if(tips?.[0]===current)break
+      if(tips)tips.push(id)
+      else replies.set(current,[id])
+      current=parents.get(current)??null
+    }
+  }
+  return replies
+}
 export function onMainPath(db:DatabaseSync,chat:string,id:string){
   const tip=db.prepare('SELECT mainId FROM conversations WHERE id=? AND classified=1').get(chat)?.mainId
   return !!tip && onPath(db,chat,String(tip),id)

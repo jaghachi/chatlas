@@ -27,6 +27,8 @@ export interface ExternalSource extends ExternalPin {
   object:'fact'|'page'; remoteId:string; pageRevision?:string; origin?:{conversationId:string;id:string}
   provenance?:string; entity?:string; category?:string; validity?:string; trust?:string
   role?:'user'|'assistant'|'summary';exchange?:string;counterpart?:string;model?:string;inference?:string
+  branch?:'main'|'alternative'|'unranked'
+  replies?:{remoteId:string;main:boolean}[]
 }
 export type EvidenceSource = Citation | ExternalSource
 export interface Evidence<S extends EvidenceSource=EvidenceSource> {

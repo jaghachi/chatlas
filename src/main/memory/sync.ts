@@ -30,6 +30,8 @@ export class MemorySync {
   private get db(){return this.store.library.db}
   constructor(private store:SQLiteStore,private settings:MemorySettingsStore,private automatic=true){
     this.db.exec(`UPDATE memory_sync_jobs SET state='verify' WHERE state='writing';
+      UPDATE memory_sync_jobs SET state='verify' WHERE state='cancelled' AND json_extract(metadata,'$.uncertain')
+        AND run IN (SELECT id FROM memory_sync_runs WHERE state='cancelled');
       DELETE FROM memory_sync_runs WHERE state='building';`)
     this.schedule()
   }
@@ -122,12 +124,12 @@ export class MemorySync {
     const job=this.job(id)
     check(job&&['failed','verify','conflict'].includes(job.state),'changed')
     check(this.permitted({...job,state:'verify'}),'memoryLocked')
+    const verify=job.kind==='manual'||job.state==='verify'||job.state==='conflict'||JSON.parse(job.metadata).uncertain
     if(job.run){
       const state=this.db.prepare('SELECT state FROM memory_sync_runs WHERE id=?').get(job.run)?.state
-      check(state==='running'||state==='complete','changed')
+      check(state==='running'||state==='complete'||state==='cancelled'&&verify,'changed')
       if(state==='complete')this.db.prepare("UPDATE memory_sync_runs SET state='running' WHERE id=?").run(job.run)
     }
-    const verify=job.kind==='manual'||job.state==='verify'||job.state==='conflict'||JSON.parse(job.metadata).uncertain
     this.db.prepare('UPDATE memory_sync_jobs SET state=?,attempts=0,issue=NULL,nextAt=0 WHERE id=?')
       .run(verify?'verify':'pending',id)
   }
@@ -183,8 +185,9 @@ export class MemorySync {
   }
   private command(j:Job,meta:Meta):Mutation|undefined {
     if(meta.importId&&(!this.db.prepare(`SELECT 1 FROM import_history WHERE textImportId=? AND messageId=?
-      AND transferBlock IS NULL`).get(meta.importId,j.localId)||projection(this.db,j.connection,j.localId)||
+      AND transferBlock IS NULL`).get(meta.textImportId??meta.importId,j.localId)||projection(this.db,j.connection,j.localId)||
       importConflict(this.db,j.connection,j.chat,j.localId,j.id)))return
+    if(j.kind==='message'&&!meta.importId&&j.run&&importConflict(this.db,j.connection,j.chat,j.localId,j.id))return
     if(j.kind==='withdraw'){
       check(meta.remoteId,'storage')
       if(meta.incoming && (!activeChat(this.db,j.chat,j.project) ||
@@ -259,9 +262,10 @@ export class MemorySync {
     if(issue==='memoryReceiptMissing'){
       // Retry reproducible writes only, with the same payload and request ID.
       // A manual fact's text is deliberately absent from the job log.
-      if(j.run && this.db.prepare("SELECT 1 FROM memory_sync_runs WHERE id=? AND state='cancelled'").get(j.run))
+      if(j.run && this.db.prepare("SELECT 1 FROM memory_sync_runs WHERE id=? AND state='cancelled'").get(j.run)){
+        this.db.prepare("UPDATE memory_sync_jobs SET metadata=json_remove(metadata,'$.uncertain') WHERE id=?").run(j.id)
         this.set(j.id,'cancelled')
-      else if(j.kind==='manual'||j.attempts>=5)this.set(j.id,'failed',issue)
+      }else if(j.kind==='manual'||j.attempts>=5)this.set(j.id,'failed',issue)
       else this.set(j.id,'pending',issue,2000)
     }else if(issue==='memoryConflict'){
       this.set(j.id,'conflict',issue)

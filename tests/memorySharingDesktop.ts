@@ -250,7 +250,7 @@ test('Connect the owner service, assign an existing project and review a workspa
   const dir=temporaryProfile(t)
   const server=await simulatedMemory(t,'home'),peer=server.peer('work')
   const fixture=await mockProvisioning(t,server.endpoint,'work',peer.secret)
-  await stub(t)
+  await stub(t,0)
   const store=new SQLiteStore(join(dir,'chatvas.sqlite'))
   const id=store.library.change({op:'create',name:'Orchard'})
   for(const [owner,label] of [[id,'Orchard'],[unassigned,'Personal']] as const){
@@ -298,7 +298,15 @@ test('Connect the owner service, assign an existing project and review a workspa
     await memory.getByText('Review this batch').waitFor()
     const approve=memory.getByLabel(/I approve sending these previews/)
     await approve.check()
-    const start=control('Start reviewed transfers')
+    await memory.getByLabel('From',{exact:true}).fill('2020-01-01')
+    await memory.getByText(/This selection changed/).waitFor()
+    assert.equal(await control('Start transfer').count(),0)
+    await memory.getByLabel('From',{exact:true}).fill('')
+    await control('Rebuild preview').click()
+    await memory.getByText('Review this batch').waitFor()
+    assert.ok(!await approve.isChecked())
+    await approve.check()
+    const start=control('Start transfer')
     const colors=await start.evaluate(el=>[getComputedStyle(el).color,getComputedStyle(el).backgroundColor])
     assert.notEqual(colors[0],colors[1])
     await shot('transfer')
@@ -315,7 +323,101 @@ test('Connect the owner service, assign an existing project and review a workspa
     await control('Preview locally').click()
     await t.waitFor(async()=>assert.equal(await memory.getByText(/2 unchanged/).count(),2))
     assert.equal(server.calls.filter(c=>c.name==='put_page').length,writes)
-    assert.equal(await control('Start reviewed transfers').count(),0)
+    assert.equal(await control('Start transfer').count(),0)
   }catch(e){await shot('transfer-failure');throw e}
   finally{await close()}
+})
+
+test('GBrain transfer stays visible after closing Settings, switching projects, collapsing the sidebar and restarting',{timeout:90000},async t=>{
+  const dir=temporaryProfile(t),server=await simulatedMemory(t,'personal')
+  await stub(t,0)
+  const store=new SQLiteStore(join(dir,'chatvas.sqlite'))
+  const {Vault}=await import('../src/main/credentials/vault')
+  const {MemoryService}=await import('../src/main/memory/service')
+  const {defaults,initialPolicy}=await import('../src/core/memory')
+  const service=new MemoryService(store,Vault.sessionOnly(''),false)
+  const personal=await server.connect(service,'personal')
+  await service.admin({op:'defaults',settings:{...defaults,provider:'gbrain',policy:{...initialPolicy,server:personal,personal}},confirmed:true})
+  const project=store.library.change({op:'create',name:'Other project'})
+  store.create(project)
+  const chat=store.create(unassigned),attempt=pending(chat)
+  store.commit({attempt,selectionAtStart:null,newPrompt:{text:'Check the blue pot',parentId:null}})
+  store.save({...attempt,status:'completed',text:'Try the porch'})
+  const run=await service.history.analyze({project:unassigned,chats:[chat],paths:{},messages:true,assistants:true,
+    unambiguous:true,memories:false,summaries:false})
+  assert.equal(run.summary.messages,2)
+  service.history.changeRuns([run.id],'start')
+  service.history.changeRuns([run.id],'pause')
+  service.close();store.close()
+  const requests=server.state.requests
+  const secret=join(dir,'test-secret.txt')
+  const {writeFileSync}=await import('node:fs')
+  writeFileSync(secret,server.secret)
+  // Drop the acknowledgment of the first write. Hold the receipt check
+  // through an actual desktop shutdown, then unlock and resolve it.
+  const hold=Promise.withResolvers<void>()
+  t.after(()=>hold.resolve())
+  for(const stage of ['locked','write','recover'] as const){
+    const {app,page,close}=await desktop(dir)
+    try{
+      if(!await page.locator('.sidebar').isVisible())await button(page,'Toggle conversations').click()
+      const card=page.locator('.sidebar-transfer')
+      const details=page.locator('.transfer-center')
+      if(stage==='locked'){
+        await card.getByText('0 of 2 accepted').waitFor()
+        await button(page,'Open project Other project').click()
+        const {open,control}=panel(page)
+        await open()
+        await control('Transfer').click()
+        await button(page,'Done').click()
+        await card.click()
+        await details.getByText(/Locked · 0%/).waitFor()
+        await button(page,'Done').click()
+        await button(page,'Toggle conversations').click()
+        await page.reload()
+        await page.locator('.transfer-chip').click()
+        await details.getByText(/Locked · 0%/).waitFor()
+        await button(page,'Done').click()
+        await button(page,'Toggle conversations').click()
+        assert.equal(server.state.requests,requests)
+        continue
+      }
+      await card.click()
+      await details.getByText('Project details',{exact:false}).click()
+      if(stage==='write'||await button(page,'Unlock connection').isVisible()){
+        await button(page,'Unlock connection').click()
+        await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},secret)
+        await button(page,'Choose secret file and unlock').click()
+        await page.locator('.import-settings').getByText('Saved.',{exact:true}).waitFor()
+        await button(page,'Return to transfers').click()
+      }
+      if(stage==='write'){
+        assert.equal(server.pages.size,0)
+        server.state.drop='put_page'
+        server.state.delayOp='get_write_request'
+        server.state.delay=hold.promise
+        await button(page,'Resume').click()
+        await button(page,'Done').click()
+        await card.getByText('1 of 2 accepted').waitFor({timeout:16000})
+        await t.waitFor(()=>assert.equal(server.calls.filter(c=>c.name==='get_write_request').length,1),{timeout:16000})
+        assert.equal(server.pages.size,2)
+        continue
+      }
+      await button(page,'Done').click()
+      await card.getByText('2 of 2 accepted').waitFor({timeout:16000})
+      assert.equal(server.pages.size,2)
+      const lookups=server.calls.filter(c=>c.name==='get_write_request').map(c=>c.args.request_id)
+      assert.ok(lookups.length>=2)
+      assert.equal(new Set(lookups).size,1)
+      assert.equal(server.calls.filter(c=>c.name==='put_page').length,2)
+      await card.click()
+      await details.getByText(/Indexing unconfirmed/).waitFor()
+      await button(page,'Done').click()
+      assert.ok(!server.calls.some(c=>c.name==='query'))
+    }catch(e){await panel(page).shot('transfer-center-failure');throw e}
+    finally{
+      await close()
+      if(stage==='write'){server.state.delay=undefined;hold.resolve()}
+    }
+  }
 })

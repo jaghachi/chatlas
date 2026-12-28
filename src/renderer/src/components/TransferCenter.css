@@ -1,0 +1,27 @@
+.sidebar-transfer { padding: 9px 11px; background:var(--surface); }
+.sidebar-transfer > span { flex:1; display:grid; gap:4px; }
+.sidebar-transfer strong, .sidebar-transfer span span { display:flex; gap:7px; align-items:center; }
+.sidebar-transfer strong { font-size:13px; margin-bottom:2px; }
+.sidebar-transfer span span { justify-content:space-between; }
+.sidebar-transfer b,.transfer-chip { color:var(--accent); }
+.sidebar-transfer progress,.transfer-totals progress { display:block; width:100%; height:5px; accent-color:var(--accent); border:0; }
+.sidebar-transfer progress::-webkit-progress-bar,.transfer-totals progress::-webkit-progress-bar { background:var(--tint); border-radius:4px; }
+.sidebar-transfer progress::-webkit-progress-value,.transfer-totals progress::-webkit-progress-value { background:var(--accent); border-radius:4px; }
+.transfer-chip { border:var(--line); font-size:12px; gap:5px; background:var(--surface); white-space:nowrap; }
+.transfer-chip svg { width:16px; height:16px; }
+.transfer-totals { display:grid; gap:8px; }
+.transfer-row { padding:10px 0; border-top:var(--line); }
+.transfer-row > summary { font-weight:500; font-size:13px; overflow-wrap:anywhere; }
+.transfer-row > summary small { margin:2px 0 0 16px; }
+.transfer-row > .transfer-batch { padding:12px 0 0 16px; }
+.transfer-row > summary,.transfer-batch summary { color:var(--accent); cursor:pointer; }
+.transfer-project { display:flex; align-items:center; gap:10px; border-top:var(--line); padding:10px 0; flex-wrap:wrap; }
+.transfer-project > div:first-child { flex:1 1 225px; overflow-wrap:anywhere; }
+.transfer-center .import-section { display:grid; gap:12px; }
+.transfer-center .import-heading { overflow-wrap:anywhere; }
+@media(max-width:980px) { .transfer-chip span { display:none; } }
+@media(max-height:700px) { .sidebar-transfer { padding:4px 7px; } .sidebar-transfer > span { gap:2px; } }
+.transfer-search { min-width:0; padding:12px; border:var(--line); border-radius:10px; background:var(--surface); }
+.transfer-search blockquote { margin:4px 0; padding:8px 12px; border-left:3px solid var(--accent); white-space:pre-wrap; overflow-wrap:anywhere; }
+.transfer-search :is(label,input,select) { min-width:0; max-width:100%; }
+.transfer-search select { width:100%; text-overflow:ellipsis; }

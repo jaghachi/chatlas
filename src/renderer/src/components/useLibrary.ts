@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { unassigned, type Citation, type LibraryInfo } from '../../../core/library'
 import type { ImportReview } from '../../../core/importMemory'
+import { useTransfers } from './useTransfers'
 import { filing } from '../organization'
 import { unwrap, type Workspace } from '../workspace'
 import type { Canvas } from './useCanvas'
 
-export type DataTab = 'Projects'|'Search'|'Memory'|'Import'|'Export'|'Archive'|'Trash'|'Delete'
+export type DataTab = 'Projects'|'Search'|'Memory'|'Import'|'Transfers'|'Export'|'Archive'|'Trash'|'Delete'
 export type MapView = { tab:'Project'|'Draft'|'Reply'|'Preview'|'Knowledge'; answer?:string }
 type Location = Citation | (Pick<Citation,'id'|'conversationId'> & {kind?:never})
-export function useLibrary(w:Workspace,c:Canvas,model:string) {
+export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false) {
   const [info,setInfo] = useState<LibraryInfo>()
   const [tab,setTab] = useState<DataTab>()
+  const transfers=useTransfers(w.host?.mode==='standalone',tab,settingsOpen)
   const [review,setReview] = useState<(Pick<ImportReview,'progress'|'options'> & {project?:string})>()
   const [map,showMap] = useState<MapView>()
   const [knowledge,requestKnowledge]=useState<string>()
@@ -74,6 +76,6 @@ export function useLibrary(w:Workspace,c:Canvas,model:string) {
     close()
     await w.open(selected?.id, id)
   }
-  return { active,info,model,searchKnowledge,refresh,reload,open,review,openReview,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
+  return { active,info,model,transfers,searchKnowledge,refresh,reload,open,review,openReview,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
 }
 export type LibraryPanel = ReturnType<typeof useLibrary>

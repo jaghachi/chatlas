@@ -13,6 +13,7 @@ import { ancestry } from '../../core/conversations'
 import { useWorkspace } from './workspace'
 import type { ExternalPin, RecallOptions } from '../../core/library'
 import { refOf, type CardRevision } from '../../core/graph'
+import { TransferIndicator } from './components/TransferCenter'
 import { useLibrary } from './components/useLibrary'
 import { LibraryDialog } from './components/LibraryDialog'
 import { MemoryMap } from './components/MemoryMap'
@@ -81,7 +82,7 @@ function App() {
     binding:workspace.catalog?.scope},()=>setTree(true))
   const runs=useRunPicker(workspace,org,canvas.drafts.board.prompts)
   const {selection}=canvas.main
-  const library = useLibrary(workspace,canvas,model)
+  const library = useLibrary(workspace,canvas,model,!!showSettings)
   const tools=useTools(library)
   const discussion=useDiscussion(library)
   const [recalls,setRecalls] = useState<Record<string,RecallOptions>>({})
@@ -244,6 +245,7 @@ function App() {
       <header className="chat-header">
         <button className="icon" aria-label="Toggle conversations" title="Toggle conversations" aria-expanded={sidebar}
           onClick={toggleSidebar}><PanelLeft/></button>
+        {!sidebar && <TransferIndicator library={library} compact/>}
         {!sidebar && <button className="icon" title="New conversation" aria-label="New conversation" onClick={() => open()}><Plus/></button>}
         <div className="history">
           <button className="icon" aria-label="Back" disabled={history.id !== id || !history.back.length} onClick={() => travel('back')}><ArrowLeft/></button>

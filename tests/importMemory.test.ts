@@ -4,6 +4,7 @@ import test,{type TestContext} from 'node:test'
 import {defaults,initialPolicy,inherited} from '../src/core/memory'
 import {importDestinations,importTargets} from '../src/core/importMemory'
 import {policyModel} from '../src/core/memoryPolicy'
+import {transferProgress} from '../src/core/transfers'
 import {Vault} from '../src/main/credentials/vault'
 import {MemoryService} from '../src/main/memory/service'
 import {pathTips} from '../src/main/memory/migration'
@@ -13,7 +14,7 @@ import {initialImportMemory,type ImportOptions} from '../src/core/archives'
 import {unassigned} from '../src/core/library'
 import {Archives} from '../src/main/storage/archives'
 import {importChats,importMembers,importOperation,importProjects} from '../src/main/storage/importScope'
-import {temporary} from './helpers'
+import {route,temporary} from './helpers'
 
 const options:ImportOptions={alias:'synthetic',projectId:unassigned,linkLegacy:false,restore:false,content:['text']}
 const prefs=initialImportMemory
@@ -748,4 +749,390 @@ test('Stopping provisioning interrupts only that import and a retry recovers the
     assert.equal(completed.destinations.filter(d=>d.provisioned).length,2)
     assert.equal(fixture.calls[1]?.key,fixture.calls[2]?.key)
   }finally{hold.resolve()}
+})
+
+test('Only approved mixed records contribute to the total, and cancellation stays distinct from indexing',()=>{
+  const result=transferProgress([
+    {state:'preview',counts:{preview:15},summaries:5,memories:10},
+    {state:'cancelled',counts:{indexed:1,committed:1,cancelled:2,skipped:1},summaries:1,memories:1}
+  ])
+  assert.deepEqual([result.total,result.accepted,result.indexed,result.cancelled,result.skipped],[5,2,1,2,1])
+  assert.deepEqual([result.messages,result.summaries,result.memories,result.mixed],[3,1,1,true])
+  assert.equal(result.label,'Cancelled')
+})
+
+test('Transfer status counts approved jobs once, reads all batch members and never contacts GBrain',async t=>{
+  const {db,service,server,personal}=await connected(t)
+  const requests=server.state.requests
+  const addRun=db.prepare("INSERT INTO memory_sync_runs VALUES (?,?,?,?,1234,'test',?)")
+  const addJob=db.prepare(`INSERT INTO memory_sync_jobs(id,connection,run,project,chat,localId,kind,hash,metadata,state,createdAt)
+    VALUES (?,?,?,?,'chat',?,'message','hash','{}',?,1234)`)
+  function run(id:string,state:string,states:string[],batchId?:string){
+    addRun.run(id,unassigned,personal,state,JSON.stringify({messages:states.length,summaries:0,memories:0,batchId}))
+    states.forEach((s,i)=>addJob.run(id+'-'+i,personal,id,unassigned,id+'-'+i,s))
+  }
+  run('unapproved','preview',['preview'])
+  run('scanning','building',['preview'])
+  run('unknown1','complete',['committed'])
+  run('unknown2','complete',['committed'])
+  run('current','running',['committed','committed','committed','committed','embedded','indexed','pending','pending','verify','failed'],'one')
+  for(let n=0;n<58;n++)run('old-'+n,'complete',['indexed'],'large')
+  const status=service.transfers(false)
+  assert.equal(status.batches.length,0)
+  const p=status.headline!
+  assert.deepEqual([p.total,p.accepted,p.percent,p.indexed,p.pending,p.verify,p.failed],[10,6,60,1,2,1,1])
+  const detail=service.transfers(true)
+  assert.deepEqual(detail.headline,p)
+  assert.equal(detail.batches.length,4)
+  assert.equal(detail.batches.find(b=>b.id==='large')!.runs.length,58)
+  const settings=await service.admin({op:'status'})
+  assert.equal(settings.runs.filter(r=>r.summary.batchId==='large').length,58)
+  assert.equal(detail.batches.filter(b=>b.origin==='Earlier transfer').length,2)
+  assert.deepEqual(detail.batches[0]!.runs[0]!.actions,['pause','cancel','retry'])
+  service.history.changeRuns(['current'],'pause')
+  assert.equal(service.transfers(false).headline?.paused,1)
+  service.history.changeRuns(['current'],'resume')
+  assert.equal(service.transfers(false).headline?.active,1)
+  assert.equal(server.state.requests,requests)
+  assert.ok(!JSON.stringify(detail).includes(server.secret))
+})
+
+test('Automatic preparation stops at one review for 46 ready projects, preserving both failed destinations and Personal',async t=>{
+  const {service,personal,preview,api,settle,server,db}=await connected(t)
+  const fixture=await mockProvisioning(t,server.endpoint,'unused','never')
+  const setup=await service.admin({op:'provisioner',base:fixture.base,server:personal,automatic:false,secret:fixture.secret,confirmed:true})
+  const plan=await preview(Array.from({length:48},(_,i)=>conversation('chat'+i,'Project '+i)),{...options,organization:'projects'})
+  const targets=importDestinations(setup,plan.destinations)
+  assert.equal(targets.length,48)
+  targets.forEach((d,i)=>{
+    const source='test-'+i
+    fixture.projects.set(d.project,{source,token:server.peer(source).secret,status:i<2?503:0})
+  })
+  const grant={profile:setup.provisioning!.id,stamp:setup.stamp,confirmed:true as const}
+  const choice={...prefs,mode:'automatic' as const,provision:true}
+  let progress=api.apply(plan.stamp,true,50,choice,grant)
+  while(!progress.done)progress=api.apply(plan.stamp,true,50,choice,grant)
+  const {operation}=progress
+  await t.waitFor(async()=>assert.ok(!(await service.imports.handle({op:'status',operation}))?.activity),{timeout:30000})
+  const state=await settle(operation)
+  assert.ok(state.draft)
+  assert.equal(state.draft.stale,false)
+  assert.equal(state.runs.length,46)
+  assert.equal(state.destinations.filter(d=>d.issue).length,2)
+  assert.ok(state.runs.every(r=>r.state==='preview'&&r.connection!==personal&&r.summary.messages===2))
+  assert.equal(service.transfers(false).headline,undefined)
+  assert.equal(server.calls.filter(c=>c.name==='put_page').length,0)
+  await service.imports.handle({op:'start',operation,stamp:state.stamp,confirmed:true,review:state.draft.review})
+  const detail=service.transfers(true)
+  assert.equal(detail.reviews[0]?.errors,2)
+  assert.equal(detail.batches.length,1)
+  assert.equal(detail.batches[0]?.runs.length,46)
+  assert.equal(detail.headline?.pending,92)
+  assert.equal(detail.batches[0]?.omissions.length,2)
+  assert.deepEqual(detail.batches[0]?.omissions.map(o=>o.project),state.destinations.filter(d=>d.issue).map(d=>d.project))
+  assert.equal(new Set(db.prepare("SELECT json_extract(summary,'$.batchId') id FROM memory_sync_runs").all().map(r=>r.id)).size,1)
+  assert.equal(server.pages.size,0)
+  for(const p of fixture.projects.values())p.status=0
+  await service.imports.handle({op:'provision',operation,profile:grant.profile,stamp:state.stamp,confirmed:true})
+  assert.equal((await settle(operation)).destinations.filter(d=>d.source).length,48)
+  const repaired=service.transfers(true)
+  assert.equal(repaired.batches[0]?.runs.length,46)
+  assert.equal(repaired.reviews[0]?.errors,0)
+  assert.deepEqual(repaired.batches[0]?.omissions,detail.batches[0]?.omissions)
+  const catchUp=(await service.imports.handle({op:'missing'}))!.progress.operation
+  await t.waitFor(async()=>assert.ok(!(await service.imports.handle({op:'status',operation:catchUp}))?.activity),{timeout:30000})
+  const review=await settle(catchUp)
+  assert.equal(review.runs.filter(r=>r.summary.messages).length,2)
+  assert.equal(review.runs.reduce((n,r)=>n+r.summary.messages,0),4)
+  assert.equal(service.transfers(true).batches.length,1)
+  await service.imports.handle({op:'start',operation:catchUp,stamp:review.stamp,review:review.draft!.review,confirmed:true})
+  const batches=service.transfers(true).batches
+  assert.equal(batches.length,2)
+  assert.equal(batches.find(b=>b.origin==='Import')!.runs.length,46)
+  const separate=batches.find(b=>b.origin==='Missing messages')!
+  assert.equal(separate.runs.length,2)
+  assert.equal(separate.exclusions['Already queued'],92)
+  assert.equal(service.transfers(false).headline?.total,96)
+  assert.equal(server.calls.filter(c=>c.name==='put_page').length,0)
+})
+
+test('Automatic setup with no ready projects leaves the local import and permissions untouched',async t=>{
+  const {service,preview,api,settle,store,server,db}=await connected(t)
+  const plan=await preview([conversation('blocked','Needs access')],{...options,organization:'projects'})
+  const before=server.state.requests
+  const {operation}=api.apply(plan.stamp,true,8,{...prefs,allBranches:true,mode:'automatic',provision:true})
+  const state=await settle(operation)
+  assert.equal(state.draft,undefined)
+  assert.equal(state.destinations[0]?.status,'missing')
+  assert.equal(state.runs.length,0)
+  assert.equal(service.transfers(true).headline,undefined)
+  assert.ok(store.list().conversations.some(c=>c.title==='Example blocked'))
+  assert.equal(db.prepare('SELECT count(*) n FROM memory_sync_jobs').get()!.n,0)
+  assert.equal(server.state.requests,before)
+})
+
+test('An expired review cannot start and a new preview needs its own approval',async t=>{
+  const {service,api,preview,prepare,db,server,settle}=await connected(t)
+  const {operation}=api.apply((await preview([conversation('expired')])).stamp,true,8,{...prefs,allBranches:true})
+  const original=await prepare(operation)
+  db.prepare('UPDATE memory_sync_runs SET createdAt=createdAt-3600001 WHERE id=?').run(original.runs[0]!.id)
+  const start={op:'start' as const,operation,stamp:original.stamp,review:original.draft!.review,confirmed:true as const}
+  await assert.rejects(service.imports.handle(start),{issue:'changed'})
+  assert.ok((await settle(operation)).draft?.stale)
+  const next=await prepare(operation)
+  assert.notEqual(next.draft?.review,start.review)
+  await assert.rejects(service.imports.handle(start),{issue:'changed'})
+  assert.equal(service.transfers(false).headline,undefined)
+  assert.equal(server.pages.size,0)
+})
+
+test('Guided setup waits for preview, and a locked connection makes approval stale',async t=>{
+  const {service,personal,preview,api,settle,prepare,server}=await connected(t)
+  const local=await preview([conversation('guided')])
+  const before=server.state.requests
+  const {operation}=api.apply(local.stamp,true,1,{...prefs,mode:'guided'})
+  assert.equal((await settle(operation)).draft,undefined)
+  assert.equal(server.state.requests,before)
+  const state=await prepare(operation)
+  await service.admin({op:'lock',id:personal})
+  assert.ok((await settle(operation)).draft?.stale)
+  await assert.rejects(service.imports.handle({op:'start',operation,review:state.draft!.review,stamp:state.stamp,confirmed:true}),{issue:'changed'})
+  assert.equal(server.pages.size,0)
+})
+
+test('Completed branches share one prompt, preserve the selected main and let explicit pins outrank it',async t=>{
+  const {api,db,service,store,server,preview,prepare,personal,tick}=await connected(t)
+  const data=conversation('tree')
+  Object.assign(data.mapping,{b:message('q','assistant','Second choice'),
+    f:message('a','user','Unanswered prompt'),part:message('f','assistant','Still typing','in_progress')})
+  const {operation}=api.apply((await preview([data])).stamp,true,8,{...prefs,allBranches:true})
+  const chat=store.list().conversations.find(c=>c.title==='Example tree')!.id
+  const id=(text:string)=>String(db.prepare('SELECT id FROM messages WHERE text=?').get(text)!.id)
+  const a=id('Response tree'),b=id('Second choice'),q=id('Question tree')
+  const main=(tip:string|null)=>store.library.change({op:'main',conversationId:chat,tip})
+  main(b)
+  const state=await prepare(operation),run=state.runs[0]!
+  assert.equal(state.draft?.needed,0)
+  assert.deepEqual([run.summary.eligible,run.summary.users,run.summary.assistants],[1,1,2])
+  const records=service.history.records({project:unassigned,run:run.id,offset:0}).records
+  assert.deepEqual(new Set(records.map(r=>r.id)),new Set([q,a,b]))
+  assert.ok(records.every(r=>r.payload))
+  assert.doesNotMatch(JSON.stringify(records),/Unanswered prompt|Still typing/)
+  await service.imports.handle({op:'start',operation,stamp:state.stamp,review:state.draft!.review,confirmed:true})
+  await tick();await tick()
+  assert.equal(server.pages.size,3)
+  const result=service.transfers(true).batches[0]!
+  assert.deepEqual(result.exclusions,run.summary.skipped)
+  assert.equal(result.exclusions['Unfinished reply'],1)
+  assert.equal(db.prepare('SELECT mainId FROM conversations WHERE id=?').get(chat)?.mainId,b)
+  const other=store.create(unassigned)
+  const search=async()=> (await service.browse({op:'search',mode:'hybrid',query:'tree',conversationId:other})).items
+  const pin=({id,revision}:{id:string;revision:string})=>({id,revision})
+  const results=await search()
+  const prompt=results.find(r=>r.source.role==='user')!
+  const first=results.find(r=>r.source.origin?.id===a)!
+  assert.match(first.label,/Alternative branch/)
+  assert.equal(prompt.source.replies?.length,2)
+  assert.ok(prompt.source.replies![0]!.main)
+  const exchange={op:'exchange' as const,conversationId:other,pin:pin(prompt.source)}
+  assert.equal((await service.browse(exchange)).items[0]!.source.origin?.id,b)
+  assert.equal((await service.browse({...exchange,reply:first.source.remoteId})).items[0]!.source.origin?.id,a)
+  await assert.rejects(service.browse({...exchange,reply:'not-an-approved-reply'}),{issue:'memoryScope'})
+  const recall=async(external:ReturnType<typeof pin>[]=[])=>(await service.prepare({route,mode:'preview',
+    query:{conversationId:other,query:'tree',room:50000,options:{external},represented:[]},
+    prompt:'tree',representedText:[],guard:()=>{}})).plan.included.filter(e=>e.source.kind==='external'&&e.source.role==='assistant')
+  assert.match((await recall())[0]!.text,/Second choice/)
+  const pinned=await recall([pin(first.source)])
+  assert.match(pinned[0]!.text,/Response tree/)
+  assert.ok(pinned[0]!.required)
+  main(a)
+  await tick()
+  assert.equal((await search()).length,3)
+  assert.match((await recall())[0]!.text,/Response tree/)
+  main(null)
+  assert.ok((await recall()).every(item=>item.label.includes('no main selected')))
+  assert.equal(server.pages.size,3)
+  const config=service.settings.info()
+  await service.admin({op:'defaults',settings:{...config.defaults,automatic:false},confirmed:true})
+  const reads=server.state.requests
+  assert.equal((await recall()).length,0)
+  assert.equal(server.state.requests,reads)
+  assert.equal((await search()).length,3)
+  await service.admin({op:'withdraw',connection:personal,id:a,confirmed:true})
+  await tick()
+  assert.equal(server.pages.size,2)
+  assert.ok(!(await search()).some(r=>r.source.origin?.id===a))
+  assert.equal((await prepare(operation)).runs.find(r=>r.state==='preview')!.summary.messages,0)
+})
+
+test('Only completed, visible ancestry qualifies for linking. A later hidden reply cannot be uploaded',async t=>{
+  const {api,db,service,server,personal,preview,settle,prepare,tick}=await connected(t)
+  const peer=server.peer('tree')
+  const fixture=await mockProvisioning(t,server.endpoint,'tree',peer.secret)
+  const setup=await service.admin({op:'provisioner',base:fixture.base,server:personal,automatic:false,secret:fixture.secret,confirmed:true})
+  const data=conversation('branched','Branches')
+  Object.assign(data.mapping,{b:message('q','assistant','Other reply')})
+  const plan=await preview([data],{...options,organization:'projects'})
+  const {operation}=api.apply(plan.stamp,true,8,{...prefs,allBranches:true,provision:true},
+    {profile:setup.provisioning!.id,stamp:setup.stamp,confirmed:true})
+  const state=await settle(operation)
+  assert.equal(state.destinations[0]?.provisioned,true)
+  assert.equal(peer.pages.size,0)
+  const draft=await prepare(operation)
+  assert.equal(draft.runs[0]?.summary.messages,3)
+  await service.imports.handle({op:'start',operation,stamp:draft.stamp,review:draft.draft!.review,confirmed:true})
+  const prompt=db.prepare(`SELECT chat,metadata FROM memory_sync_jobs WHERE run=?
+    AND json_extract(metadata,'$.message.role')='user'`).get(draft.runs[0]!.id)!
+  const tips=JSON.parse(String(prompt.metadata)).branchTips as string[]
+  assert.equal(tips.length,2)
+  db.prepare('INSERT INTO graph_states VALUES (?,1,0,?)').run(prompt.chat!,JSON.stringify({hiddenMessages:[tips[0]]}))
+  await tick();await tick()
+  assert.equal(peer.pages.size,2)
+  assert.ok([...peer.pages.values()].some(p=>p.content.includes('Question branched')))
+  assert.ok([...peer.pages.keys()].some(id=>id.endsWith(tips[1]!)))
+  assert.ok(![...peer.pages.keys()].some(id=>id.endsWith(tips[0]!)))
+  assert.equal(service.transfers(false).headline?.skipped,1)
+})
+
+test('Missing messages uses closed receipts, excludes Settings writes and sends just the omitted sibling once',async t=>{
+  const {api,db,service,store,server,preview,settle,tick,personal}=await connected(t)
+  const data=conversation('old')
+  Object.assign(data.mapping,{b:message('q','assistant','Missed reply')})
+  const original=api.apply((await preview([data])).stamp,true,8,prefs)
+  await service.imports.handle({op:'finish',operation:original.operation,confirmed:true})
+  const chat=store.list().conversations.find(c=>c.title==='Example old')!.id
+  const tip=String(db.prepare("SELECT id FROM messages WHERE text='Response old'").get()!.id)
+  const single=await service.history.analyze({project:unassigned,chats:[chat],paths:{[chat]:tip},messages:true,
+    unambiguous:true,assistants:true,summaries:false,memories:false})
+  service.history.changeRuns([single.id],'start')
+  await tick()
+  assert.equal(server.pages.size,2)
+  const scan=async()=>settle((await service.imports.handle({op:'missing'}))!.progress.operation)
+  const draft=await scan()
+  assert.deepEqual(draft.progress.catchUp,{imports:1,unmatched:0})
+  const operation=draft.progress.operation
+  const pending=draft.runs[0]!
+  assert.equal(pending.summary.unchanged,2)
+  assert.equal(pending.summary.messages,1)
+  assert.equal(server.pages.size,2)
+  const record=service.history.records({project:unassigned,run:pending.id,offset:0}).records[0]!
+  assert.match(record.payload!,/Missed reply/)
+  const meta=JSON.parse(String(db.prepare('SELECT metadata FROM memory_sync_jobs WHERE run=?').get(pending.id)!.metadata))
+  assert.equal(meta.textImportId,original.operation)
+  assert.equal(meta.importId,operation)
+  const start={op:'start' as const,operation,stamp:draft.stamp,review:draft.draft!.review,confirmed:true as const}
+  await service.imports.handle(start)
+  assert.equal((await scan()).runs[0]?.summary.skipped['Already queued'],1)
+  assert.equal(service.transfers(true).batches[0]?.origin,'Missing messages')
+  await tick()
+  const done=await scan()
+  assert.equal(done.runs[0]?.summary.unchanged,3)
+  assert.equal(done.runs[0]?.summary.messages,0)
+  assert.deepEqual(done.runs[0]?.summary.skipped,{})
+  assert.equal(server.pages.size,3)
+  assert.equal(server.calls.filter(c=>c.name==='put_page').length,3)
+  await service.admin({op:'withdraw',id:record.id,connection:personal,confirmed:true})
+  await tick()
+  assert.equal((await scan()).runs[0]?.summary.skipped['Previously withdrawn'],1)
+  assert.equal(server.pages.size,2)
+  assert.equal(db.prepare('SELECT state FROM import_operations WHERE id=?').get(original.operation)?.state,'closed')
+})
+
+test('A competing approval stales a catch-up review. Cancelled uncertain writes reconcile after restart on the original request',async t=>{
+  const {api,db,service,server,preview,prepare,settle,tick,reopen,vault}=await connected(t)
+  const {operation}=api.apply((await preview([conversation('concurrent')])).stamp,true,8,{...prefs,allBranches:true})
+  const original=await prepare(operation)
+  const missing=await settle((await service.imports.handle({op:'missing'}))!.progress.operation)
+  const catchUp=missing.progress.operation
+  assert.equal(missing.runs[0]!.summary.messages,2)
+  const approved=await service.imports.handle({op:'start',operation,stamp:original.stamp,review:original.draft!.review,confirmed:true})
+  const run=approved!.runs[0]!
+  await assert.rejects(service.imports.handle({op:'start',operation:catchUp,stamp:missing.stamp,
+    review:missing.draft!.review,confirmed:true}),{issue:'changed'})
+  assert.ok((await settle(catchUp)).draft?.stale)
+  assert.equal(service.transfers(false).headline?.total,2)
+  server.state.drop='put_page'
+  await tick()
+  assert.equal(server.pages.size,2)
+  const uncertain=String(db.prepare("SELECT id FROM memory_sync_jobs WHERE state='verify'").get()!.id)
+  await service.imports.handle({op:'control',operation,run:run.id,action:'cancel',confirmed:true})
+  const checking=await settle((await service.imports.handle({op:'missing'}))!.progress.operation)
+  assert.equal(checking.runs[0]?.summary.skipped['Awaiting receipt'],1)
+  assert.equal(checking.runs[0]?.summary.messages,0)
+  service.close()
+  const next=reopen(),recovered=new MemoryService(next,vault,false)
+  t.after(()=>recovered.close())
+  // A cancelled run stays cancelled even if its receipt check exhausts
+  // retries and the user requests another lookup.
+  next.library.db.prepare("UPDATE memory_sync_jobs SET state='failed',issue='memoryUnavailable' WHERE id=?").run(uncertain)
+  const cancelled=recovered.transfers(true).batches[0]!.runs[0]!
+  assert.deepEqual(cancelled.actions,['verify'])
+  await assert.rejects(recovered.admin({op:'run',id:cancelled.id,action:'retry',confirmed:true}),{issue:'changed'})
+  await recovered.admin({op:'runs',ids:[cancelled.id],action:'verify',confirmed:true})
+  assert.equal(recovered.transfers(true).batches[0]!.runs[0]!.state,'cancelled')
+  assert.equal(recovered.transfers(false).headline?.verify,1)
+  await recovered.sync.tick()
+  assert.equal(server.calls.find(c=>c.name==='get_write_request')?.args.request_id,uncertain)
+  assert.equal(server.calls.filter(c=>c.name==='put_page').length,2)
+  assert.equal(recovered.transfers(false).headline?.accepted,2)
+  const recheck=await recovered.imports.handle({op:'missing'})
+  const status=()=>recovered.imports.handle({op:'status',operation:recheck!.progress.operation})
+  await t.waitFor(async()=>assert.ok((await status())!.draft))
+  assert.equal((await status())!.runs[0]?.summary.unchanged,2)
+})
+
+test('Catch-up scans only finished imports, reports unmatched older records and leaves failures on their retry route',async t=>{
+  const {api,db,service,preview,settle,start}=await connected(t)
+  const earlier=api.apply((await preview([conversation('legacy')])).stamp,true,8)
+  db.prepare('UPDATE import_history SET textImportId=NULL WHERE textImportId=?').run(earlier.operation)
+  const imported=api.apply((await preview([conversation('new')])).stamp,true,8,prefs)
+  const run=await start(imported.operation)
+  db.prepare("UPDATE memory_sync_jobs SET state='failed',issue='memoryUnavailable' WHERE run=?").run(run.id)
+  const partial=api.apply((await preview([conversation('partial'),conversation('later')])).stamp,true,1)
+  assert.equal(partial.done,false)
+  const review=await settle((await service.imports.handle({op:'missing'}))!.progress.operation)
+  assert.deepEqual(review.progress.catchUp,{imports:1,unmatched:2})
+  assert.equal(review.progress.total,1)
+  assert.equal(review.runs[0]!.summary.messages,0)
+  assert.equal(review.runs[0]!.summary.skipped['Retry previous transfer'],2)
+  assert.equal(service.transfers(true).batches[0]?.runs[0]?.counts.failed,2)
+})
+
+test('Optional search checks a single accepted message, requires a semantic first hit and leaves receipt counts untouched',async t=>{
+  const {api,service,server,preview,start,tick,personal,db}=await connected(t)
+  const first=api.apply((await preview([conversation('sample')])).stamp,true,8,prefs)
+  server.state.embedding='embedded'
+  const run=await start(first.operation)
+  const empty=await service.searchTransfer({op:'samples',run:run.id,offset:0})
+  assert.ok('messages' in empty&&!empty.messages.length)
+  await tick()
+  const before=server.state.requests
+  const progress=service.transfers(true).headline!
+  assert.equal(progress.label,'Transfer complete')
+  assert.equal(service.transfers(true).batches[0]?.runs[0]?.hasAcceptedMessage,true)
+  assert.deepEqual([progress.accepted,progress.indexed,progress.embedded],[2,0,2])
+  const page=await service.searchTransfer({op:'samples',run:run.id,offset:0})
+  assert.ok('messages' in page)
+  assert.equal(page.messages.length,2)
+  assert.equal(page.source,'personal')
+  assert.equal(server.state.requests,before)
+  const sample=page.messages[0]!
+  const local=String(db.prepare('SELECT localId FROM memory_sync_jobs WHERE id=?').get(sample.job)!.localId)
+  const slug=String(db.prepare('SELECT remoteId FROM memory_projections WHERE localId=?').get(local)!.remoteId)
+  const input={op:'check' as const,run:run.id,job:sample.job,question:'Where was that discussed?',confirmed:true as const}
+  server.state.semanticPage=slug
+  assert.deepEqual(await service.searchTransfer(input),{verified:true})
+  assert.deepEqual(server.calls.filter(c=>c.name==='search'||c.name==='query').map(c=>c.args.source_id),['personal','personal'])
+  server.state.semanticPage='unknown-page'
+  assert.deepEqual(await service.searchTransfer(input),{verified:false})
+  server.state.semanticPage=''
+  assert.deepEqual(await service.searchTransfer(input),{verified:false})
+  assert.deepEqual(service.transfers(true).headline,progress)
+  const next=api.apply((await preview([conversation('unrelated')])).stamp,true,8,prefs)
+  const other=await start(next.operation)
+  const count=server.state.requests
+  await assert.rejects(service.searchTransfer({...input,run:other.id}),{issue:'changed'})
+  await service.admin({op:'withdraw',connection:personal,id:local,confirmed:true})
+  await assert.rejects(service.searchTransfer(input),{issue:'changed'})
+  assert.equal(server.state.requests,count)
 })

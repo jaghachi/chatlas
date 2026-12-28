@@ -359,6 +359,8 @@ export type Requests = {
   project: { input: ProjectEdit; output: string }
   memory: { input: MemoryEdit; output: Memory|null }
   memoryAdmin:{input:import('./memory').MemoryAdmin;output:import('./memory').MemorySettings}
+  transferSearch:{input:import('./transfers').TransferSearch;output:import('./transfers').SearchResult}
+  transferStatus:{input:{details:boolean};output:import('./transfers').TransferStatus}
   importMemory:{input:import('./importMemory').ImportMemoryAction;output:import('./importMemory').ImportReview|null}
   memoryCredential:{input:import('./memory').MemoryCredential;output:import('./memory').MemorySettings|null}
   memoryBrowse:{input:import('./memory').MemoryBrowse;output:import('./memory').Knowledge}
