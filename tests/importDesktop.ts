@@ -414,7 +414,7 @@ test('Projects show failed setup separately from missing sources and stay access
     id:'item'+i,title:'Notes '+(i+1),project_id:'project'+i,project_name:'Sample project '+(i+1),
     mapping:i===47?{q,a,b:a}:{q,a}
   }))
-  const {app,page,close,fixture,server,panel}=await failedProjectImport(t,[...projects,{id:'home',title:'Local chat',mapping:{q,a}}])
+  const {app,page,close,fixture,server,panel,db}=await failedProjectImport(t,[...projects,{id:'home',title:'Local chat',mapping:{q,a}}])
   try{
     const sidebar=page.locator('.sidebar')
     const projects=sidebar.getByRole('region',{name:'Projects'})
@@ -443,6 +443,8 @@ test('Projects show failed setup separately from missing sources and stay access
     await button(page,'GBrain for Sample project 43 · Setup failed').click()
     await panel.getByText(/47 destinations with errors/).waitFor()
     await panel.getByText(/native writer lock add-on/).first().waitFor()
+    await panel.getByText('Review 47 other projects and Global conversations individually').waitFor()
+    await button(page,'Fix all').waitFor()
     await button(page,'Retry source setup for Sample project 43').waitFor()
     if(process.env.CHATLAS_IMPORT_SHOTS)await panel.screenshot({path:join(process.env.CHATLAS_IMPORT_SHOTS,'review.png')})
     await button(page,'Done').click()
@@ -451,6 +453,64 @@ test('Projects show failed setup separately from missing sources and stay access
     await panel.getByText(/No source was requested/).waitFor()
     assert.equal(fixture.calls.length,49)
     assert.equal(server.pages.size,0)
+
+    // Link one source individually, then fix the rest from that project's
+    // review. Leave one failure and one ambiguous path for separate handling.
+    const ids=new Map(db.prepare('SELECT name,id FROM projects').all().map(row=>[row.name,String(row.id)]))
+    const id=(n:number)=>ids.get('Sample project '+n)!
+    for(let i=1;i<=47;i++){
+      const source='sample-'+i
+      fixture.projects.set(id(i),{source,token:server.peer(source).secret,status:i===1?503:0})
+    }
+    fixture.result.status=0
+    await button(page,'Done').click()
+    await button(page,'GBrain for Sample project 2 · Setup failed').click()
+    await button(page,'Retry source setup for Sample project 2').click()
+    await panel.getByText(/Created · sample-2 ·/).waitFor()
+    await panel.getByText(/Source linked\. No messages/).waitFor()
+    await panel.getByText('47 projects need a source · 46 failed').waitFor()
+    assert.equal(fixture.calls.length,50)
+    const hold=Promise.withResolvers<void>()
+    fixture.result.delay=hold.promise
+    try{
+      await button(page,'Fix all').click()
+      await button(page,'Stop provisioning').waitFor()
+      assert.equal(await button(page,'Fix all').count(),0)
+      assert.equal(await panel.getByRole('progressbar',{name:'Project setup'}).getAttribute('max'),'47')
+      assert.ok(await button(page,'Prepare transfer preview').isDisabled())
+      await button(page,'Done').click()
+      await sidebar.getByText(/of 47 projects checked/).waitFor()
+      await sidebar.locator('.sidebar-import').click()
+      await button(page,'Stop provisioning').waitFor()
+    }finally{fixture.result.delay=undefined;hold.resolve()}
+    await panel.getByText('Last setup · 45 linked · 1 failed · 1 skipped').waitFor({timeout:50000})
+    assert.equal(fixture.calls.length,96)
+    assert.equal(await panel.getByText(/Skipped projects had no eligible messages/).count(),1)
+    fixture.projects.get(id(1))!.status=0
+    await button(page,'Fix all').click()
+    await panel.getByText('Last setup · 1 linked · 0 failed · 1 skipped').waitFor()
+    await panel.getByText('1 chat awaiting source access').waitFor()
+    assert.match(await panel.getByRole('status').innerText(),/Sample project 48 still needs a source/)
+    assert.equal(await button(page,'Set up source').count(),0)
+    assert.equal(await button(page,'Fix all').count(),0)
+    assert.equal(fixture.calls.length,97)
+    const requests=(n:number)=>fixture.calls.filter(c=>c.path.endsWith('/projects/'+id(n)+'/source'))
+    assert.equal(requests(1).length,3)
+    assert.equal(requests(2).length,2)
+    assert.equal(requests(48).length,0)
+    assert.equal(new Set(fixture.calls.filter(c=>c.method==='PUT').map(c=>c.key)).size,47)
+    assert.equal(db.prepare('SELECT count(*) n FROM memory_connections').get()!.n,48)
+    assert.equal(db.prepare('SELECT 1 FROM memory_sync_jobs').get(),undefined)
+    assert.equal(db.prepare('SELECT 1 FROM memory_sync_runs').get(),undefined)
+    assert.equal(server.calls.filter(c=>c.name==='put_page').length,0)
+    await button(page,'Done').click()
+    await sidebar.getByText('1 project skipped').waitFor()
+    await page.reload()
+    await button(page,'GBrain for Sample project 2 · Linked · 0 sent').waitFor()
+    assert.equal(await projects.getByRole('button',{name:/GBrain for Sample project \d+ · Linked · 0 sent/}).count(),47)
+    await button(page,'GBrain for Unassigned · Linked · 0 sent').waitFor()
+    await button(page,'GBrain for Sample project 48 · Needs setup').waitFor()
+    assert.equal(fixture.calls.length,97)
   }finally{await close()}
 })
 
@@ -475,7 +535,7 @@ test('Unified project import · verify provisioning, recover the pending review 
     assert.equal(server.pages.size,0)
     assert.equal(peer.pages.size,0)
     await button(page,'Done').click()
-    await button(page,'GBrain for Orchard · Not sent').waitFor()
+    await button(page,'GBrain for Orchard · Linked · 0 sent').waitFor()
     await button(page,'Open project Unassigned').click()
     await page.locator('.sidebar-import').filter({hasText:/0 submitted/}).click()
     await panel.getByText(/Transfer hasn’t started/).waitFor()

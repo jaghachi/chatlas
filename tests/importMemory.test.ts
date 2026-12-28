@@ -144,6 +144,7 @@ test('Approved provisioning is scoped to committed eligible projects, private an
   const result=api.apply(plan.stamp,true,8,choice,approval)
   assert.equal(result.added,4)
   const operation=result.operation,state=await settle(operation)
+  assert.deepEqual(state.setup,{total:3,linked:1,failed:1,skipped:1})
   assert.equal(db.prepare('SELECT count(*) n FROM projects').get()?.n,Number(unrelated)+3)
   assert.equal(fixture.calls.length,3)
   assert.equal(state.destinations.find(d=>d.project===b)?.issue,'provisionService')
@@ -153,6 +154,7 @@ test('Approved provisioning is scoped to committed eligible projects, private an
   fixture.projects.get(b!)!.status=0
   await service.imports.handle({op:'provision',operation,profile:approval.profile,stamp:state.stamp,confirmed:true})
   const retried=await settle(operation)
+  assert.deepEqual(retried.setup,{total:2,linked:1,failed:0,skipped:1})
   assert.equal(retried.destinations.filter(d=>d.provisioned).length,2)
   assert.equal(fixture.calls.length,4)
   assert.equal(fixture.calls.filter(r=>r.key==='chatlas-'+setup.workspaceId+'-'+b).length,2)
@@ -187,6 +189,7 @@ test('Retrying one failed import destination cannot authorize its siblings or se
   fixture.result.status=0
   await service.imports.handle({...request,project})
   const updated=await settle(operation)
+  assert.equal(updated.setup,undefined)
   assert.equal(fixture.calls.length,4)
   assert.ok(fixture.calls.at(-1)?.path.endsWith('/projects/'+project+'/source'))
   assert.equal(updated.destinations.find(d=>d.project===project)?.issue,undefined)
@@ -729,14 +732,19 @@ test('Stopping provisioning interrupts only that import and a retry recovers the
   const {operation}=api.apply(plan.stamp,true,8,{...prefs,provision:true},{profile,stamp:saved.stamp,confirmed:true})
   try{
     await t.waitFor(()=>assert.equal(fixture.calls.length,2))
+    const running=await service.imports.handle({op:'status',operation})
+    assert.deepEqual(running?.setup,{total:2,linked:0,failed:0,skipped:0})
+    await assert.rejects(service.imports.handle({op:'provision',operation,profile,stamp:running!.stamp,confirmed:true}),{issue:'busy'})
     await service.imports.handle({op:'stop',operation})
     const stopped=await settle(operation)
     assert.equal(stopped.issue,'provisionStopped')
+    assert.deepEqual(stopped.setup,{total:2,linked:0,failed:0,skipped:0})
     assert.equal(stopped.destinations.filter(d=>d.status==='missing').length,2)
     assert.equal(fixture.calls.length,2)
     fixture.result.delay=undefined
     await service.imports.handle({op:'provision',operation,profile,stamp:stopped.stamp,confirmed:true})
     const completed=await settle(operation)
+    assert.deepEqual(completed.setup,{total:2,linked:2,failed:0,skipped:0})
     assert.equal(completed.destinations.filter(d=>d.provisioned).length,2)
     assert.equal(fixture.calls[1]?.key,fixture.calls[2]?.key)
   }finally{hold.resolve()}

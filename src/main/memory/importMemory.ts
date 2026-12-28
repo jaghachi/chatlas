@@ -28,6 +28,7 @@ function profile(config:Config){
 // exact membership and completed assignments outlive this instance.
 export class ImportMemory {
   private activity=new Map<string,Activity>()
+  private setups=new Map<string,NonNullable<ImportReview['setup']>>()
   private choices=new Map<string,Map<string,string>>()
   private drafts=new Map<string,Draft>()
   private errors=new Map<string,Issue>()
@@ -44,7 +45,7 @@ export class ImportMemory {
     this.closed=true
     this.preparing?.controller.abort()
     for(const c of this.provisioning.values())c.abort()
-    this.activity.clear();this.choices.clear();this.drafts.clear()
+    this.activity.clear();this.setups.clear();this.choices.clear();this.drafts.clear()
   }
 
   authorize(targets:ReturnType<typeof importTargets>,approval:ProvisionApproval):Grant|undefined{
@@ -68,10 +69,11 @@ export class ImportMemory {
     const draft=this.drafts.get(operation),choices=this.choices.get(operation)
     const stamp=fingerprint([config.stamp,profile(config),operation,groups])
     const activity=this.activity.get(operation)
+    const setup=this.setups.get(operation)
     const scan=activity?.phase==='preparing'&&this.history.progress
     const runs=syncRuns(this.db,operation).filter(r=>r.state!=='preview'||draft?.review===r.summary.review)
     return {progress,options,activity:activity&&{...activity,...(scan&&{scanned:scan.scanned})},
-      destinations,profile:profile(config),stamp,issue:this.errors.get(operation),
+      destinations,profile:profile(config),stamp,issue:this.errors.get(operation),setup:setup&&{...setup},
       runs:runs.map(r=>({...r,target:config.connections.find(c=>c.id===r.connection)?.sourceId})),
       draft:draft&&{review:draft.review,expires:draft.expires,total:draft.paths.size,
         needed:[...draft.paths.keys()].filter(chat=>!choices?.has(chat)).length,
@@ -105,6 +107,7 @@ export class ImportMemory {
       check(!state.runs.some(r=>r.state==='running'||r.state==='paused'||r.counts.verify||r.counts.writing),'busy')
       this.clearDraft(operation)
       this.errors.delete(operation)
+      this.setups.delete(operation)
       this.choices.delete(operation)
       this.db.prepare("UPDATE import_operations SET state='closed',memoryOptions=NULL,updatedAt=? WHERE id=?")
         .run(Date.now(),operation)
@@ -149,6 +152,7 @@ export class ImportMemory {
       const {project,connection}=action
       check(state.destinations.some(d=>d.project===project&&d.status==='unassigned'&&d.available.some(c=>c.id===connection)),'memoryScope')
       const activity:Activity={phase:'provisioning',project}
+      this.setups.delete(operation)
       this.activity.set(operation,activity)
       try{
         const guard=()=>check(!this.closed&&this.settings.info().stamp===config.stamp,'changed')
@@ -174,6 +178,7 @@ export class ImportMemory {
     const controller=new AbortController(),{signal}=controller
     const activity:Activity={phase:'preparing',project:''}
     this.preparing={operation,controller}
+    this.setups.delete(operation)
     this.activity.set(operation,activity)
     this.errors.delete(operation)
     const draft:Draft={review:randomUUID(),stamp,expires:Date.now()+3600000,paths:new Map(),ids:[],dirty:false}
@@ -260,13 +265,17 @@ export class ImportMemory {
     const controller=new AbortController(),{signal}=controller
     this.provisioning.set(operation,controller)
     this.errors.delete(operation)
+    this.setups.delete(operation)
     this.activity.set(operation,activity)
     try{
       const state=this.status(operation)
-      for(const d of state.destinations){
-        const {project}=d
+      // Count only this attempt. Earlier successes, the Personal connection and
+      // destinations outside the approval must never appear in its progress.
+      const targets=state.destinations.filter(d=>d.status==='missing'&&grant.permissions.has(d.project))
+      const setup={total:targets.length,linked:0,failed:0,skipped:0}
+      if(targets.length>1)this.setups.set(operation,setup)
+      for(const {project} of targets){
         if(this.closed||signal.aborted)break
-        if(d.status!=='missing'||!grant.permissions.has(project))continue
         activity.project=project
         try{
           const guard=()=>{
@@ -276,15 +285,18 @@ export class ImportMemory {
           }
           const eligible=await eligibleImport(this.db,operation,project,state.options,this.choices.get(operation)??new Map(),guard)
           if(!eligible){
-            if(grant.permissions.size===1)this.errors.set(operation,'provisionIneligible')
+            setup.skipped++
+            if(targets.length===1)this.errors.set(operation,'provisionIneligible')
             continue
           }
           await this.settings.provisioning.provision(grant.profile,[project],()=>{guard();check(eligible(),'changed')},signal)
           this.assigned()
           this.outcome(operation,project,undefined,this.settings.info().bindings[project]?.connection??undefined)
+          setup.linked++
         }catch(error){
           if(signal.aborted)break
           this.outcome(operation,project,error)
+          setup.failed++
         }
       }
     }catch(error){

@@ -2,7 +2,7 @@ import {useEffect,useMemo,useState} from 'react'
 import type {ImportPreview,ProvisionApproval} from '../../../core/archives'
 import {issues} from '../../../core/contracts'
 import {publicIssue} from '../../../core/errors'
-import {importDestinations,importTargets,type ImportDestination,type ImportMemoryAction,type ImportReview} from '../../../core/importMemory'
+import {checkedSources,importDestinations,importTargets,type ImportDestination,type ImportMemoryAction,type ImportReview} from '../../../core/importMemory'
 import type {MemorySettings} from '../../../core/memory'
 import {unwrap} from '../workspace'
 import type {MemoryTarget} from './MemorySettings'
@@ -117,11 +117,15 @@ export function ImportMemoryReview({operation,configure,library,finish}:{
   }
   if(!state)return <p>{error||(state===null?'No new readable messages to transfer.':'Checking committed destinations…')}</p>
   const {profile,stamp,destinations}=state
-  const missing=destinations.some(d=>d.status==='missing')
   const focused=destinations.find(d=>d.project===library.review?.project)
   const others=destinations.filter(d=>d!==focused)
+  const otherProjects=others.filter(d=>!d.global).length
+  const otherLabel=[otherProjects?count(otherProjects,focused&&!focused.global?'other project':'project'):'',
+    others.find(d=>d.global)?.name].filter(Boolean).join(' and ')
   const renderDestination=(d:ImportDestination)=><div key={d.project} className="import-section"><div className="import-owner">
       <div><strong>{d.name}</strong><small>{destination(d)}</small>
+        {d===focused&&d.source&&!d.issue&&!state.runs.some(r=>r.project===d.project&&r.state!=='preview')&&
+          <small>Source linked. No messages from this import have been sent to this destination.</small>}
         <small>Automatic recall {d.automatic?'on':'off'} · Future capture {d.source?
           d.capture==='complete'?'user and assistant':d.capture==='prompts'?'user prompts':'off':'inactive'}</small>
         {d.issue&&<small className="import-error">{issues[d.issue]}</small>}</div>
@@ -144,28 +148,22 @@ export function ImportMemoryReview({operation,configure,library,finish}:{
     </div>
   return <section className="import-section" aria-label="GBrain transfer">
     <h3>GBrain transfer</h3>
-    <ImportSummary state={state}/>
-    {state.activity&&<div className="settings-row"><p role="status">
-      {state.activity.phase==='preparing'?'Preparing transfer':'Provisioning sources'} · {destinations.find(d=>d.project===state.activity?.project)?.name}
-      {state.activity.scanned!==undefined&&' · '+number(state.activity.scanned)+' scanned'}</p>
-      <button disabled={busy} onClick={()=>void act({op:'stop',operation})}>
-        {state.activity.phase==='preparing'?'Stop preview':'Stop provisioning'}</button>
-    </div>}
-    {focused&&renderDestination(focused)}
+    <ImportSummary state={state} busy={busy} act={act}/>
     {state.issue&&<p role="alert" className="import-error">{issues[state.issue]}</p>}
+    {error&&<p role="alert">{error}</p>}
+    {focused&&renderDestination(focused)}
     {!!others.length&&<details className="import-details" open={destinations.length<=3}>
-      <summary>Review {count(others.length,focused?'other GBrain destination':'GBrain destination')} and set up individual sources</summary>
+      <summary>Review {otherLabel} individually</summary>
       {others.map(renderDestination)}
     </details>}
     <TransferProgress state={state} busy={busy} act={act}/>
-    {(missing||destinations.some(d=>d.available.length))&&<p>New assignments are private with future capture off. Existing recall preferences stay in effect. Only projects with eligible paths can be assigned.</p>}
-    {missing&&(profile?<button disabled={busy||active} onClick={()=>void act({op:'provision',operation,stamp,profile,confirmed:true})}>
-      Create missing sources for eligible projects</button>:<p>Provisioning unavailable. Your conversations are saved locally. Configure a service or assign sources individually.</p>)}
-    <p>Verify source access and prepare a local preview. No conversation text is sent at this step.</p>
-    <button disabled={busy||active} onClick={()=>void act({op:'prepare',operation,stamp})}>
-      {state.draft?'Rebuild transfer preview':'Prepare transfer preview'}</button>
+    <div className="import-next">
+      <div><strong>Review messages before sending</strong>
+        <p>Preview eligible messages and choose replies for branched chats. Only an approved transfer sends messages.</p></div>
+      <button disabled={busy||active} onClick={()=>void act({op:'prepare',operation,stamp})}>
+        {state.draft?'Rebuild transfer preview':'Prepare transfer preview'}</button>
+    </div>
     {state.draft&&<Outgoing key={state.draft.review} state={state} offset={offset} page={page} title={title} busy={busy||active} act={act}/>}
-    {error&&<p role="alert">{error}</p>}
     {!pending&&!active&&!state.runs.some(r=>r.state==='paused')&&<details className="import-details">
       <summary>Finish this review</summary>
       <p>Discard any unsent preview and close this reminder. Local chats and synchronized records stay available. You can still use Memory transfer in Settings.</p>
@@ -174,7 +172,50 @@ export function ImportMemoryReview({operation,configure,library,finish}:{
   </section>
 }
 
-function ImportSummary({state}:{state:ImportReview}){
+type ReviewActions={state:ImportReview;busy:boolean;act:(action:ImportMemoryAction)=>Promise<void>}
+
+function SourceSetup({state,busy,act}:ReviewActions){
+  const {activity,setup,destinations,profile,stamp,progress:{operation}}=state
+  if(activity){
+    const preparing=activity.phase==='preparing'
+    const project=destinations.find(d=>d.project===activity.project)?.name
+    return <div className="import-next">
+      <div role="status"><strong>{preparing?'Preparing preview':'Setting up sources'}{project&&' · '+project}</strong>
+        {activity.scanned!==undefined&&<p>{number(activity.scanned)} scanned</p>}
+        {setup&&<>
+          <progress aria-label="Project setup" value={checkedSources(setup)} max={setup.total}/>
+          <p>{number(checkedSources(setup))} of {number(setup.total)} checked · {number(setup.linked)} linked · {number(setup.failed)} failed · {number(setup.skipped)} skipped</p>
+        </>}
+      </div>
+      <button disabled={busy} onClick={()=>void act({op:'stop',operation})}>
+        {preparing?'Stop preview':'Stop provisioning'}</button>
+    </div>
+  }
+  const missing=destinations.filter(d=>d.status==='missing')
+  const failed=missing.filter(d=>d.issue).length
+  const onlySkipped=setup&&setup.skipped===missing.length&&!failed&&checkedSources(setup)===setup.total
+  return <>
+    {setup&&<div role="status">
+      <strong>Last setup · {number(setup.linked)} linked · {number(setup.failed)} failed · {number(setup.skipped)} skipped</strong>
+      {checkedSources(setup)<setup.total&&<p>{count(setup.total-checkedSources(setup),'project')} left unchecked.</p>}
+      {!!setup.skipped&&<p>{onlySkipped&&missing.length===1
+        ?<><strong>{missing[0]!.name}</strong> still needs a source. Chatlas found no eligible messages.</>
+        :'Skipped projects had no eligible messages.'} Prepare a transfer preview to check for chats that need a completed reply.</p>}
+    </div>}
+    {!!missing.length&&!onlySkipped&&(profile?<div className="import-next">
+      <div>
+        <strong>{missing.length===1?missing[0]!.name+' needs':count(missing.length,'project')+' need'} a source{failed>0&&' · '+number(failed)+' failed'}</strong>
+        <p>{failed?'Retry all failed setups and check other missing sources.':'Check all missing sources in this import.'} Eligible projects get a private source with future capture off. No messages are sent.</p>
+      </div>
+      <button className="primary" disabled={busy}
+        onClick={()=>void act({op:'provision',operation,stamp,profile,confirmed:true})}>
+        {failed?'Fix all':missing.length>1?'Set up all':'Set up source'}</button>
+    </div>:<p>Provisioning unavailable. Your conversations are saved locally. Configure a service or assign sources individually.</p>)}
+    {destinations.some(d=>d.available.length)&&<small>Verify existing connections individually. New assignments are private with future capture off. Recall preferences stay in effect.</small>}
+  </>
+}
+
+function ImportSummary({state,busy,act}:ReviewActions){
   const {destinations,progress}=state
   const approved=state.runs.filter(r=>r.state!=='preview')
   const jobs=(...keys:string[])=>approved.reduce((sum,r)=>sum+keys.reduce((n,k)=>n+(r.counts[k]??0),0),0)
@@ -193,18 +234,17 @@ function ImportSummary({state}:{state:ImportReview}){
   ]
   return <>
     <div className="import-counts">{labels.map(([n,label])=><div key={label}><strong>{number(n)}</strong><small>{label}</small></div>)}</div>
-    {!approved.length&&<p><strong>Transfer hasn’t started.</strong> No messages from this import have been sent to GBrain.</p>}
-    {[...failures].map(([issue,n])=><p key={issue} role="alert" className="import-error">
+    {!approved.length&&<p><strong>Transfer hasn’t started.</strong> Linking a source leaves your chats in Chatlas until you approve a transfer.</p>}
+    <SourceSetup state={state} busy={busy} act={act}/>
+    {state.activity?.phase!=='provisioning'&&[...failures].map(([issue,n])=><p key={issue} role="alert" className="import-error">
       <strong>{count(n,'destination')} with errors.</strong> {issues[issue]}</p>)}
     <p>{!!approved.length&&<>{number(jobs('pending','writing','verify'))} pending · {number(jobs('failed','conflict'))} failed or conflicted · </>}
-      {number(unresolved)} chats awaiting source access{(state.draft||!!paths)&&' · '+number(paths)+' needing path review'}</p>
+      {count(unresolved,'chat')} awaiting source access{(state.draft||!!paths)&&' · '+number(paths)+' needing path review'}</p>
     {!!submitted&&!jobs('indexed')&&<small>GBrain hasn’t confirmed indexing for these messages. Use a paraphrased query to check retrieval.</small>}
   </>
 }
 
-function TransferProgress({state,busy,act}:{
-  state:ImportReview;busy:boolean;act:(action:ImportMemoryAction)=>Promise<void>
-}){
+function TransferProgress({state,busy,act}:ReviewActions){
   const runs=state.runs.filter(r=>r.state!=='preview')
   if(!runs.length)return null
   return <section className="import-section" aria-label="Transfer progress">
@@ -254,7 +294,7 @@ function Outgoing({state,title,busy,act,offset,page}:{
     <div className="import-heading"><h3>Outgoing messages</h3>
       <small>Review expires {new Date(expires).toLocaleTimeString()}</small></div>
     {!!total&&<>
-      <strong>{number(needed)} conversations need a path</strong>
+      <strong>{count(needed,'conversation')} {needed===1?'needs':'need'} a path</strong>
       <p>Choose a completed reply for this transfer only, then rebuild. Unselected branches stay in Chatlas. The permanent main path will stay unchanged.</p>
       {paths.map(({chat,project,chosen})=><PathChoice key={chat} project={project} chat={chat} title={title(chat)}
         chosen={chosen} disabled={busy} pick={tip=>void act({op:'choose',operation,review,chat,tip:tip||null})}/>)}

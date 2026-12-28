@@ -1,7 +1,7 @@
-import { BrainCircuit, ChevronDown, ChevronRight, CircleAlert, Database, FolderKanban, Inbox, ScanSearch, Palette, Plus, Search, ShieldCheck, Trash2, X } from 'lucide-react'
+import { BrainCircuit, ChevronDown, ChevronRight, CircleAlert, Database, FolderKanban, Inbox, Link2, ScanSearch, Palette, Plus, Search, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { issues, type Conversation } from '../../../core/contracts'
-import type { ImportDestination, ImportReview } from '../../../core/importMemory'
+import { checkedSources, type ImportDestination, type ImportReview } from '../../../core/importMemory'
 import { unassigned } from '../../../core/library'
 import { type Theme, themes } from '../themes'
 import { Mark } from './Brand'
@@ -133,12 +133,15 @@ function sourceStatus(review: ImportReview, d: ImportDestination) {
   if (d.status === 'native' || d.status === 'disabled') return { label: 'Local only' }
   if (!d.source) return { label: 'Needs setup' }
   if (d.source.state === 'locked') return { label: 'Locked' }
+  if (d.source.state === 'offline' || d.source.state === 'denied')
+    return { label: 'Check source', error: 'Source access failed. Open the review to verify the connection.' }
   const runs = review.runs.filter(r => r.project === d.project && r.state !== 'preview')
   if (runs.some(r => r.counts.failed || r.counts.conflict)) return { label: 'Transfer error', error: 'Review failed or conflicting records.' }
   if (runs.some(r => r.state === 'running' || r.counts.writing || r.counts.verify)) return { label: 'Transferring' }
   if (runs.some(r => r.state === 'paused')) return { label: 'Paused' }
   const submitted = runs.reduce((n,r) => n + (r.submitted ?? 0), 0)
-  return { label: submitted ? submitted.toLocaleString() + ' submitted' : 'Not sent' }
+  if (submitted) return { label: submitted.toLocaleString() + ' submitted' }
+  return { label: 'Linked · 0 sent', linked: true, hint: 'Source linked. No messages sent from this import. Click to review the transfer.' }
 }
 
 function ProjectList({ library, review, choose }: {
@@ -187,9 +190,9 @@ function ProjectList({ library, review, choose }: {
             </button>
             {review && status && <button className="project-transfer" data-error={!!status.error}
               aria-label={'GBrain for ' + p.name + ' · ' + status.label}
-              title={'GBrain · ' + p.name + ' · ' + (status.error ?? status.label)}
+              title={'GBrain · ' + p.name + ' · ' + (status.error ?? status.hint ?? status.label)}
               onClick={() => library.openReview(review,p.id)}>
-              {status.error ? <CircleAlert/> : <BrainCircuit/>}<span>{status.label}</span>
+              {status.error ? <CircleAlert/> : status.linked ? <Link2 color="var(--accent)"/> : <BrainCircuit/>}<span>{status.label}</span>
             </button>}
           </div>
         })}
@@ -202,8 +205,11 @@ function ProjectList({ library, review, choose }: {
 function ImportStatus({ review, open }: { review: ImportReview; open: () => void }) {
   const errors = review.destinations.filter(d => d.issue).length
   const submitted = review.runs.reduce((n,r) => n + (r.submitted ?? 0), 0)
-  const detail = review.activity ? review.activity.phase === 'preparing' ? 'Preparing preview' : 'Setting up sources' :
+  const setup = review.setup
+  const detail = review.activity ? review.activity.phase === 'preparing' ? 'Preparing preview' :
+    setup ? checkedSources(setup).toLocaleString() + ' of ' + setup.total.toLocaleString() + ' projects checked' : 'Setting up sources' :
     errors ? errors.toLocaleString() + (errors === 1 ? ' source error' : ' source errors') :
+    setup?.skipped ? setup.skipped.toLocaleString() + (setup.skipped === 1 ? ' project skipped' : ' projects skipped') :
     review.runs.some(r => r.counts.failed || r.counts.conflict) ? 'Transfer errors' :
     review.runs.some(r => r.state === 'running') ? 'Transferring' :
     review.runs.some(r => r.state === 'paused') ? 'Transfer paused' : 'Review import'

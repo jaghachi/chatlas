@@ -30,10 +30,13 @@ export interface ImportReview {
   progress:ImportProgress;options:ImportMemoryOptions;stamp:string
   profile?:string;destinations:ImportDestination[]
   activity?:{phase:'provisioning'|'preparing';project:string;scanned?:number}
+  setup?:{total:number;linked:number;failed:number;skipped:number}
   runs:(SyncRun&{target?:string})[];issue?:Issue
   draft?:{review:string;stale:boolean;expires:number;needed:number;total:number
     paths:{project:string;chat:string;chosen?:string}[]}
 }
+export const checkedSources=(setup:NonNullable<ImportReview['setup']>)=>setup.linked+setup.failed+setup.skipped
+
 type Config=Pick<MemorySettings,'projects'|'defaults'|'bindings'|'connections'>
 type Target={projectId:string;name:string;create?:'project'|'folder'}
 const source=({id,sourceId,state,endpoint}:ConnectionInfo):Source=>({id,sourceId,state,endpoint})
