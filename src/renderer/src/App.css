@@ -67,6 +67,41 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.025em; }
 .chat-area { display: flex; flex: 1; min-width: 0; }
 .sidebar, main { display: flex; flex-direction: column; min-width: 0; height: 100%; }
 .sidebar { flex: none; padding: 0 15px; background: var(--sidebar); border-right: var(--line); }
+.sidebar-projects { flex: none; padding-bottom: 6px; margin-bottom: 8px; border-bottom: var(--line); container-type: inline-size; }
+.project-heading { width: 100%; justify-content: start; padding: 2px 6px; color: var(--secondary); font-size: 12px; }
+.project-heading span, .project-row small { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sidebar-projects input { display: block; width: 100%; padding: 4px 8px; border: var(--line); border-radius: 6px; margin: 2px 0 5px; font-size: 12px; }
+.project-list { max-height: clamp(64px, 100vh - 605px, 158px); overflow-y: auto; padding: 3px; margin: 0 -3px; }
+.project-list p { font-size: 12px; color: var(--muted); padding: 5px; }
+.project-row { display: flex; align-items: center; gap: 3px; }
+.project-row button { padding: 4px 6px; font-size: 12.5px; }
+.project-row button:first-child { flex: 1; min-width: 0; }
+.project-row button[aria-current] { background: var(--tint); color: var(--accent); }
+.project-row span { overflow: hidden; text-overflow: ellipsis; }
+.project-row .project-transfer { font-size: 11px; color: var(--muted); gap: 4px; }
+.project-transfer svg { height: 14px; width: 14px; }
+.project-transfer[data-error=true] { color: var(--danger); }
+@container (width < 282px) { .project-transfer span { display: none; } }
+.sidebar-import { flex: none; padding: 6px; justify-content: start; text-align: left; border: var(--line); font-size: 12px; }
+.sidebar-import span { min-width: 0; white-space: normal; }
+.sidebar-import small { display: block; font-size: 11px; color: var(--secondary); }
+.sidebar-import svg:first-child { color: var(--accent); }
+.sidebar-import svg:last-child { margin-left: auto; }
+@media (max-height: 740px) {
+  .sidebar:has(.sidebar-projects) .appearance { padding: 7px 2px; margin-top: 3px; }
+  .sidebar:has(.sidebar-projects) .appearance > div:first-child, .sidebar:has(.sidebar-projects) .storage-note { display: none; }
+  .sidebar:has(.sidebar-projects) .swatches { margin: 0; }
+  .sidebar:has(.sidebar-projects) .new-chat { margin: 5px 0; padding: 6px; }
+  .sidebar:has(.sidebar-projects) .brand { height: 40px; }
+  .sidebar:has(.sidebar-projects) .file-tools { padding: 3px 0; }
+}
+@media (max-height: 650px) {
+  .sidebar:has(.sidebar-projects) .brand, .sidebar-import svg:last-child { display: none; }
+  .sidebar:has(.sidebar-projects) .project-selector { margin: 0; }
+  .sidebar-projects { padding-bottom: 2px; margin-bottom: 5px; }
+  .sidebar:has(.sidebar-projects) nav h2 { padding-block: 5px; }
+  .sidebar-import { padding: 4px 6px; }
+}
 .sidebar-divider {
   position: relative; z-index: 10; flex: 0 0 12px; margin-inline: -6px;
   display: grid; place-items: center; cursor: col-resize; touch-action: none;
@@ -312,6 +347,13 @@ button.usage-link { font-size: inherit; font-weight: 550; min-height: 0; color: 
 .file-tools { padding: 10px 0 3px; }
 .file-tools select { flex: 1; min-width: 0; font: inherit; font-size: 12px; color: var(--secondary); background: var(--sidebar); border: 0; }
 .file-tools button[aria-pressed=true], .effort { color: var(--accent); background: var(--tint); }
+.chat-selection { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px; margin-bottom: 4px; }
+.chat-selection button:first-child { font-size: 12px; color: var(--accent); padding: 0 4px; }
+.chat-selection span { flex: 1; min-width: 45px; text-align: center; color: var(--secondary); font-size: 11px; }
+.chat-selection button.icon { width: 26px; }
+.chat-selection button.icon:last-child:not(:disabled) { color: var(--danger); }
+.file-row[data-selected=true] { background: var(--tint); border-radius: 7px; }
+.file-row input { accent-color: var(--accent); margin: 0 4px; }
 .effort { padding: 4px 8px; font-size: 12px; }
 .sidebar nav h2 { padding: 10px 6px; }
 .folder-heading {

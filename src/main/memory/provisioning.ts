@@ -10,6 +10,7 @@ import type { Vault } from '../credentials/vault'
 import { fingerprint } from '../storage/library'
 import { memoryConfig } from '../storage/memoryScope'
 import { workspaceId } from '../storage/memorySync'
+import { GBrainCheckError } from './gbrainCheck'
 
 // This endpoint belongs to a separately deployed owner service. Never pass a
 // GBrain credential to it or accept an MCP address chosen by its response.
@@ -47,8 +48,10 @@ async function request(p:Profile,workspace:string,secret:string,signal:AbortSign
       cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(20000)])})
     if(res.status!==200&&!(project&&res.status===201)){
       await res.body?.cancel().catch(()=>{})
-      throw new Fault(res.status===401||res.status===403?'provisionDenied':
-        res.status===409?'provisionConflict':res.status===429||res.status===408||res.status>=500?'provisionUnavailable':'provisionResponse')
+      // Use only the HTTP status. A proxy or CLI response may contain private data.
+      const failure:Record<number,Issue>={401:'provisionDenied',403:'provisionDenied',409:'provisionConflict',
+        408:'provisionTimeout',504:'provisionTimeout',429:'provisionBusy',503:'provisionService'}
+      throw new Fault(failure[res.status]??(res.status>=500?'provisionServer':'provisionResponse'))
     }
     check(res.body && /^application\/json(?:\s*;|$)/i.test(res.headers.get('content-type')??'') &&
       Number(res.headers.get('content-length'))<=maxBytes,'provisionResponse')
@@ -66,7 +69,17 @@ async function request(p:Profile,workspace:string,secret:string,signal:AbortSign
     }finally{await reader.cancel().catch(()=>{})}
     try{return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))) as unknown}
     catch{throw new Fault('provisionResponse')}
-  }catch(e){throw new Fault(publicIssue(e,'provisionUnavailable'))}
+  }catch(e){
+    if(e instanceof Error&&e.name==='TimeoutError')throw new Fault('provisionTimeout')
+    throw new Fault(publicIssue(e,'provisionUnavailable'))
+  }
+}
+
+async function capabilities(p:Profile,workspace:string,secret:string,signal:AbortSignal){
+  const data=await request(p,workspace,secret,signal)
+  const caps=z.object({version:z.literal(1),workspace_id:z.literal(workspace),mcp_endpoint:z.literal(p.endpoint),
+    capabilities:z.array(z.string()).max(64)}).safeParse(data)
+  check(caps.success&&caps.data.capabilities.includes('project_sources'),'provisionResponse')
 }
 
 export class ProjectProvisioning{
@@ -103,6 +116,22 @@ export class ProjectProvisioning{
     this.errors.clear()
     this.vault.remove(p.credentialRef)
   }
+  private async credential(p:Profile,workspace:string){
+    const secret=await this.vault.get(p.credentialRef)
+    check(secret?.kind==='memory'&&secret.profileId===p.id&&secret.binding===binding(p,workspace),'memoryLocked')
+    return secret.key
+  }
+  async test(id:string){
+    const p=this.profile()
+    check(p&&p.id===id,'changed')
+    const workspace=workspaceId(this.db)
+    const guard=()=>check(!this.closed&&this.profile()?.id===id&&this.server()===p.endpoint,'changed')
+    guard()
+    const secret=await this.credential(p,workspace)
+    guard()
+    await capabilities(p,workspace,secret,AbortSignal.timeout(20000))
+    guard()
+  }
   async configure(action:Action<'provisioner'>){
     check(!this.closed&&!this.saving,'busy')
     const config=memoryConfig(this.db)
@@ -114,11 +143,8 @@ export class ProjectProvisioning{
     const ctrl=this.saving=new AbortController()
     const guard=()=>check(!this.closed&&!ctrl.signal.aborted&&old?.id===this.profile()?.id&&endpoint===this.server(),'changed')
     try{
-      const data=await request(p,workspace,action.secret,ctrl.signal)
+      await capabilities(p,workspace,action.secret,ctrl.signal)
       guard()
-      const caps=z.object({version:z.literal(1),workspace_id:z.literal(workspace),mcp_endpoint:z.literal(endpoint),
-        capabilities:z.array(z.string()).max(64)}).safeParse(data)
-      check(caps.success&&caps.data.capabilities.includes('project_sources'),'provisionResponse')
       await this.vault.put(p.credentialRef,{kind:'memory',profileId:p.id,binding:binding(p,workspace),key:action.secret})
       try{
         guard()
@@ -161,22 +187,21 @@ export class ProjectProvisioning{
     this.errors.delete(project)
     try{
       guard()
-      const secret=await this.vault.get(p.credentialRef)
-      check(secret?.kind==='memory'&&secret.profileId===p.id&&secret.binding===binding(p,workspace),'memoryLocked')
+      const secret=await this.credential(p,workspace)
       guard()
-      const result=await request(p,workspace,secret.key,signal?AbortSignal.any([signal,ctrl.signal]):ctrl.signal,project)
+      const result=await request(p,workspace,secret,signal?AbortSignal.any([signal,ctrl.signal]):ctrl.signal,project)
       guard()
       const parsed=z.strictObject({version:z.literal(1),workspace_id:z.literal(workspace),project_id:z.literal(project),
         mcp_endpoint:z.literal(p.endpoint),source_id:sourceName,federated:z.literal(false),credential}).safeParse(result)
       check(parsed.success,'provisionResponse')
       const {source_id:sourceId,credential:c}=parsed.data
       const key=c.type==='bearer'?c.token:c.client_secret
-      check(key!==secret.key && sourceId!==secret.key && sourceId!==key &&
-        (c.type!=='oauth'||c.client_id!==key&&c.client_id!==secret.key),'provisionResponse')
+      check(key!==secret && sourceId!==secret && sourceId!==key &&
+        (c.type!=='oauth'||c.client_id!==key&&c.client_id!==secret),'provisionResponse')
       await this.install({owner:project,endpoint:p.endpoint,sourceId,name:'Project · '+sourceId,auth:c.type,
         clientId:c.type==='oauth'?c.client_id:''},key,guard,!!importGuard)
     }catch(e){
-      const issue=signal?.aborted?'provisionStopped':publicIssue(e,'provisionUnavailable')
+      const issue=signal?.aborted?'provisionStopped':e instanceof GBrainCheckError?e.diagnostic:publicIssue(e,'provisionUnavailable')
       if(!this.closed&&this.profile()?.id===p.id)this.errors.set(project,issue)
       throw new Fault(issue)
     }finally{this.running.delete(project)}

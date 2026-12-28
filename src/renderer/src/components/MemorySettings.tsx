@@ -48,6 +48,7 @@ export function MemorySettings({library:l,manage,connections,target,inactive=fal
         tell(action.op==='diagnose'?response.connections.find(c=>c.id===action.id)?.capabilities?.semantic==='verified'?
           'Semantic retrieval verified.':'Inconclusive. Check the expected page, indexing and embedding configuration.':
           action.op==='connect'?'Connection saved. Choose it in Memory → Preferences.':
+          action.op==='testProvisioner'?'Provisioning access verified. No project source was created.':
           action.op==='provisioner'?'Provisioning service verified.':action.op==='provision'?'Project sources assigned.':
           action.op==='test'?'Connection and source verified.':action.op==='analyze'||action.op==='batch'?'Local preview ready. Nothing sent.':'Saved.')
       }

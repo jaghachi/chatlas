@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test,{type TestContext} from 'node:test'
 import { appendFileSync,mkdirSync,writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { button,desktop,temporaryProfile } from './harness'
@@ -211,6 +211,17 @@ test('Large import sidebar reaches the last chat and keeps search and archive fi
     await button(page,'Done').click({timeout:30000})
     await button(page,'Trial 618').waitFor()
     assert.ok(await page.locator('nav .file-row').count()<180)
+    await page.getByLabel('Search conversations').fill('Trial')
+    await button(page,'Trial 618').click({modifiers:['ControlOrMeta']})
+    await page.locator('nav').evaluate(el=>{el.scrollTop=el.scrollHeight})
+    await button(page,'Trial 0').click({modifiers:['Shift']})
+    await button(page,'Organize selected (619)').waitFor()
+    await button(page,'Clear all').click()
+    await button(page,'Select all').click()
+    await button(page,'Organize selected (619)').waitFor()
+    assert.ok(await page.locator('nav .file-row').count()<180)
+    await button(page,'Select chats').click()
+    await page.getByLabel('Search conversations').fill('')
     await page.locator('nav').evaluate(el=>{el.scrollTop=el.scrollHeight})
     await button(page,'Trial 0').click()
     await page.locator('.tree-card.message').filter({hasText:'Question 0'}).waitFor()
@@ -341,16 +352,14 @@ test('Unified import · review exact messages, verify a known page and inspect r
   }finally{await close()}
 })
 
-test('Unified project import · verify provisioning, recover the pending review and reimport without duplicate writes',{timeout:95000},async t=>{
+async function failedProjectImport(t:TestContext,data:unknown[]){
   const dir=temporaryProfile(t),server=await simulatedMemory(t,'home'),peer=server.peer('orchard')
   const fixture=await mockProvisioning(t,server.endpoint,'orchard',peer.secret)
   const file=join(dir,'history.json'),secret=join(dir,'token.txt')
-  writeFileSync(file,JSON.stringify([{id:'orchard',title:'Orchard harvest',project_id:'orchard',project_name:'Orchard',mapping:{
-    q:{parent:null,message:{author:{role:'user'},content:{parts:['What color are our apples?']}}},
-    a:{parent:'q',message:{author:{role:'assistant'},content:{parts:['The apples are amber.']}}}
-  }}]))
-  await stub(t)
-  const {app,page,close,rows,db}=await desktop(dir)
+  writeFileSync(file,JSON.stringify(data))
+  await stub(t,0)
+  const session=await desktop(dir)
+  const {app,page,close}=session
   const pick=(path:string)=>app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},path)
   async function choose(){
     await pick(file)
@@ -381,18 +390,93 @@ test('Unified project import · verify provisioning, recover the pending review 
     await pick(secret)
     await button(page,'Choose token file and test provisioning').click()
     await page.getByText('Provisioning service verified.').waitFor()
+    await button(page,'Test provisioning access').click()
+    await page.getByText(/Provisioning access verified/).waitFor()
     await button(page,'Return to import').click()
     await button(page,'Review import').click()
     await page.getByLabel(/Authorize source creation after local import/).check()
-    assert.equal(fixture.calls.length,1)
+    assert.equal(fixture.calls.length,2)
+    fixture.result.status=503
     await button(page,'Apply import and provision').click()
     const panel=page.locator('.import-wizard')
+    await panel.getByText(/Transfer hasn’t started/).waitFor()
+    await panel.getByText(/HTTP 503/).first().waitFor()
+    await button(page,'Done').click()
+    return {...session,choose,panel,fixture,server,peer}
+  }catch(error){await close();throw error}
+}
+
+test('Projects show failed setup separately from missing sources and stay accessible after reload',{timeout:95000},async t=>{
+  const q={parent:null,message:{author:{role:'user'},content:{parts:['Question']}}}
+  const a={parent:'q',message:{author:{role:'assistant'},content:{parts:['Answer']}}}
+  const projects=Array.from({length:48},(_,i)=>({
+    id:'item'+i,title:'Notes '+(i+1),project_id:'project'+i,project_name:'Sample project '+(i+1),
+    mapping:i===47?{q,a,b:a}:{q,a}
+  }))
+  const {app,page,close,fixture,server,panel}=await failedProjectImport(t,[...projects,{id:'home',title:'Local chat',mapping:{q,a}}])
+  try{
+    const sidebar=page.locator('.sidebar')
+    const projects=sidebar.getByRole('region',{name:'Projects'})
+    await sidebar.getByText('47 source errors').waitFor()
+    assert.equal(fixture.calls.length,49)
+    await page.evaluate(()=>localStorage.setItem('chatlas.sidebarWidth','366'))
+    await page.reload()
+    await sidebar.getByText('47 source errors').waitFor()
+    assert.equal(await projects.getByRole('button',{name:/Setup failed/}).count(),47)
+    await button(page,'GBrain for Sample project 48 · Needs setup').waitFor()
+    if(process.env.CHATLAS_IMPORT_SHOTS)await sidebar.screenshot({path:join(process.env.CHATLAS_IMPORT_SHOTS,'projects.png')})
+    await page.getByRole('separator',{name:'Resize sidebar'}).press('Home')
+    await button(page,'Select chats').click()
+    await button(page,'Select all').click()
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setSize(840,580))
+    await page.waitForFunction(()=>window.innerHeight<=580)
+    if(process.env.CHATLAS_IMPORT_SHOTS)await sidebar.screenshot({path:join(process.env.CHATLAS_IMPORT_SHOTS,'projects-small.png')})
+    assert.ok(await sidebar.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.scrollHeight<=el.clientHeight))
+    assert.ok(await sidebar.locator('nav').evaluate(el=>el.clientHeight>=60))
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setSize(1440,920))
+    await page.getByLabel('Filter projects').fill('project 43')
+    assert.equal(await projects.getByRole('button',{name:/Open project/}).count(),1)
+    await button(page,'Open project Sample project 43').click()
+    await button(page,'Notes 43').waitFor()
+    assert.equal(await button(page,'Clear all').count(),0)
+    await button(page,'GBrain for Sample project 43 · Setup failed').click()
+    await panel.getByText(/47 destinations with errors/).waitFor()
+    await button(page,'Retry source setup for Sample project 43').waitFor()
+    if(process.env.CHATLAS_IMPORT_SHOTS)await panel.screenshot({path:join(process.env.CHATLAS_IMPORT_SHOTS,'review.png')})
+    await button(page,'Done').click()
+    await button(page,'GBrain for Sample project 48 · Needs setup').click()
+    await button(page,'Set up source for Sample project 48').click()
+    await panel.getByText(/No source was requested/).waitFor()
+    assert.equal(fixture.calls.length,49)
+    assert.equal(server.pages.size,0)
+  }finally{await close()}
+})
+
+test('Unified project import · verify provisioning, recover the pending review and reimport without duplicate writes',{timeout:95000},async t=>{
+  const {page,close,choose,panel,fixture,server,peer,rows,db}=await failedProjectImport(t,[{id:'orchard',title:'Orchard harvest',project_id:'orchard',project_name:'Orchard',mapping:{
+    q:{parent:null,message:{author:{role:'user'},content:{parts:['What color are our apples?']}}},
+    a:{parent:'q',message:{author:{role:'assistant'},content:{parts:['The apples are amber.']}}}
+  }}])
+  try{
+    await button(page,'Open project Orchard').click()
+    await button(page,'Orchard harvest').waitFor()
+    await button(page,'GBrain for Orchard · Setup failed').click()
+    await panel.getByText(/HTTP 503/).first().waitFor()
+    assert.equal(fixture.calls.length,3)
+    fixture.result.status=0
+    await button(page,'Retry source setup for Orchard').click()
     await panel.getByText(/Created · orchard/).waitFor()
     await panel.getByText(/Automatic recall off · Future capture off/).waitFor()
-    assert.equal(fixture.calls.length,2)
+    assert.equal(fixture.calls.length,4)
+    assert.equal(fixture.calls.at(-1)?.key,fixture.calls.at(-2)?.key)
     assert.doesNotMatch(JSON.stringify(fixture.calls),/apples|Orchard|harvest/)
     assert.equal(server.pages.size,0)
     assert.equal(peer.pages.size,0)
+    await button(page,'Done').click()
+    await button(page,'GBrain for Orchard · Not sent').waitFor()
+    await button(page,'Open project Unassigned').click()
+    await page.locator('.sidebar-import').filter({hasText:/0 submitted/}).click()
+    await panel.getByText(/Transfer hasn’t started/).waitFor()
     await button(page,'Done').click()
     await button(page,'Import conversations').click()
     await page.getByRole('button',{name:/Continue GBrain review/}).click()
@@ -401,13 +485,14 @@ test('Unified project import · verify provisioning, recover the pending review 
     await button(page,'Start background transfer').click()
     await button(page,'Done').click()
     await t.waitFor(()=>assert.equal(peer.pages.size,2),{timeout:15000})
+    await button(page,'GBrain for Orchard · 2 submitted').waitFor()
     await choose()
     await button(page,'Review import').click()
     await button(page,'Apply import').click()
     await panel.getByText('No new readable messages to transfer.').waitFor()
     assert.equal(server.pages.size,0)
     assert.equal(peer.pages.size,2)
-    assert.equal(fixture.calls.length,2)
+    assert.equal(fixture.calls.length,4)
     assert.equal(server.calls.filter(c=>c.name==='put_page').length,2)
     assert.equal(rows().length,2)
     assert.equal(db.prepare('SELECT count(*) n FROM conversations WHERE source IS NOT NULL').get()!.n,1)

@@ -238,7 +238,8 @@ function App() {
 
   return <RunContext value={runs}><DiscussionContext value={discussion.actions}><AgentContext value={agents}><ActivityContext value={tools}><div className="workspace" data-theme={theme} style={styles}>
     <div className="chat-area">
-    {sidebar && <Sidebar org={org} library={library} conversations={workspace.allConversations} current={id} open={open} theme={theme} setTheme={setTheme}/>}
+    {sidebar && <Sidebar org={org} library={library} conversations={workspace.allConversations} current={id}
+      settingsOpen={!!(showSettings || tools.view)} open={open} theme={theme} setTheme={setTheme}/>}
     <main>
       <header className="chat-header">
         <button className="icon" aria-label="Toggle conversations" title="Toggle conversations" aria-expanded={sidebar}

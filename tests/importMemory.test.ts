@@ -146,7 +146,7 @@ test('Approved provisioning is scoped to committed eligible projects, private an
   const operation=result.operation,state=await settle(operation)
   assert.equal(db.prepare('SELECT count(*) n FROM projects').get()?.n,Number(unrelated)+3)
   assert.equal(fixture.calls.length,3)
-  assert.equal(state.destinations.find(d=>d.project===b)?.issue,'provisionUnavailable')
+  assert.equal(state.destinations.find(d=>d.project===b)?.issue,'provisionService')
   assert.ok(state.destinations.find(d=>d.project===a)?.provisioned)
   assert.equal(state.destinations.find(d=>d.project===c)?.status,'missing')
   const prior=service.settings.info().bindings[a!]!.connection
@@ -167,6 +167,31 @@ test('Approved provisioning is scoped to committed eligible projects, private an
   assert.equal(db.prepare('SELECT * FROM memory_sync_jobs').get(),undefined)
   const visible=JSON.stringify([state,retried,db.prepare('SELECT * FROM import_operations').all(),db.prepare('SELECT * FROM import_receipts').all()])
   for(const secret of [first.secret,second.secret,fixture.secret,server.secret])assert.ok(!visible.includes(secret))
+})
+
+test('Retrying one failed import destination cannot authorize its siblings or send messages',async t=>{
+  const {api,service,server,personal,preview,settle,db}=await connected(t)
+  const peer=server.peer('first')
+  const fixture=await mockProvisioning(t,server.endpoint,'first',peer.secret)
+  const setup=await service.admin({op:'provisioner',base:fixture.base,server:personal,automatic:false,secret:fixture.secret,confirmed:true})
+  const profile=setup.provisioning!.id
+  const plan=await preview([conversation('one','First'),conversation('two','Second')],{...options,organization:'projects'})
+  fixture.result.status=503
+  const {operation}=api.apply(plan.stamp,true,8,{...prefs,provision:true},{profile,stamp:setup.stamp,confirmed:true})
+  const failed=await settle(operation)
+  assert.equal(failed.destinations.filter(d=>d.issue==='provisionService').length,2)
+  const request={op:'provision',operation,profile,stamp:failed.stamp,confirmed:true} as const
+  await assert.rejects(service.imports.handle({...request,project:unassigned}),{issue:'memoryScope'})
+  const project=failed.destinations[0]!.project
+  fixture.result.status=0
+  await service.imports.handle({...request,project})
+  const updated=await settle(operation)
+  assert.equal(fixture.calls.length,4)
+  assert.ok(fixture.calls.at(-1)?.path.endsWith('/projects/'+project+'/source'))
+  assert.equal(updated.destinations.find(d=>d.project===project)?.issue,undefined)
+  assert.equal(updated.destinations.find(d=>d.project!==project)?.issue,'provisionService')
+  assert.equal(updated.destinations.filter(d=>d.provisioned).length,1)
+  assert.equal(db.prepare('SELECT 1 FROM memory_sync_jobs').get(),undefined)
 })
 
 test('Resuming proposes earlier committed projects and respects skipped groups with saved mappings',async t=>{
@@ -668,7 +693,7 @@ test('Expired assignment consent, interrupted preview and unavailable provisioni
   fixture.result.status=503
   await service.imports.handle({op:'provision',operation,profile,stamp:first.stamp,confirmed:true})
   const failed=await settle(operation)
-  assert.equal(failed.destinations.find(d=>!d.global)?.issue,'provisionUnavailable')
+  assert.equal(failed.destinations.find(d=>!d.global)?.issue,'provisionService')
   assert.equal(failed.progress.added,2)
   const gate=Promise.withResolvers<void>()
   server.state.delayOp='whoami'

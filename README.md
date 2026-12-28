@@ -144,9 +144,13 @@ For an interactive page, open **Browser panel → Use on this node**. A guest se
 
 Use **Toggle conversations** to open or close the sidebar. Drag its right edge to resize it. Chatlas remembers the width and whether you left the sidebar open or closed on this device. Double-click the divider to restore automatic sizing. With the divider focused, use the left and right arrow keys to resize or press Enter to reset.
 
+Open **Projects** in the sidebar to switch between named projects. Each has its own chats and folders. When a [GBrain import review](docs/chatlas/imports/README.md#optional-gbrain-transfer) is pending, select a project's status icon to review its source or transfer. You can open local chats even if setup failed.
+
 Choose **Collapse all** beside **Folders** to close every folder and subfolder in the current project. Choose **Expand all** to open them again. Chatlas remembers which folders you leave open for each project on this device.
 
 Use **New folder** in the sidebar to group chats. Drag a conversation into a folder, or open its **Organize** menu to move it, add tags, mark it as a favorite, pin it in the sidebar, archive it or move it to Trash. The **Chats** filter changes the sidebar list. The canvas shows one conversation and its branches. A sidebar pin affects ordering. A message pin changes what goes to the model.
+
+Use **Select chats** or Ctrl-click (⌘-click on Mac) to toggle individual chats. Shift-click selects a range in list order. Hold Ctrl or ⌘ with Shift to add another range. **Select all** or Ctrl/⌘+A with the chat list focused includes offscreen results and skips collapsed folders. Search results include all matching chats in the current project and filter. Press Delete or click the trash icon and confirm to move the selection to Trash. Escape exits selection mode.
 
 Open **Trash** in the sidebar or **Settings → Data → Trash** to see the current project’s deleted conversations. Choose **Restore** to return one to Chats, or **Delete permanently** to remove one. **Empty Trash** asks you to confirm the total across all pages in that project. It leaves archived chats and other projects alone. Restore a conversation before opening it again.
 

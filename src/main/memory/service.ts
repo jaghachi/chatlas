@@ -64,6 +64,7 @@ export class MemoryService extends MemoryAccess {
       case 'diagnose':await this.settings.use(action.id,()=>{},(brain,signal)=>brain.diagnose(action.question,action.slug,signal));break
       case 'connect':await this.settings.connect(action.connection,action.secret,undefined,false,action.multi);break
       case 'provisioner':await this.settings.provisioning.configure(action);break
+      case 'testProvisioner':await this.settings.provisioning.test(action.id);break
       case 'removeProvisioner':this.settings.provisioning.remove(action.id);break
       case 'provision':
         check(action.stamp===this.settings.info().stamp,'changed')
@@ -92,7 +93,7 @@ export class MemoryService extends MemoryAccess {
         break
       }
     }
-    if(!['status','layout','test','diagnose','analyze','stopAnalysis'].includes(action.op))this.clearHandles()
+    if(!['status','layout','test','testProvisioner','diagnose','analyze','stopAnalysis'].includes(action.op))this.clearHandles()
     const activity=Object.fromEntries(this.db.prepare(`SELECT state,count(*) AS n FROM memory_sync_jobs
       WHERE state!='preview' GROUP BY state`).all().map(row=>[String(row.state),Number(row.n)]))
     const issues=this.db.prepare(`SELECT id,connection,chat,kind,state,issue FROM memory_sync_jobs

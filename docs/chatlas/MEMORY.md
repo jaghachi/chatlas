@@ -26,10 +26,10 @@ Global conversations are chats outside a named project. They write to **Personal
 
 ## NAS provisioning API contract
 
-Provisioning is optional. In GBrain v0.60.886.0 managed persistence mode, a separate operator-controlled service must run the owner CLI on the GBrain host. Chatlas implements only the [client](../../src/main/memory/provisioning.ts). There is no provisioning route on the Chatlas hub or the GBrain MCP endpoint. See [upstream source administration](https://github.com/garrytan/gbrain/blob/v0.60.886.0/src/core/ops/sources.ts) and [multi-source grants](https://github.com/garrytan/gbrain/blob/v0.60.886.0/docs/guides/multi-source-brains.md).
+Provisioning is optional. In GBrain v0.60.886.0 managed persistence mode, a separate operator-controlled service must run the owner CLI on the GBrain host. The desktop [client](../../src/main/memory/provisioning.ts) can connect to the [Chatlas provisioner](../../deploy/gbrain-provisioner/README.md). There is no provisioning route on the Chatlas hub or the GBrain MCP endpoint. See [upstream source administration](https://github.com/garrytan/gbrain/blob/v0.60.886.0/src/core/ops/sources.ts) and [multi-source grants](https://github.com/garrytan/gbrain/blob/v0.60.886.0/docs/guides/multi-source-brains.md).
 
 1. In **Memory → Preferences**, select a Personal connection or choose a saved server under **Project provisioning without Personal memory**. Apply the defaults. Copy the **Workspace ID** from **Connections → GBrain → Project source provisioning**. The operator authorizes this workspace for the exact configured MCP URL.
-2. In **Connect provisioning service**, enter its HTTPS base URL and separate provisioning token. **Automatically provision new GBrain projects** is opt-in. **Test and save provisioning** only checks capabilities and saves the token to the vault.
+2. In **Connect provisioning service**, enter its HTTPS base URL and separate provisioning token. **Automatically provision new GBrain projects** is opt-in. **Test and save provisioning** checks capabilities and saves the token to the vault. **Test provisioning access** repeats that read-only check with the saved token. A successful check confirms the workspace, MCP endpoint and advertised capabilities. Source creation and grant delivery happen separately.
 3. For existing or interrupted assignments, choose pending projects and **Provision selected**. The same operation safely retries a lost response. Automatic creation applies to ordinary new projects. The [conversation importer](imports/README.md#optional-gbrain-transfer) requires separate authorization for its listed destinations. Connecting, restoring a backup or editing permissions never starts an import transfer.
 4. An ordinary assignment inherits the project's current rules. The importer creates private assignments with future capture off and preserves project recall permissions. Until verification succeeds, a missing destination stays pending. **Disconnect provisioning and clear token** leaves every assigned source intact. Revoke service access on the NAS separately.
 
@@ -94,11 +94,14 @@ Chatlas ignores error bodies. A safe optional error shape is `{"error":{"code":"
 | --- | --- |
 | 401 / 403 | Invalid provisioning token or workspace authorization. Correct access and reconnect. |
 | 409 | Mapping, target or ownership conflict. Resolve on the NAS before retrying. |
-| 408 / 429 / 5xx, timeout or network failure | Temporarily unavailable. Leave the project pending. Retry the same PUT via **Provision selected**. |
+| 408 / 504 or client timeout | Check the service and retry the same project to recover any completed assignment. |
+| 429 | Service busy. Wait before retrying. |
+| 503 | Check the owner service. For unregistered project directories, run the [registration diagnostic](../../deploy/gbrain-provisioner/README.md#diagnose-source-registration). |
+| Other 5xx or network failure | Check the service, proxy and network. The project stays pending. |
 | 400 / 404 / 422, other unexpected statuses including 202, malformed or mismatched success | Unsupported request, contract or deployment. No assignment. Check the URL, version and response fields. |
 | Independent GBrain check fails | Keep the existing configuration. Correct the grant or server capability and retry the same assignment. |
 
-A batch processes projects sequentially and stops on an error. Successful assignments remain in place. A missing response may mean the server finished after the client disconnected. Recovery uses the same IDs and idempotency key. Chatlas never retries with an administrator credential or writes to Personal as a fallback.
+**Provision selected** processes projects sequentially and stops on an error. Import provisioning records failures individually and continues with other eligible projects. Click a project's sidebar status to retry just that assignment. Successful assignments remain in place. A missing response may mean the server finished after the client disconnected. Recovery uses the same IDs and idempotency key. Chatlas never retries with an administrator credential or writes to Personal as a fallback.
 
 ## Independent hosting
 

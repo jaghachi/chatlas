@@ -32,6 +32,12 @@ This optional owner-side service implements the [two Chatlas provisioning routes
 
 The separate GBrain HTTPS origin must serve OAuth discovery, token exchange and MCP. Check that the server exposes the full tool surface, for example `--surface full --advertise verbs`. Chatlas independently checks identity, isolation and schemas before installation. This service never changes the running MCP server.
 
+## Diagnose source registration
+
+If **Test provisioning access** succeeds but source setup returns HTTP 503, run `sh diagnose.sh` on the Docker host or paste [this diagnostic](diagnose.sh) into the TrueNAS shell. It uses the running provisioner container. If several containers match, set `c` to its name first. The script checks the managed owner, counts project directories and ownership markers, and previews one empty directory with `sources add --dry-run`. It never requests a grant, changes the registry or prints raw CLI output.
+
+A directory alone only shows that setup reached the filesystem. Check a false writable result against the service UID and dataset ACLs. A nonzero overlap count warrants checking the configured source root against registered directories. Keep the registry, request directories and ownership markers intact. A successful dry run checks the preview path only. It cannot verify a real commit or grant delivery.
+
 ## Recovery and access
 
 - Retry the same project after a timeout or lost reply. The service records a request UUID before [managed source creation](https://github.com/garrytan/gbrain/blob/v0.60.886.0/src/commands/sources-lifecycle.ts) and a random client name before the [owner grant](https://github.com/garrytan/gbrain/blob/v0.60.886.0/src/commands/mcp-provision.ts). The grant uses `generic`, `memory-writer`, `memory-only` and the same single ID for `--source` and `--federated-read`. Recovery verifies the original source incarnation and uses `--resume --client`. SQLite stores a secret fingerprint. GBrain keeps the renewable secret in its [private delivery journal](https://github.com/garrytan/gbrain/blob/v0.60.886.0/src/core/harness/delivery.ts). Temporary handoffs live on tmpfs.

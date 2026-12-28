@@ -87,6 +87,7 @@ export const memoryAdmin=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('provisioner'),base:bodyText(2048),server:uid,secret,
     automatic:z.boolean(),confirmed:consent}),
   z.strictObject({op:z.literal('removeProvisioner'),id:uid,confirmed:consent}),
+  z.strictObject({op:z.literal('testProvisioner'),id:uid}),
   z.strictObject({op:z.literal('provision'),id:uid,projects:sources,stamp:z.hash('sha256'),confirmed:consent}),
   z.strictObject({op:z.literal('unlock'),id:uid,secret,confirmed:consent}),
   z.strictObject({op:z.literal('test'),id:uid}),

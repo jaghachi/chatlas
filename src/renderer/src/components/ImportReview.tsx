@@ -7,7 +7,7 @@ import type {MemorySettings} from '../../../core/memory'
 import {unwrap} from '../workspace'
 import type {MemoryTarget} from './MemorySettings'
 
-import {number,bytes} from './ImportChoices'
+import {number,bytes,count} from './ImportChoices'
 import {PathChoice,Records} from './MemoryTransfer'
 import type {LibraryPanel} from './useLibrary'
 import {ImportVerification} from './ImportVerification'
@@ -52,13 +52,33 @@ export function ImportProposal({preview,automatic,approval,authorize}:{
   </section>
 }
 
-export function ContinueImport({open}:{open:(state:ImportReview)=>void}){
-  const [pending,set]=useState<ImportReview|null>()
+function transferring(state:ImportReview){
+  return state.runs.some(r=>r.state==='running'||r.counts.writing||r.counts.verify)
+}
+
+// Only the standalone owner can inspect an import. This reads local status,
+// never initiates a preview, contacts a source or grants a retry.
+export function usePendingImport(enabled:boolean){
+  const [pending,set]=useState<ImportReview|null>(null)
   useEffect(()=>{
+    if(!enabled)return
     let live=true
-    void window.chatlas.importMemory({op:'status'}).then(unwrap).then(s=>{if(live)set(s)}).catch(()=>{})
-    return ()=>{live=false}
-  },[])
+    let timer:ReturnType<typeof setTimeout>
+    function refresh(){
+      void window.chatlas.importMemory({op:'status'}).then(unwrap).then(s=>{
+        if(!live)return
+        set(s)
+        if(s&&(s.activity||transferring(s)))timer=setTimeout(refresh,4000)
+      }).catch(()=>{if(live)set(null)})
+    }
+    refresh()
+    return ()=>{live=false;clearTimeout(timer)}
+  },[enabled])
+  return pending
+}
+
+export function ContinueImport({open}:{open:(state:ImportReview)=>void}){
+  const pending=usePendingImport(true)
   return pending?<button className="import-jump" onClick={()=>open(pending)}>
     Continue GBrain review or transfer · {pending.progress.batch.slice(0,12)}</button>:null
 }
@@ -74,7 +94,7 @@ export function ImportMemoryReview({operation,configure,library,finish}:{
   const [busy,wait]=useState(false)
   const [error,report]=useState('')
   const active=!!state?.activity
-  const pending=state?.runs.some(r=>r.state==='running'||r.counts.writing||r.counts.verify)??false
+  const pending=!!state&&transferring(state)
   useEffect(()=>{
     if(busy)return
     let live=true
@@ -98,22 +118,17 @@ export function ImportMemoryReview({operation,configure,library,finish}:{
   if(!state)return <p>{error||(state===null?'No new readable messages to transfer.':'Checking committed destinations…')}</p>
   const {profile,stamp,destinations}=state
   const missing=destinations.some(d=>d.status==='missing')
-  return <section className="import-section" aria-label="GBrain transfer">
-    <h3>GBrain transfer</h3>
-    <ImportSummary state={state}/>
-    <TransferProgress state={state} busy={busy} act={act}/>
-    {state.activity&&<div className="settings-row"><p role="status">
-      {state.activity.phase==='preparing'?'Preparing transfer':'Provisioning sources'} · {destinations.find(d=>d.project===state.activity?.project)?.name}
-      {state.activity.scanned!==undefined&&' · '+number(state.activity.scanned)+' scanned'}</p>
-      <button disabled={busy} onClick={()=>void act({op:'stop',operation})}>
-        {state.activity.phase==='preparing'?'Stop preview':'Stop provisioning'}</button>
-    </div>}
-    {destinations.map(d=><div key={d.project} className="import-section"><div className="import-owner">
+  const focused=destinations.find(d=>d.project===library.review?.project)
+  const others=destinations.filter(d=>d!==focused)
+  const renderDestination=(d:ImportDestination)=><div key={d.project} className="import-section"><div className="import-owner">
       <div><strong>{d.name}</strong><small>{destination(d)}</small>
         <small>Automatic recall {d.automatic?'on':'off'} · Future capture {d.source?
           d.capture==='complete'?'user and assistant':d.capture==='prompts'?'user prompts':'off':'inactive'}</small>
-        {d.issue&&<small role="alert">{issues[d.issue]}</small>}</div>
+        {d.issue&&<small className="import-error">{issues[d.issue]}</small>}</div>
       <div className="time-buttons">
+        {profile&&d.status==='missing'&&<button disabled={busy||active}
+          onClick={()=>void act({op:'provision',operation,stamp,profile,project:d.project,confirmed:true})}>
+          {d.issue?'Retry source setup':'Set up source'} for {d.name}</button>}
         {d.available.map(c=><button key={c.id} disabled={busy||active||c.state==='locked'}
           onClick={()=>void act({op:'assign',operation,stamp,project:d.project,connection:c.id,confirmed:true})}>
           Verify and assign {c.sourceId} · {c.endpoint}{c.state==='locked'?' (locked)':''}</button>)}
@@ -126,11 +141,26 @@ export function ImportMemoryReview({operation,configure,library,finish}:{
     </div>
       {d.source&&inspecting===d.project&&<ImportVerification key={d.source.id} operation={operation} library={library}
         destination={d} title={title} disabled={busy||active} refresh={()=>void act({op:'status',operation,offset})}/>}
-    </div>)}
+    </div>
+  return <section className="import-section" aria-label="GBrain transfer">
+    <h3>GBrain transfer</h3>
+    <ImportSummary state={state}/>
+    {state.activity&&<div className="settings-row"><p role="status">
+      {state.activity.phase==='preparing'?'Preparing transfer':'Provisioning sources'} · {destinations.find(d=>d.project===state.activity?.project)?.name}
+      {state.activity.scanned!==undefined&&' · '+number(state.activity.scanned)+' scanned'}</p>
+      <button disabled={busy} onClick={()=>void act({op:'stop',operation})}>
+        {state.activity.phase==='preparing'?'Stop preview':'Stop provisioning'}</button>
+    </div>}
+    {focused&&renderDestination(focused)}
+    {state.issue&&<p role="alert" className="import-error">{issues[state.issue]}</p>}
+    {!!others.length&&<details className="import-details" open={destinations.length<=3}>
+      <summary>Review {count(others.length,focused?'other GBrain destination':'GBrain destination')} and set up individual sources</summary>
+      {others.map(renderDestination)}
+    </details>}
+    <TransferProgress state={state} busy={busy} act={act}/>
     {(missing||destinations.some(d=>d.available.length))&&<p>New assignments are private with future capture off. Existing recall preferences stay in effect. Only projects with eligible paths can be assigned.</p>}
     {missing&&(profile?<button disabled={busy||active} onClick={()=>void act({op:'provision',operation,stamp,profile,confirmed:true})}>
       Create missing sources for eligible projects</button>:<p>Provisioning unavailable. Your conversations are saved locally. Configure a service or assign sources individually.</p>)}
-    {state.issue&&<p role="alert">{issues[state.issue]}</p>}
     <p>Verify source access and prepare a local preview. No conversation text is sent at this step.</p>
     <button disabled={busy||active} onClick={()=>void act({op:'prepare',operation,stamp})}>
       {state.draft?'Rebuild transfer preview':'Prepare transfer preview'}</button>
@@ -149,6 +179,8 @@ function ImportSummary({state}:{state:ImportReview}){
   const approved=state.runs.filter(r=>r.state!=='preview')
   const jobs=(...keys:string[])=>approved.reduce((sum,r)=>sum+keys.reduce((n,k)=>n+(r.counts[k]??0),0),0)
   const submitted=approved.reduce((n,r)=>n+(r.submitted??0),0)
+  const failures=new Map<NonNullable<ImportDestination['issue']>,number>()
+  for(const d of destinations)if(d.issue)failures.set(d.issue,(failures.get(d.issue)??0)+1)
   const unresolved=destinations.filter(d=>d.issue||['missing','personal','blocked','unassigned'].includes(d.status))
     .reduce((sum,d)=>sum+(d.active??0),0)
   const paths=state.draft?.needed??destinations.reduce((n,d)=>{
@@ -156,12 +188,16 @@ function ImportSummary({state}:{state:ImportReview}){
     return n+(s?.skipped['Needs a completed path']??0)
   },0)
   const labels:[number,string][]=[
-    [progress.added+progress.updated,'Saved locally'],[destinations.filter(d=>d.provisioned).length,'Projects provisioned'],
+    [progress.added+progress.updated,'Chats saved locally'],[destinations.filter(d=>!d.global&&d.source).length,'Projects with sources'],
     [submitted,'Messages submitted'],[jobs('indexed'),'Confirmed indexed']
   ]
   return <>
     <div className="import-counts">{labels.map(([n,label])=><div key={label}><strong>{number(n)}</strong><small>{label}</small></div>)}</div>
-    <p>{number(jobs('pending','writing','verify'))} pending · {number(jobs('failed','conflict'))} failed or conflicted · {number(unresolved)} chats awaiting source access · {number(paths)} needing path review</p>
+    {!approved.length&&<p><strong>Transfer hasn’t started.</strong> No messages from this import have been sent to GBrain.</p>}
+    {[...failures].map(([issue,n])=><p key={issue} role="alert" className="import-error">
+      <strong>{count(n,'destination')} with errors.</strong> {issues[issue]}</p>)}
+    <p>{!!approved.length&&<>{number(jobs('pending','writing','verify'))} pending · {number(jobs('failed','conflict'))} failed or conflicted · </>}
+      {number(unresolved)} chats awaiting source access{(state.draft||!!paths)&&' · '+number(paths)+' needing path review'}</p>
     {!!submitted&&!jobs('indexed')&&<small>GBrain hasn’t confirmed indexing for these messages. Use a paraphrased query to check retrieval.</small>}
   </>
 }

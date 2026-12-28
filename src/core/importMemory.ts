@@ -15,7 +15,7 @@ export const importMemoryAction=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('control'),operation:uid,run:uid,confirmed:z.literal(true),
     action:z.enum(['pause','resume','cancel','retry'])}),
   z.strictObject({op:z.literal('finish'),operation:uid,confirmed:z.literal(true)}),
-  z.strictObject({op:z.literal('provision'),...approved,profile:uid}),
+  z.strictObject({op:z.literal('provision'),...approved,profile:uid,project:uid.optional()}),
   z.strictObject({op:z.literal('assign'),...approved,project:uid,connection:uid})
 ])
 export type ImportMemoryAction=z.infer<typeof importMemoryAction>

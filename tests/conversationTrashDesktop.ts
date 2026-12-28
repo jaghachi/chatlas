@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import test from 'node:test'
 import { unassigned } from '../src/core/library'
@@ -197,6 +198,68 @@ test('conversation Trash handles multi-select and empties all pages independentl
     assert.equal(db.prepare('SELECT count(*) AS n FROM conversations').get()!.n, 1)
     assert.equal(await header.innerText(), 'New conversation')
   } finally { await close() }
+})
+
+test('Ctrl and Shift select in displayed folder order, and bulk Trash respects the search and project', async t => {
+  const dir=temporaryProfile(t),store=new SQLiteStore(join(dir,'chatvas.sqlite'))
+  const first=randomUUID(),last=randomUUID(),other=store.library.change({op:'create',name:'Other'})
+  const folder={parent:'',color:'#6986ba',icon:'',instructions:'',notes:'',isolated:false}
+  try {
+    chat(store,other,'Match in another project')
+    const hidden=chat(store,unassigned,'Hidden')
+    const b=chat(store,unassigned,'Match B')
+    const c=chat(store,unassigned,'Match C')
+    const a=chat(store,unassigned,'Match A')
+    chat(store,unassigned,'Current')
+    store.organize({folders:{[first]:{...folder,name:'First'},[last]:{...folder,name:'Last'}},
+      chats:{[a]:{folder:first,pinned:true},[b]:{folder:first},[c]:{folder:last},[hidden]:{state:'archive'}}})
+  } finally {store.close()}
+  await stub(t,0)
+  const {page,close,db}=await desktop(dir)
+  try{
+    await settled(page,2)
+    const row=(title:string)=>button(page,title)
+    const selected=(n:number)=>button(page,'Organize selected ('+n+')').waitFor()
+    await row('Match C').click({modifiers:['Shift']})
+    await selected(2)
+    await row('Match C').press('Escape')
+    assert.equal(await row('Select all').count(),0)
+    await row('Match A').click({modifiers:['ControlOrMeta']})
+    await row('Match C').click({modifiers:['Shift']})
+    await selected(3)
+    assert.equal(await page.locator('.chat-header h2').innerText(),'Current')
+    await row('Match B').click({modifiers:['ControlOrMeta']})
+    await selected(2)
+    await row('Last').click()
+    await selected(1)
+    await row('Match A').press('ControlOrMeta+a')
+    await selected(3)
+    await row('Match A').press('Delete')
+    await page.getByText('Move 3 chats to Trash?').waitFor()
+    await button(page,'Cancel').click()
+    await row('Last').click()
+    await selected(3)
+    await page.getByLabel('Search conversations').fill('Match')
+    await selected(0)
+    await row('Select all').click()
+    await selected(3)
+    await row('Move selected chats to Trash').click()
+    await row('Move to trash').click()
+    await page.getByText('No matches',{exact:true}).waitFor()
+    const moved=db.prepare(`SELECT c.title FROM workspace w, json_each(w.organizer,'$.chats') j
+      JOIN conversations c ON c.id=j.key WHERE json_extract(j.value,'$.state')='trash' ORDER BY c.title`).all()
+    assert.deepEqual(moved.map(r=>r.title),['Match A','Match B','Match C'])
+    await page.getByLabel('Conversation filter').selectOption('Trash')
+    await row('Select chats').click()
+    await row('Match A').click()
+    await page.getByLabel('Select Match B').click({modifiers:['Shift']})
+    await selected(3)
+    await row('Restore selected chats').click()
+    await page.getByText('No matches',{exact:true}).waitFor()
+    await page.getByLabel('Conversation filter').selectOption('Chats')
+    await row('Match A').waitFor()
+    assert.equal((await page.locator('.chat-header h2').innerText()),'Current')
+  } finally {await close()}
 })
 
 test('startup after permanent deletion with no saved selection leaves other conversations closed', async t => {

@@ -1,11 +1,14 @@
-import { Database, ScanSearch, Palette, Plus, Search, ShieldCheck, Trash2, X } from 'lucide-react'
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { Conversation } from '../../../core/contracts'
+import { BrainCircuit, ChevronDown, ChevronRight, CircleAlert, Database, FolderKanban, Inbox, ScanSearch, Palette, Plus, Search, ShieldCheck, Trash2, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { issues, type Conversation } from '../../../core/contracts'
+import type { ImportDestination, ImportReview } from '../../../core/importMemory'
+import { unassigned } from '../../../core/library'
 import { type Theme, themes } from '../themes'
 import { Mark } from './Brand'
 
 import { Folders } from './Folders'
-import type { Organization } from '../organization'
+import { usePendingImport } from './ImportReview'
+import { filing, type Organization } from '../organization'
 
 const openKey = 'chatlas.sidebarOpen'
 const widthKey = 'chatlas.sidebarWidth'
@@ -116,6 +119,7 @@ function ResizableSidebar({ children }: { children: ReactNode }) {
 interface SidebarProps {
   org: Organization
   library: import('./useLibrary').LibraryPanel
+  settingsOpen: boolean
   conversations: Conversation[]
   current: string
   open: (id?: string) => void
@@ -123,8 +127,98 @@ interface SidebarProps {
   setTheme: (value: Theme) => void
 }
 
-export default function Sidebar({ org, library, conversations, current, open, theme, setTheme }: SidebarProps) {
+function sourceStatus(review: ImportReview, d: ImportDestination) {
+  if (review.activity?.project === d.project) return { label: review.activity.phase === 'preparing' ? 'Checking' : 'Setting up' }
+  if (d.issue) return { label: d.source ? 'Check source' : 'Setup failed', error: issues[d.issue] }
+  if (d.status === 'native' || d.status === 'disabled') return { label: 'Local only' }
+  if (!d.source) return { label: 'Needs setup' }
+  if (d.source.state === 'locked') return { label: 'Locked' }
+  const runs = review.runs.filter(r => r.project === d.project && r.state !== 'preview')
+  if (runs.some(r => r.counts.failed || r.counts.conflict)) return { label: 'Transfer error', error: 'Review failed or conflicting records.' }
+  if (runs.some(r => r.state === 'running' || r.counts.writing || r.counts.verify)) return { label: 'Transferring' }
+  if (runs.some(r => r.state === 'paused')) return { label: 'Paused' }
+  const submitted = runs.reduce((n,r) => n + (r.submitted ?? 0), 0)
+  return { label: submitted ? submitted.toLocaleString() + ' submitted' : 'Not sent' }
+}
+
+function ProjectList({ library, review, choose }: {
+  library: SidebarProps['library']; review: ImportReview | null; choose: (id: string) => void
+}) {
+  const { active, info, workspace } = library
+  const currentRow = useRef<HTMLButtonElement>(null)
+  const [expanded, expand] = useState(true)
+  const [filter, setFilter] = useState('')
+  const statuses = useMemo(() => new Map(review?.destinations.map(d => [d.project, sourceStatus(review, d)])), [review])
+  const projects = useMemo(() => (info?.projects ?? []).filter(p => p.id !== unassigned)
+    .sort((a,b) => a.name.localeCompare(b.name, undefined, { numeric: true })), [info?.projects])
+  useLayoutEffect(() => {
+    if (!filter) currentRow.current?.scrollIntoView({ block: 'nearest' })
+  }, [active, expanded, filter, projects.length])
+  const counts = useMemo(() => {
+    const result = new Map<string, number>()
+    for (const chat of workspace.conversations) {
+      const project = chat.projectId ?? unassigned
+      if (!filing(workspace.organizer, chat).state) result.set(project, (result.get(project) ?? 0) + 1)
+    }
+    return result
+  }, [workspace.conversations, workspace.organizer])
+  if (!projects.length) return null
+  const home = info?.projects.find(p => p.id === unassigned)
+  const query = filter.trim().toLowerCase()
+  const list = home && active !== unassigned ? [home, ...projects] : projects
+  const shown = list.filter(p => p.name.toLowerCase().includes(query))
+  return <section className="sidebar-projects" aria-label="Projects">
+    <button className="project-heading" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+      {expanded ? <ChevronDown/> : <ChevronRight/>}Projects <span>{projects.length.toLocaleString()}</span>
+    </button>
+    {expanded && <>
+      {projects.length > 8 && <input type="search" aria-label="Filter projects" placeholder="Filter projects"
+        value={filter} onChange={e => setFilter(e.target.value)}/>}
+      <div className="project-list">
+        {shown.map(p => {
+          const count = counts.get(p.id) ?? 0
+          const status = statuses.get(p.id)
+          return <div className="project-row" key={p.id}>
+            <button ref={p.id === active ? currentRow : null}
+              aria-current={p.id === active ? 'true' : undefined} aria-label={'Open project ' + p.name}
+              title={p.name + ' · ' + count.toLocaleString() + (count === 1 ? ' active chat' : ' active chats')}
+              onClick={() => { setFilter(''); if (p.id !== active) choose(p.id) }}>
+              {p.id === unassigned ? <Inbox/> : <FolderKanban/>}<span>{p.name}</span><small>{count.toLocaleString()}</small>
+            </button>
+            {review && status && <button className="project-transfer" data-error={!!status.error}
+              aria-label={'GBrain for ' + p.name + ' · ' + status.label}
+              title={'GBrain · ' + p.name + ' · ' + (status.error ?? status.label)}
+              onClick={() => library.openReview(review,p.id)}>
+              {status.error ? <CircleAlert/> : <BrainCircuit/>}<span>{status.label}</span>
+            </button>}
+          </div>
+        })}
+        {!shown.length && <p>No matching projects</p>}
+      </div>
+    </>}
+  </section>
+}
+
+function ImportStatus({ review, open }: { review: ImportReview; open: () => void }) {
+  const errors = review.destinations.filter(d => d.issue).length
+  const submitted = review.runs.reduce((n,r) => n + (r.submitted ?? 0), 0)
+  const detail = review.activity ? review.activity.phase === 'preparing' ? 'Preparing preview' : 'Setting up sources' :
+    errors ? errors.toLocaleString() + (errors === 1 ? ' source error' : ' source errors') :
+    review.runs.some(r => r.counts.failed || r.counts.conflict) ? 'Transfer errors' :
+    review.runs.some(r => r.state === 'running') ? 'Transferring' :
+    review.runs.some(r => r.state === 'paused') ? 'Transfer paused' : 'Review import'
+  return <button className="sidebar-import" onClick={open} title="Open GBrain import review">
+    <BrainCircuit/><span>GBrain · {submitted.toLocaleString()} submitted<small>{detail}</small></span><ChevronRight/>
+  </button>
+}
+
+export default function Sidebar({ org, library, settingsOpen, conversations, current, open, theme, setTheme }: SidebarProps) {
   const [search, setSearch] = useState('')
+  const review = usePendingImport(library.workspace.host?.mode === 'standalone' && !settingsOpen && library.tab !== 'Import')
+  function chooseProject(id: string) {
+    setSearch('')
+    void library.switchProject(id)
+  }
   const folderKey = `chatlas.collapsedFolders.${library.workspace.host?.workspace}.${library.active}`
   useEffect(()=>{
     const reset=()=>setSearch('')
@@ -138,18 +232,20 @@ export default function Sidebar({ org, library, conversations, current, open, th
     </button>
     <div className="project-selector">
       <select aria-label="Active project" value={library.active} title={library.info?.projects.find(p => p.id===library.active)?.name}
-        onChange={e => void library.switchProject(e.target.value)}>
+        onChange={e => chooseProject(e.target.value)}>
         {library.info?.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select>
       <button className="icon" title="Projects and data" aria-label="Projects and data" onClick={() => library.open('Projects')}><Database/></button>
       <button className="icon" title="Search project text" aria-label="Search project text" onClick={() => library.open('Search')}><ScanSearch/></button>
     </div>
+    <ProjectList library={library} review={review} choose={chooseProject}/>
     <label className="search">
       <Search size={16}/><input aria-label="Search conversations" placeholder="Search conversations" value={search} onChange={e => setSearch(e.target.value)}/>
       {search && <button className="icon" onClick={() => setSearch('')} aria-label="Clear search"><X/></button>}
     </label>
     <Folders key={folderKey} collapseKey={folderKey} org={org} conversations={conversations.filter(c => c.projectId===library.active)} current={current} open={open}
       search={search} importChats={() => library.open('Import')} manageTrash={() => library.open('Trash')}/>
+    {review && <ImportStatus review={review} open={() => library.openReview(review)}/>}
     <button className="sidebar-trash" aria-label="Trash" title="View and manage Trash in this project" onClick={() => library.open('Trash')}>
       <Trash2/>Trash <span>{library.trash.length.toLocaleString()}</span>
     </button>

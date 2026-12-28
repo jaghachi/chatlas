@@ -24,6 +24,9 @@ export function Provisioning({config,admin,busy,projects,integrated}:MemoryProps
     {profile&&<>
       <p>{profile.base} · {!profile.active?'Different or inactive server':profile.unlocked?'Configured':'Token required'}<br/>
         {profile.automatic?'Automatic for new projects':'Manual requests only'} · {profile.endpoint}</p>
+      <button disabled={busy||!profile.active||!profile.unlocked} onClick={()=>void admin({op:'testProvisioner',id:profile.id})}>
+        Test provisioning access</button>
+      <small>Checks the saved token, workspace and server address. Creating a project source is a separate step.</small>
       <button disabled={busy} onClick={()=>void admin({op:'removeProvisioner',id:profile.id,confirmed:true})}>Disconnect provisioning and clear token</button>
       <small>Existing project connections stay in place. Revoke the provisioning grant separately on the server.</small>
     </>}

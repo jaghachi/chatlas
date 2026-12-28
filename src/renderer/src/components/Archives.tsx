@@ -59,12 +59,12 @@ function PreviewDetails({plan}:{plan:ImportPreview}) {
 export function ImportArchive({library:l}:{library:LibraryPanel}) {
   const projects=l.info!.projects
   const [options,set]=useState<ImportOptions>({alias:'Local account',projectId:l.active,restore:false,linkLegacy:false,content:contentTypes})
-  const [step,move]=useState<Step>('source')
+  const [step,move]=useState<Step>(l.review?'done':'source')
   const [preview,show]=useState<ImportPreview>()
   const [approval,authorize]=useState<ProvisionApproval>()
-  const [memory,chooseMemory]=useState<ImportMemoryOptions>()
+  const [memory,chooseMemory]=useState<ImportMemoryOptions|undefined>(l.review?.options)
   const [settings,configure]=useState<MemoryTarget>()
-  const [progress,update]=useState<ImportProgress>()
+  const [progress,update]=useState<ImportProgress|undefined>(l.review?.progress)
   const [activity,monitor]=useState<ImportActivity|null>(null)
   const [busy,setBusy]=useState(false)
   const [error,report]=useState('')
@@ -77,6 +77,8 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
   const configuring=step==='choose'||step==='map'||step==='reader'
   const done=step==='done'
   const groups=preview?.groups??[]
+  const newProjects=preview?.destinations.filter(d=>d.create==='project').length??0
+  const newFolders=preview?.destinations.filter(d=>d.create==='folder').length??0
   const needsChoice=!!groups.length&&(!options.organization||options.groups?.some(c=>
     (c.name!==undefined&&!c.name.trim())||(c.action.startsWith('existing')&&!c.target)))
   useEffect(()=>{
@@ -223,15 +225,21 @@ export function ImportArchive({library:l}:{library:LibraryPanel}) {
       </details>
       <p className="import-local"><ShieldCheck/> Files stay on this device. Nothing is saved to the library until you apply the import.</p>
     </>:done&&progress?<><section className="import-section">
-        <div className="import-heading"><h2><CheckCircle2/> Import complete</h2><span>Receipt {progress.batch.slice(0,12)}</span></div>
+        <div className="import-heading"><h2><CheckCircle2/> {memory?'Local import complete':'Import complete'}</h2><span>Receipt {progress.batch.slice(0,12)}</span></div>
         <p>{count(progress.added,'chat')} added · {number(progress.updated)} updated · {number(progress.skipped)} skipped.</p>
         {preview&&<><p>{count(preview.archivedChats,'chat')} marked archived in the source. {count(progress.omitted,'individual message')} in Recovery.</p>
         <p>{count(preview.readable,'new readable message')} · {count(preview.files,'verified file')} · {count(preview.unavailable,'missing reference')} · {number(preview.unverified)} unverified.</p>
+        {!!newProjects&&<p>Open {count(newProjects,'new project')} under <strong>Projects</strong> in the sidebar. Each project has its own chat list.</p>}
+        {!!newFolders&&<p>Find {count(newFolders,'new folder')} under <strong>Folders</strong> in {destination}.</p>}
+        {!!preview.destinations.length&&<details className="import-details" open={!memory||preview.destinations.length<=3}>
+        <summary>Open a local destination ({number(preview.destinations.length)})</summary>
+        <div className="import-section">
         {preview.destinations.map(d=><button className="import-jump" key={d.folder??d.projectId} onClick={()=>{
           const target=l.workspace.conversations.find(c=>c.id===d.chat&&c.projectId===d.projectId&&(!d.folder||filing[c.id]?.folder===d.folder))
           if(target){l.close();void l.workspace.open(target.id)}
           else void l.switchProject(d.projectId)
-        }}>{d.name} · {count(d.count,'chat')}<ChevronRight/></button>)}</>}
+        }}>{d.name} · {count(d.count,'chat')}<ChevronRight/></button>)}
+        </div></details>}</>}
       </section>
         {memory&&(memory.users||memory.assistants)&&<ImportMemoryReview operation={progress.operation} configure={configure}
           library={l} finish={()=>chooseMemory(undefined)}/>}

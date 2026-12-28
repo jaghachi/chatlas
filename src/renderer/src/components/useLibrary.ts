@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { unassigned, type Citation, type LibraryInfo } from '../../../core/library'
+import type { ImportReview } from '../../../core/importMemory'
 import { filing } from '../organization'
 import { unwrap, type Workspace } from '../workspace'
 import type { Canvas } from './useCanvas'
@@ -10,6 +11,7 @@ type Location = Citation | (Pick<Citation,'id'|'conversationId'> & {kind?:never}
 export function useLibrary(w:Workspace,c:Canvas,model:string) {
   const [info,setInfo] = useState<LibraryInfo>()
   const [tab,setTab] = useState<DataTab>()
+  const [review,setReview] = useState<(Pick<ImportReview,'progress'|'options'> & {project?:string})>()
   const [map,showMap] = useState<MapView>()
   const [knowledge,requestKnowledge]=useState<string>()
   const [source,target] = useState<Citation>()
@@ -42,9 +44,14 @@ export function useLibrary(w:Workspace,c:Canvas,model:string) {
   function open(next:DataTab,ref?:Citation) {
     w.setIssue(null)
     c.close()
+    setReview(undefined)
     target(ref)
     setTab(next)
     void refresh()
+  }
+  function openReview({progress,options}:ImportReview,project?:string) {
+    open('Import')
+    setReview({progress,options,project})
   }
   function close() { setTab(undefined) }
   function locate(ref:Location) {
@@ -67,6 +74,6 @@ export function useLibrary(w:Workspace,c:Canvas,model:string) {
     close()
     await w.open(selected?.id, id)
   }
-  return { active,info,model,searchKnowledge,refresh,reload,open,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
+  return { active,info,model,searchKnowledge,refresh,reload,open,review,openReview,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
 }
 export type LibraryPanel = ReturnType<typeof useLibrary>

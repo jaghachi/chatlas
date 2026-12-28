@@ -24,6 +24,8 @@
   flex-wrap:wrap; padding:10px 12px; border:var(--line); border-radius:10px; overflow-wrap:anywhere; }
 .import-owner span,.import-owner small { color:var(--secondary); font-size:12px; }
 .import-owner small { display:block; margin-top:4px; }
+.materials .import-wizard .import-error { color:var(--text); border-left:3px solid var(--danger); padding:8px 10px;
+  background:color-mix(in srgb,var(--danger) 8%,transparent); }
 .import-run { border:var(--line); padding:12px; border-radius:10px; overflow-wrap:anywhere; }
 .import-run progress { width:100%; height:7px; accent-color:var(--accent); }
 .import-wizard .memory-form label { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; }
@@ -61,6 +63,7 @@
 .source-settings { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .import-wizard .mapping-grid label { flex-direction:column; align-items:stretch; font-size:13px; }
 .import-details summary { font-size:13px; font-weight:500; }
+.import-details > .import-section { margin-top:10px; }
 .import-wizard .import-example { width:100%; height:200px; margin-top:10px; font:12px/1.5 ui-monospace,monospace; resize:vertical; }
 .import-details :is(p,label,article) { margin:8px 0; }
 .import-status { text-align:center; justify-items:center; padding:40px 0; }

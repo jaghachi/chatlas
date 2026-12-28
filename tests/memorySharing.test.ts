@@ -411,11 +411,21 @@ test('Provisioning refuses redirects, failed authorization, server and owner dri
   fixture.result.endpoint=server.endpoint
   const config=await service.admin(input)
   const id=config.provisioning!.id
+  const access={op:'testProvisioner',id} as const
+  const tested=await service.admin(access)
+  assert.equal(tested.provisioning?.id,id)
+  assert.equal(tested.stamp,config.stamp)
+  assert.equal(fixture.calls.at(-1)?.method,'GET')
+  fixture.result.endpoint='https://other.example/mcp'
+  await assert.rejects(service.admin(access),{issue:'provisionResponse'})
+  fixture.result.endpoint=server.endpoint
+  assert.ok(fixture.calls.every(call=>call.method==='GET'&&!call.body))
   const a=service.changeProject({op:'create',name:'One'})
   const b=project('Two')
   const issue=async (p=a)=>service.admin({op:'provision',projects:[p],id,stamp:(await status()).stamp,confirmed:true})
   const before=server.state.requests
-  for(const [code,reason] of [[403,'provisionDenied'],[409,'provisionConflict'],[429,'provisionUnavailable'],[503,'provisionUnavailable']] as const){
+  for(const [code,reason] of [[403,'provisionDenied'],[409,'provisionConflict'],[429,'provisionBusy'],
+    [408,'provisionTimeout'],[504,'provisionTimeout'],[503,'provisionService'],[502,'provisionServer']] as const){
     fixture.result.status=code
     await assert.rejects(issue(),e=>e instanceof Error&&'issue' in e&&e.issue===reason&&!e.message.includes(fixture.secret))
   }
@@ -430,7 +440,7 @@ test('Provisioning refuses redirects, failed authorization, server and owner dri
   const keys=fixture.calls.filter(r=>r.method==='PUT').map(r=>r.key)
   assert.ok(keys.length>=6&&new Set(keys).size===1)
   peer.who.read_sources.push('home')
-  await assert.rejects(issue(),{issue:'memoryScope'})
+  await assert.rejects(issue(),{issue:'gbrainMultiple'})
   peer.who.read_sources.pop()
   peer.who.scopes=['read']
   await assert.rejects(issue(),{issue:'memoryScope'})

@@ -60,7 +60,9 @@ export class ImportMemory {
     const targets=groups.map(g=>({projectId:g.project,name:''}))
     const destinations=importDestinations(config,targets).map(d=>{
       const group=byProject.get(d.project)!
-      return {...d,chats:group.chats,members:group.members,issue:issues[d.project],example:group.example??undefined,active:group.active,
+      const issue=issues[d.project]
+      return {...d,chats:group.chats,members:group.members,issue:d.source&&issue?.startsWith('provision')?undefined:issue,
+        example:group.example??undefined,active:group.active,
         provisioned:!!d.source&&provisioned[d.project]===d.source.id}
     })
     const draft=this.drafts.get(operation),choices=this.choices.get(operation)
@@ -139,7 +141,8 @@ export class ImportMemory {
     const config=this.settings.info()
     if(action.op==='provision'){
       check(action.profile===state.profile,'changed')
-      const permissions=new Map(state.destinations.filter(d=>d.status==='missing').map(d=>[d.project,permission(config,d.project)]))
+      const permissions=new Map(state.destinations.filter(d=>d.status==='missing'&&(!action.project||d.project===action.project))
+        .map(d=>[d.project,permission(config,d.project)]))
       check(permissions.size,'memoryScope')
       void this.provision(operation,{profile:action.profile,permissions})
     }else{
@@ -272,7 +275,10 @@ export class ImportMemory {
             check(profile(config)===grant.profile&&permission(config,project)===grant.permissions.get(project),'changed')
           }
           const eligible=await eligibleImport(this.db,operation,project,state.options,this.choices.get(operation)??new Map(),guard)
-          if(!eligible)continue
+          if(!eligible){
+            if(grant.permissions.size===1)this.errors.set(operation,'provisionIneligible')
+            continue
+          }
           await this.settings.provisioning.provision(grant.profile,[project],()=>{guard();check(eligible(),'changed')},signal)
           this.assigned()
           this.outcome(operation,project,undefined,this.settings.info().bindings[project]?.connection??undefined)
