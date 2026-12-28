@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { bodyText, revisionNo, titleText, uid } from './graph'
 import { citation, externalPin, type ExternalSource } from './library'
 import type { Issue } from './contracts'
+import { Fault } from './errors'
 
 // Settings are separate from inference profiles. A connection represents one
 // authorized destination, including its source, even on a multi-source server.
@@ -111,6 +112,23 @@ export const memoryAdmin=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('withdraw'),id:uid,connection:uid,confirmed:consent})
 ])
 export type MemoryAdmin=z.infer<typeof memoryAdmin>
+
+// Report only a field category. Validation errors can contain credential values.
+export function validateMemoryRequest(value:unknown,method:'memoryAdmin'|'memoryCredential'='memoryAdmin'){
+  const result=(method==='memoryCredential'?memoryCredential:memoryAdmin).safeParse(value)
+  if(result.success)return
+  const [key,field]=result.error.issues[0]?.path??[]
+  if(key==='connection'){
+    if(field==='sourceId')throw new Fault('gbrainSourceId')
+    if(field==='name')throw new Fault('gbrainName')
+    if(field==='owner')throw new Fault('gbrainOwner')
+    if(field==='endpoint')throw new Fault('memoryEndpoint')
+    if(field==='clientId')throw new Fault('gbrainClientId')
+  }
+  if(key==='secret')throw new Fault('gbrainSecret')
+  throw new Fault('memorySettingsInput')
+}
+
 export interface SyncSummary {
   selected:number; eligible:number; messages:number; memories:number; summaries:number; bytes:number
   unchanged:number; skipped:Record<string,number>; ambiguous:string[]; proposed:number

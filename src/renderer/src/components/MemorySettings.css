@@ -17,6 +17,8 @@
 .memory-settings details > summary { cursor:pointer; color:var(--accent); line-height:1.5; }
 .memory-settings details[open] > summary { margin-bottom:9px; }
 .memory-settings .memory-form > button { justify-self:start; white-space:normal; }
+.memory-settings .gbrain-credentials { align-items:start; }
+.gbrain-credentials label + p { margin-top:5px; font-size:12px; line-height:1.4; }
 .memory-settings .memory-form + .memory-form, .memory-settings .check + .check { margin-top:4px; }
 .memory-settings progress { width:100%; accent-color:var(--accent); }
 .memory-checks { max-height:210px; overflow:auto; padding:6px 0; }

@@ -5,12 +5,12 @@ import { SQLiteStore } from '../src/main/storage'
 import { button,desktop,settled,temporaryProfile } from './harness'
 import { pending } from './helpers'
 import { simulatedMemory } from './memoryFixture'
-import { stub } from './stub'
+import { stub,stubPort } from './stub'
 
 test('Memory settings, a local transfer preview, GBrain map, verified dispatch and offline draft recovery', {timeout:95000}, async t=>{
   const dir=temporaryProfile(t)
   const server=await simulatedMemory(t)
-  const provider=await stub(t)
+  const provider=await stub(t,0)
   const text='The orchard gateway opens east.'
   server.facts.set('one',{fact:text})
   server.pages.set('crates',{content:'The crates are oak.',revision:'r1'})
@@ -18,6 +18,8 @@ test('Memory settings, a local transfer preview, GBrain map, verified dispatch a
   const store=new SQLiteStore(join(dir,'chatvas.sqlite'))
   const project=store.library.change({op:'create',name:'Orchard'})
   const source=store.create(project),attempt=pending(source)
+  // The seeded turn already references Ollama. Keep it on the fixture port.
+  store.saveProfile({...attempt.route.profile,destination:'http://127.0.0.1:'+stubPort,usage:'Ollama · loopback'},null)
   store.commit({attempt,selectionAtStart:null,newPrompt:{text:'Old orchard question',parentId:null}})
   store.save({...attempt,status:'completed',text:'An old answer'})
   store.create(project)
@@ -47,11 +49,30 @@ test('Memory settings, a local transfer preview, GBrain map, verified dispatch a
     assert.equal(await memory.getByLabel('Source owner').inputValue(),project)
     await memory.getByLabel('Connection name').fill('Orchard service')
     await memory.getByLabel('MCP endpoint').fill(server.endpoint)
-    await memory.getByLabel('GBrain source ID').fill('orchard')
+    const sourceId=memory.getByLabel('GBrain source ID')
+    await sourceId.fill('two words')
     await memory.getByLabel('Authentication').selectOption('bearer')
+    await memory.getByLabel('Bearer token',{exact:true}).fill('invalid-fixture-token')
+    await memory.getByRole('alert').filter({hasText:'cannot contain spaces'}).waitFor()
+    assert.equal(await sourceId.getAttribute('aria-invalid'),'true')
+    assert.equal(await control('Test and save connection').isDisabled(),true)
+    assert.equal(server.state.requests,0)
+    await sourceId.fill(' orchard ')
+    assert.equal(await memory.getByRole('alert').count(),0)
+    await control('Test and save connection').click()
+    await memory.getByRole('alert').filter({hasText:'rejected the bearer token'}).waitFor()
+    assert.equal(await memory.getByLabel('Bearer token',{exact:true}).inputValue(),'')
+    assert.equal(await control('Test connection').count(),0)
+    assert.doesNotMatch(await memory.innerText(),/invalid-fixture-token/)
     await memory.getByLabel('Bearer token',{exact:true}).fill(server.secret)
     await control('Test and save connection').click()
     await memory.getByText(/Connection saved/).waitFor()
+    server.state.offline=true
+    await control('Test connection').click()
+    await memory.getByRole('alert').filter({hasText:'HTTP 5xx'}).waitFor()
+    server.state.offline=false
+    await control('Test connection').click()
+    await memory.getByText('Connection and source verified.').waitFor()
     assert.equal(server.calls.filter(c=>c.name==='recall'||c.name==='put_page').length,0)
     await memory.getByText('Available capabilities').click()
     await memory.getByText('embeddings',{exact:true}).waitFor()

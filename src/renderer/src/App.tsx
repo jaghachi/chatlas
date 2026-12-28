@@ -21,7 +21,7 @@ import { Attachments, CanvasDialog } from './components/CanvasDialog'
 import { contextWires } from './components/contextWires'
 import { themes, type Theme } from './themes'
 import { useOrganization } from './organization'
-import Sidebar from './components/Sidebar'
+import Sidebar, { useSidebarVisibility } from './components/Sidebar'
 import Composer from './components/Composer'
 import { useBudget } from './components/useDraftPlan'
 import { DecisionDialog } from './components/DecisionDialog'
@@ -48,7 +48,7 @@ function App() {
     const saved = localStorage.getItem('chatvas.theme')
     return saved && Object.hasOwn(themes, saved) ? saved as Theme : 'light'
   })
-  const [sidebar, setSidebar] = useState(window.innerWidth >= 1100)
+  const { sidebar, toggleSidebar } = useSidebarVisibility()
   const [timeline, setTimeline] = useState(false)
   const [overlay, setOverlay] = useState(false)
   const [tree, setTree] = useState(true)
@@ -242,7 +242,7 @@ function App() {
     <main>
       <header className="chat-header">
         <button className="icon" aria-label="Toggle conversations" title="Toggle conversations" aria-expanded={sidebar}
-          onClick={() => setSidebar(!sidebar)}><PanelLeft/></button>
+          onClick={toggleSidebar}><PanelLeft/></button>
         {!sidebar && <button className="icon" title="New conversation" aria-label="New conversation" onClick={() => open()}><Plus/></button>}
         <div className="history">
           <button className="icon" aria-label="Back" disabled={history.id !== id || !history.back.length} onClick={() => travel('back')}><ArrowLeft/></button>

@@ -1,5 +1,7 @@
 import { resultResource } from '../storage/results'
 import { pathTips } from '../memory/migration'
+import { GBrainCheckError } from '../memory/gbrainCheck'
+import type { MemoryAdmin } from '../../core/memory'
 import { fileAccess,readChunks,saveImportedFile } from '../storage/importFiles'
 import { canPreviewFile } from '../../core/archives'
 import { open,writeFile } from 'node:fs/promises'
@@ -19,7 +21,7 @@ import type { Turns } from '../../core/turns'
 import type { CloudRoutes } from '../providers/developer'
 import type { LocalProfiles } from '../providers/localProfiles'
 import { startStudio } from '../providers/studioLauncher'
-import { check, publicIssue } from '../../core/errors'
+import { check, Fault, publicIssue } from '../../core/errors'
 import { trustedFrame, validate } from './validate'
 
 import { editorOperations } from '../operations'
@@ -154,7 +156,15 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   })
   handle('project', input => store.memory!.changeProject(input))
   handle('memory', input => store.memory!.native(input))
-  handle('memoryAdmin', input=>store.memory!.admin(input))
+  const manageMemory=async(input:MemoryAdmin)=>{
+    try{return await store.memory!.admin(input)}
+    catch(error){
+      if(error instanceof GBrainCheckError && ['connect','test','unlock'].includes(input.op))
+        throw new Fault(error.diagnostic)
+      throw error
+    }
+  }
+  handle('memoryAdmin', manageMemory)
   handle('importMemory', input=>store.memory!.imports.handle(input))
   store.memory!.imports.onAssignment=()=>{gateway.revalidate();turns.revalidateSources()}
   handle('memoryCredential',async action=>{
@@ -179,7 +189,7 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
       secret=data.toString('utf8',0,bytesRead).replace(/\r?\n$/,'')
       check(/^[!-~]{1,8192}$/.test(secret),'memoryLocked')
     }finally{await file.close()}
-    return memory.admin({...action,secret})
+    return manageMemory({...action,secret})
   })
   handle('memoryPaths', input=>pathTips(store.library.db,input.project,input.chat,input.offset))
   handle('memoryRecords', input=>store.memory!.history.records(input))

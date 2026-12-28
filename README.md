@@ -142,7 +142,7 @@ For an interactive page, open **Browser panel → Use on this node**. A guest se
 
 ## Organize and import conversations
 
-Drag the right edge of the conversations sidebar to resize it. Chatlas remembers the width on this device. Double-click the divider to restore automatic sizing. With the divider focused, use the left and right arrow keys to resize or press Enter to reset.
+Use **Toggle conversations** to open or close the sidebar. Drag its right edge to resize it. Chatlas remembers the width and whether you left the sidebar open or closed on this device. Double-click the divider to restore automatic sizing. With the divider focused, use the left and right arrow keys to resize or press Enter to reset.
 
 Choose **Collapse all** beside **Folders** to close every folder and subfolder in the current project. Choose **Expand all** to open them again. Chatlas remembers which folders you leave open for each project on this device.
 

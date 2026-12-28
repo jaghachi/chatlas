@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { check, Fault } from '../../core/errors'
 import type { MemoryConnection } from '../../core/memory'
 import { fingerprint } from '../storage/library'
+import { checkGrant, GBrainCheckError } from './gbrainCheck'
 
 const operations=['whoami','sources_list','request_tools','recall','remember','forget','delta','entity','synthesize',
   'context_pack','search','query','get_page','put_page','delete_page','get_write_request','traverse_graph',
@@ -116,7 +117,8 @@ export class GBrainTransport implements BrainSession {
     })
     await this.client.connect(this.transport,{signal,timeout:12000})
     const info=this.client.getServerVersion()
-    check(info?.name.toLowerCase()==='gbrain' && info.version.length<=80,'memoryCapability')
+    if(info?.name.toLowerCase()!=='gbrain' || info.version.length>80)
+      throw new GBrainCheckError('memoryCapability','gbrainHandshake')
     this.version=info.version
     // Deliberately use raw requests. Never compile server-supplied JSON schemas
     // or turn them into model tools. Only parameter presence is negotiated.
@@ -136,7 +138,7 @@ export class GBrainTransport implements BrainSession {
         if(value.success)this.describe(value.data.tools)
       }
     }
-    check(this.has('whoami') && this.has('sources_list'),'memoryScope')
+    checkGrant(this.has('whoami') && this.has('sources_list'),'gbrainTools')
     await this.authorize(signal)
     return this
   }
@@ -158,18 +160,21 @@ export class GBrainTransport implements BrainSession {
   async authorize(signal:AbortSignal) {
     const {sourceId,clientId,auth}=this.connection
     const who=identity.safeParse((await this.raw('whoami',{},signal)).data)
-    check(who.success,'memoryScope')
+    checkGrant(who.success,'gbrainIdentity')
     const w=who.data
     const reads=new Set(w.read_sources)
-    check(w.scopes.includes('read') && !w.scopes.some(s=>s.includes('*')||/(^|[_:.])admin($|[_:.])/i.test(s)) && w.read_shared===false &&
-      reads.size===w.read_sources.length && reads.has(sourceId) &&
-      w.read_sources.every(s=>/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,126}$/.test(s)) &&
-      (this.approved===true || (this.approved.length===reads.size && this.approved.every(id=>reads.has(id)))) &&
-      (!w.source_id || w.source_id===sourceId) && (!w.federated_read || w.federated_read.every(id=>reads.has(id))) &&
-      (!w.write_source || w.write_source===sourceId) && (auth!=='oauth'||w.transport==='oauth' && w.client_id===clientId),
-      'memoryScope')
+    checkGrant(w.scopes.includes('read') && !w.scopes.some(s=>s.includes('*')||/(^|[_:.])admin($|[_:.])/i.test(s)) &&
+      w.read_shared===false,'gbrainGrant')
+    checkGrant(reads.size===w.read_sources.length && w.read_sources.every(s=>/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,126}$/.test(s)),
+      'gbrainSources')
+    checkGrant(reads.has(sourceId) && (!w.source_id || w.source_id===sourceId) &&
+      (!w.federated_read || w.federated_read.every(id=>reads.has(id))) &&
+      (!w.write_source || w.write_source===sourceId),'gbrainSource')
+    checkGrant(this.approved===true || (this.approved.length===reads.size && this.approved.every(id=>reads.has(id))),
+      this.approved!==true && this.approved.length===1 && reads.size>1?'gbrainMultiple':'gbrainSource')
+    checkGrant(auth!=='oauth'||w.transport==='oauth' && w.client_id===clientId,'gbrainIdentity')
     const name=w.transport==='oauth'?w.client_id:w.token_name
-    check(name,'memoryScope')
+    checkGrant(name,'gbrainIdentity')
     const principal=fingerprint([w.transport,name,sourceId,w.access?.applied])
     check(!this.principal||this.principal===principal,'memoryScope')
     this.who=w
@@ -177,9 +182,9 @@ export class GBrainTransport implements BrainSession {
     this.grant=fingerprint([principal,w.grant_revision,w.scopes,w.allowed_operations,w.available_operations,
       [...reads].sort(),w.write_source])
     const visible=sources.safeParse((await this.raw('sources_list',{},signal)).data)
-    check(visible.success && visible.data.sources.length===reads.size &&
+    checkGrant(visible.success && visible.data.sources.length===reads.size &&
       new Set(visible.data.sources.map(s=>s.id)).size===reads.size &&
-      visible.data.sources.every(s=>reads.has(s.id) && s.federated===false),'memoryScope')
+      visible.data.sources.every(s=>reads.has(s.id) && s.federated===false),'gbrainSources')
     if(!this.initialized && this.client.getServerCapabilities()?.resources) {
       const r=await this.client.request({method:'resources/read',params:{uri:'gbrain://capabilities'}},{signal,timeout:8000})
       const item=r.contents.find(i=>i.uri==='gbrain://capabilities')

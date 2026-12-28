@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Vault } from '../credentials/vault'
 import { check } from '../../core/errors'
 import type { MemoryEdit,ProjectEdit } from '../../core/library'
-import { memoryAdmin, memoryAction, type MemoryAction, type MemoryAdmin, type MemoryResult,
+import { validateMemoryRequest, memoryAction, type MemoryAction, type MemoryAdmin, type MemoryResult,
   type MemorySettings, type SyncRun } from '../../core/memory'
 import { ownership } from '../storage/policy'
 import { activeChat, enqueue, loadPayload, projection, projectionOrigin, unavailable, validSources, withdrawProjection, workspaceId, type Meta } from '../storage/memorySync'
@@ -55,7 +55,7 @@ export class MemoryService extends MemoryAccess {
     return new NativeMemory(this.store.library,chat).mutate(edit)
   }
   async admin(action:MemoryAdmin):Promise<MemorySettings>{
-    check(memoryAdmin.safeParse(action).success)
+    validateMemoryRequest(action)
     let preview:SyncRun|undefined
     let omissions:MemorySettings['omissions']
     switch(action.op){

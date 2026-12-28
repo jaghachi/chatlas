@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { LockKeyhole, Plus, RefreshCw } from 'lucide-react'
 import { issues } from '../../../core/contracts'
 import { unassigned } from '../../../core/library'
-import { features, type ConnectionInfo, type ConnectionInput } from '../../../core/memory'
+import { features, sourceName, type ConnectionInfo, type ConnectionInput } from '../../../core/memory'
 import { Provisioning } from './MemoryProvisioning'
 import type { MemoryProps } from './MemorySettings'
 
@@ -58,14 +58,18 @@ export function GBrainConnections(props:MemoryProps & {project:string}) {
   const [multi,allowMulti]=useState(false)
   const [c,edit]=useState(initial),[secret,write]=useState('')
   const [show,toggle]=useState(!config.connections.some(c=>c.owner===initial.owner))
+  const sourceHint=useId()
+  const sourceId=c.sourceId.trim()
+  const invalidSource=!!c.sourceId && !sourceName.safeParse(sourceId).success
   return <section className="memory-form">
     <p className="mp-note" hidden={!integrated}>Choose a local file containing only the scoped bearer token, OAuth client secret or provisioning token on one line. Chatlas reads it privately on this device. Never select an administrator credential or your conversation export.</p>
     <div className="settings-row"><h3>GBrain connections</h3><button disabled={busy} onClick={()=>{write('');toggle(!show)}}>{show?'Cancel':<><Plus/>Add connection</>}</button></div>
-    <p>Save a separate source for Personal memory and for each project. Choose where to use it in Memory.</p>
+    <p>Connect a source for Personal memory or a project. Connecting sends no conversation history. You can transfer existing conversations later in Memory → Transfer.</p>
     {show && <form className="memory-form" onSubmit={async e=>{
       e.preventDefault()
+      if(invalidSource)return
       write('')
-      if(await admin({op:'connect',connection:c,secret,multi,confirmed:true})){edit(initial);toggle(false);allowMulti(false)}
+      if(await admin({op:'connect',connection:{...c,sourceId},secret,multi,confirmed:true})){edit(initial);toggle(false);allowMulti(false)}
     }}>
       <p>Use an existing non-federated source and a scoped grant. HTTPS is required for remote and Tailscale hosts. Local HTTP is limited to loopback.</p>
       {!!servers.length&&<label>Reuse server<select value={servers.find(s=>s.endpoint===c.endpoint)?.id??''} onChange={e=>{
@@ -78,8 +82,13 @@ export function GBrainConnections(props:MemoryProps & {project:string}) {
           <option value="personal">Personal</option>{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
       </div>
       <label>MCP endpoint<input required type="url" maxLength={2048} placeholder="https://host.example/mcp" value={c.endpoint} onChange={e=>edit({...c,endpoint:e.target.value})}/></label>
-      <div className="tuning-grid">
-        <label>GBrain source ID<input required maxLength={127} value={c.sourceId} onChange={e=>edit({...c,sourceId:e.target.value})}/></label>
+      <div className="tuning-grid gbrain-credentials">
+        <div>
+          <label>GBrain source ID<input required aria-describedby={sourceHint} aria-invalid={invalidSource}
+            value={c.sourceId} onChange={e=>edit({...c,sourceId:e.target.value})}/></label>
+          {invalidSource?<p id={sourceHint} className="settings-error" role="alert">{issues.gbrainSourceId}</p>:
+            <p id={sourceHint}>Copy the exact source ID from GBrain. It cannot contain spaces.</p>}
+        </div>
         <label>Authentication<select value={c.auth} onChange={e=>{write('');edit({...c,auth:e.target.value as ConnectionInput['auth'],clientId:''})}}>
           <option value="oauth">OAuth client credentials</option><option value="bearer">Scoped bearer token</option></select></label>
         {c.auth==='oauth' && <label>Client ID<input required maxLength={512} value={c.clientId} onChange={e=>edit({...c,clientId:e.target.value})}/></label>}
@@ -87,8 +96,8 @@ export function GBrainConnections(props:MemoryProps & {project:string}) {
       </div>
       <label className="check"><input type="checkbox" checked={multi} onChange={()=>allowMulti(!multi)}/>Allow a grant with multiple named read sources</label>
       {multi && <p>Chatlas checks the full read list, then queries only permitted sources. Writes always target this connection’s own source. Use a single-source grant for an isolated project.</p>}
-      <p>{config.vault==='protected'?'Your device protects the secret.':'Secrets are available only for this session.'} Connecting checks authentication and capabilities. Conversation history stays here until you authorize a transfer.</p>
-      <button className="primary" disabled={busy||!integrated&&!secret.trim()}>{integrated?'Choose secret file and test connection':'Test and save connection'}</button>
+      <p>{config.vault==='protected'?'Your device protects the secret.':'Secrets are available only for this session.'} Connecting checks authentication and capabilities.</p>
+      <button className="primary" disabled={busy||invalidSource||!integrated&&!secret.trim()}>{integrated?'Choose secret file and test connection':'Test and save connection'}</button>
     </form>}
     {config.connections.map(c=><Grant key={c.id} {...props} connection={c}/>)}
     <Provisioning {...props} key={config.provisioning?.id??'new'}/>

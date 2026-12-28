@@ -7,9 +7,28 @@ import { Mark } from './Brand'
 import { Folders } from './Folders'
 import type { Organization } from '../organization'
 
+const openKey = 'chatlas.sidebarOpen'
 const widthKey = 'chatlas.sidebarWidth'
 const minimum = 204
 const canvasMinimum = 600
+
+export function useSidebarVisibility() {
+  const [sidebar, setSidebar] = useState(() => {
+    try {
+      const saved = localStorage.getItem(openKey)
+      if (saved === 'true' || saved === 'false') return saved === 'true'
+    } catch { /* Fall back to the window width. */ }
+    return window.innerWidth >= 1100
+  })
+
+  function toggleSidebar() {
+    const next = !sidebar
+    setSidebar(next)
+    try { localStorage.setItem(openKey, String(next)) }
+    catch { /* Keep the current view if storage is unavailable. */ }
+  }
+  return { sidebar, toggleSidebar }
+}
 
 function savedWidth() {
   try {

@@ -13,6 +13,7 @@ import { bindings,grantSources,memoryConfig } from '../storage/memoryScope'
 import { hiddenEvidence,loadPayload,workspaceId,type Projection } from '../storage/memorySync'
 import { ProjectProvisioning } from './provisioning'
 import { GBrainTransport, endpoint } from './gbrainTransport'
+import { connectionFailure, GBrainCheckError } from './gbrainCheck'
 import { GBrainMemory } from './gbrain'
 
 type Saved=MemoryConnection & {credentialRef:string|null;principal:string;readSources?:string}
@@ -206,7 +207,8 @@ export class MemorySettingsStore {
     check(!this.closing,'memoryLocked')
     if(value.owner!=='personal')this.project(value.owner)
     const url=endpoint(value.endpoint)
-    check(value.auth==='bearer' ? !value.clientId : value.clientId.trim() && !/[\r\n]/.test(value.clientId),'memoryEndpoint')
+    if(value.auth==='oauth')check(value.clientId.trim() && !/[\r\n]/.test(value.clientId),'gbrainClientId')
+    else check(!value.clientId,'memorySettingsInput')
     const conn:MemoryConnection={name:value.name,owner:value.owner,sourceId:value.sourceId,auth:value.auth,clientId:value.clientId,
       id:previous?.id??randomUUID(),endpoint:url.href}
     if(!previous)check(!this.db.prepare('SELECT 1 FROM memory_connections WHERE endpoint=? AND sourceId=?').get(url.href,value.sourceId),'duplicate')
@@ -340,10 +342,11 @@ export class MemorySettingsStore {
       return data
     }catch(error){
       const issue=publicIssue(error,'memoryUnavailable')
+      const failure=connected?new Fault(issue):connectionFailure(error,conn.auth)
       if(!this.closing && !ctrl.signal.aborted && ['memoryLocked','memoryUnavailable','memoryScope','memoryCapability'].includes(issue))
         this.health.set(conn.id,connected && issue==='memoryCapability'?connected:
-          {state:issue==='memoryUnavailable'?'offline':'denied',issue})
-      throw new Fault(issue)
+          {state:issue==='memoryUnavailable'?'offline':'denied',issue:failure instanceof GBrainCheckError?failure.diagnostic:issue})
+      throw failure
     }finally{
       this.active.delete(ctrl)
       transport.close()

@@ -120,6 +120,37 @@ async function drag(page: Page, locator: Locator, dx: number, dy: number, branch
   await frame(page)
 }
 
+test('the conversation sidebar remembers its visibility across reloads and restarts', async t => {
+  const dir = temporaryProfile(t)
+  async function checkSidebar(page: Page, open: boolean) {
+    assert.equal(await button(page, 'Toggle conversations').getAttribute('aria-expanded'), String(open))
+    assert.equal(await page.getByRole('complementary', { name: 'Conversations' }).isVisible(), open)
+  }
+
+  const { page, close } = await desktop(dir)
+  try {
+    await page.setViewportSize({ width: 900, height: 740 })
+    await page.reload()
+    await checkSidebar(page, false)
+    await button(page, 'Toggle conversations').click()
+    await page.reload()
+    await checkSidebar(page, true)
+  } finally { await close() }
+
+  const restored = await desktop(dir)
+  try {
+    await checkSidebar(restored.page, true)
+    await button(restored.page, 'Toggle conversations').click()
+    await restored.page.setViewportSize({ width: 1300, height: 740 })
+    await restored.page.reload()
+    await checkSidebar(restored.page, false)
+  } finally { await restored.close() }
+
+  const reopened = await desktop(dir)
+  try { await checkSidebar(reopened.page, false) }
+  finally { await reopened.close() }
+})
+
 test('the conversation sidebar resizes by drag and keyboard and keeps its width after toggling and reloading', async t => {
   await stub(t)
   const dir = temporaryProfile(t)

@@ -11,6 +11,7 @@ import { Vault } from '../src/main/credentials/vault'
 import { MemoryService } from '../src/main/memory/service'
 import { SQLiteStore } from '../src/main/storage'
 import { endpoint } from '../src/main/memory/gbrainTransport'
+import { connectionFailure } from '../src/main/memory/gbrainCheck'
 import { validate } from '../src/main/ipc/validate'
 import { pathTips } from '../src/main/memory/migration'
 import { simulatedMemory } from './memoryFixture'
@@ -90,18 +91,86 @@ test('GBrain endpoint checks and host IPC reject untrusted destinations and forg
   assert.throws(()=>validate('memoryBrowse',{conversationId:randomUUID(),op:'inspect',source_id:'any',remoteId:'other'}))
 })
 
+test('GBrain validates connection fields independently of conversations and rejects invalid requests before contacting the server',async t=>{
+  const server=await simulatedMemory(t)
+  const store=new SQLiteStore(':memory:')
+  const service=new MemoryService(store,Vault.sessionOnly(''),false)
+  t.after(()=>{service.close();store.close()})
+  const connection={...server.connection('personal'),name:'Personal memory'}
+  const input={op:'connect',connection,confirmed:true} as const
+  const invalid={...input,connection:{...connection,sourceId:'two words'}}
+  assert.throws(()=>validate('memoryCredential',invalid),{issue:'gbrainSourceId'})
+  assert.throws(()=>validate('memoryAdmin',{...invalid,secret:server.secret}),{issue:'gbrainSourceId'})
+  await assert.rejects(service.admin({...invalid,secret:server.secret}),{issue:'gbrainSourceId'})
+  assert.throws(()=>validate('memoryAdmin',{...input,secret:'secret\nvalue'}),{issue:'gbrainSecret'})
+  assert.throws(()=>validate('memoryCredential',{...input,connection:{...connection,name:'   '}}),{issue:'gbrainName'})
+  assert.throws(()=>validate('memoryAdmin',{...input,secret:server.secret,conversationId:randomUUID()}),
+    {issue:'memorySettingsInput'})
+  assert.equal(server.state.requests,0)
+  const saved=await service.admin({...input,secret:server.secret})
+  assert.equal(saved.connections[0]?.owner,'personal')
+  assert.equal(store.list().conversations.length,0)
+  assert.deepEqual(server.calls.map(c=>c.name),['whoami','sources_list'])
+})
+
+test('GBrain setup reports the failed check without saving rejected credentials or echoing private data',async t=>{
+  const {service,project,status}=setup(t)
+  const server=await simulatedMemory(t)
+  const connection=server.connection(project)
+  const connect=(secret=server.secret)=>service.admin({op:'connect',connection,secret,confirmed:true})
+  await assert.rejects(connect('invalid-bearer'),{issue:'memoryUnavailable',diagnostic:'gbrainToken'})
+  server.state.redirect=true
+  await assert.rejects(connect(),{issue:'memoryUnavailable',diagnostic:'gbrainRedirect'})
+  server.state.redirect=false
+  server.state.offline=true
+  await assert.rejects(connect(),{issue:'memoryUnavailable',diagnostic:'gbrainServer'})
+  server.state.offline=false
+  server.state.omit='sources_list'
+  await assert.rejects(connect(),{issue:'memoryScope',diagnostic:'gbrainTools'})
+  server.state.omit=''
+  server.state.malformed='whoami'
+  await assert.rejects(connect(),{issue:'memoryScope',diagnostic:'gbrainIdentity'})
+  server.state.malformed=''
+  const {credential}=server.oauthPeer('second')
+  await assert.rejects(service.admin({op:'connect',confirmed:true,secret:'invalid-oauth',
+    connection:{...connection,sourceId:'second',auth:'oauth',clientId:credential.client_id}}),
+    {issue:'memoryUnavailable',diagnostic:'gbrainOAuth'})
+  assert.equal((await status()).connections.length,0)
+  const id=await server.connect(service,project)
+  server.who.write_source='different'
+  await assert.rejects(service.admin({op:'test',id}),{issue:'memoryScope',diagnostic:'gbrainSource'})
+  assert.equal((await status()).connections[0]?.issue,'gbrainSource')
+  server.who.write_source=connection.sourceId
+  assert.equal((await service.admin({op:'test',id})).connections[0]?.issue,undefined)
+  assert.ok(server.calls.every(c=>['whoami','sources_list'].includes(c.name)))
+})
+
+test('GBrain classifies network errors without passing request or server text to the desktop',()=>{
+  for(const [code,diagnostic] of [
+    ['ENOTFOUND','gbrainDns'],['ECONNREFUSED','gbrainRefused'],['ERR_TLS_CERT_ALTNAME_INVALID','gbrainTls'],
+    ['UNABLE_TO_VERIFY_LEAF_SIGNATURE','gbrainTls'],['ENETUNREACH','gbrainNetwork'],['UND_ERR_CONNECT_TIMEOUT','gbrainTimeout'],
+    ['UNRECOGNIZED','gbrainHandshake']
+  ]){
+    const cause=Object.assign(new Error('private response'),{code})
+    const failure=connectionFailure(new TypeError('private URL',{cause}),'bearer')
+    assert.equal('diagnostic' in failure && failure.diagnostic,diagnostic)
+    assert.equal(failure.cause,undefined)
+    assert.doesNotMatch(failure.message+JSON.stringify(failure),/private/)
+  }
+})
+
 test('Source-restricted grants, hidden tool discovery, locked restart and independent defaults',async t=>{
   const {service,id,store,reopen,project,elsewhere,vault,filename,bind,status}=setup(t)
   const server=await simulatedMemory(t)
   server.state.hidden=true
   server.who.read_sources.push('harbor')
-  await assert.rejects(server.connect(service,project),{issue:'memoryScope'})
+  await assert.rejects(server.connect(service,project),{issue:'memoryScope',diagnostic:'gbrainMultiple'})
   server.who.read_sources.pop()
   server.state.federated=true
-  await assert.rejects(server.connect(service,project),{issue:'memoryScope'})
+  await assert.rejects(server.connect(service,project),{issue:'memoryScope',diagnostic:'gbrainSources'})
   server.state.federated=false
   server.who.read_shared=true
-  await assert.rejects(server.connect(service,project),{issue:'memoryScope'})
+  await assert.rejects(server.connect(service,project),{issue:'memoryScope',diagnostic:'gbrainGrant'})
   server.who.read_shared=false
   server.who.scopes.push('admin')
   await assert.rejects(server.connect(service,project),{issue:'memoryScope'})
