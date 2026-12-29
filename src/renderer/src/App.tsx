@@ -314,7 +314,7 @@ function App() {
     </main>
     </div>
     {browser.open && <BrowserPanel chat={id} messages={snapshot.messages} selected={selectedId} run={mainRun} close={browser.close}/>}
-    {library.deleting && <ProjectRemoval library={library} project={library.deleting}/>}
+    {library.deleting && <ProjectRemoval library={library} projects={library.deleting}/>}
     <CanvasDialog library={library} canvas={canvas} workspace={workspace} org={org} request={request} root={root}/>
     {!workspace.prefs.provider && <FirstConnection workspace={workspace}/>}
     {discussion.view && <DebateDialog actions={discussion.actions} view={discussion.view} library={library} agents={agents} org={org}/>}

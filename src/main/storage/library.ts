@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { check } from '../../core/errors'
 import { memoryEdit, projectEdit, unassigned, type Citation, type LibraryInfo, type Memory, type MemoryEdit, type MemoryMapInfo,
-  type Project, type ProjectEdit, type ReadScope, type Removal, type SearchInput, type TrashRemoval } from '../../core/library'
+  type Project, type ProjectEdit, type ProjectRemovalTarget, type ReadScope, type Removal, type SearchInput, type TrashRemoval } from '../../core/library'
 import type { Organizer } from '../../core/contracts'
 import { prepareSearch } from './librarySchema'
 import { rebuildOnline } from './rebuild'
@@ -115,17 +115,12 @@ export class Library {
         this.bump(projectId)
         return projectId
       }
-      const { projectId } = edit
-      const project = db.prepare('SELECT revision FROM projects WHERE id=?').get(projectId)
-      check(project,'project')
-      if (edit.op === 'delete') {
-        check(projectId !== unassigned,'project')
-        const chats = db.prepare('SELECT id FROM conversations WHERE projectId=?').all(projectId).map(r => String(r.id))
-        check(project.revision === edit.revision && chats.length === edit.chatCount,'changed')
-        this.moveChats(chats,unassigned)
-        this.removeProject(projectId,chats)
+      if (edit.op === 'delete' || edit.op === 'deleteMany') {
+        this.removeProjects(edit.op === 'delete' ? [edit] : edit.projects)
         return unassigned
       }
+      const { projectId } = edit
+      check(db.prepare('SELECT 1 FROM projects WHERE id=?').get(projectId),'project')
       if(edit.op==='rename'){
         check(projectId!==unassigned,'project')
         check(!db.prepare('SELECT 1 FROM projects WHERE name=? AND id!=?').get(edit.name.trim(),projectId),'duplicate')
@@ -159,25 +154,41 @@ export class Library {
     db.prepare(`UPDATE memory SET status='review',projectId=? WHERE conversationId IN (SELECT value FROM json_each(?))
       AND status IN ('accepted','proposal','review')`).run(projectId,list)
   }
-  private removeProject(projectId:string,chats:string[]) {
+  private removeProjects(targets:ProjectRemovalTarget[]) {
     const db = this.db
+    const projects = new Set(targets.map(t => t.projectId))
+    check(!projects.has(unassigned),'project')
+    const revisionOf = db.prepare('SELECT revision FROM projects WHERE id=?')
+    const chatsIn = db.prepare('SELECT id FROM conversations WHERE projectId=?')
+    const moved = new Map<string,string>()
+    // Validate every reviewed project before moving anything or bumping revisions.
+    for (const { projectId, revision, chatCount } of targets) {
+      const project = revisionOf.get(projectId)
+      check(project,'project')
+      const chats = chatsIn.all(projectId)
+      check(project.revision === revision && chats.length === chatCount,'changed')
+      for (const chat of chats) moved.set(String(chat.id),projectId)
+    }
+    this.moveChats([...moved.keys()],unassigned)
     const data:Organizer = JSON.parse(String(db.prepare('SELECT organizer FROM workspace').get()!.organizer))
-    const moved = new Set(chats)
     // A previous move can leave an inactive folder link. Don't accidentally
     // apply that folder's instructions to a different chat in Unassigned.
     for (const [id,entry] of Object.entries(data.chats)) {
       const scope = entry.folder && data.folders[entry.folder]?.projectId
-      if (scope && (moved.has(id) ? scope !== projectId : scope === projectId)) delete entry.folder
+      if (scope && (moved.has(id) ? scope !== moved.get(id) : projects.has(scope))) delete entry.folder
     }
-    for (const folder of Object.values(data.folders)) if (folder.projectId === projectId) folder.projectId = unassigned
+    for (const folder of Object.values(data.folders)) {
+      if (folder.projectId && projects.has(folder.projectId)) folder.projectId = unassigned
+    }
     db.prepare('UPDATE workspace SET organizer=?').run(JSON.stringify(data))
-    removeProjectMemory(db,projectId)
-    db.prepare('DELETE FROM import_groups WHERE projectId=?').run(projectId)
-    db.prepare('DELETE FROM disclosures WHERE projectId=?').run(projectId)
-    db.prepare('DELETE FROM tool_policy WHERE projectId=?').run(projectId)
-    db.prepare("DELETE FROM tool_registry WHERE json_extract(data,'$.projectId')=?").run(projectId)
-    db.prepare('UPDATE hub_clients SET enabled=0,projectId=NULL,revision=revision+1 WHERE projectId=?').run(projectId)
-    db.prepare('DELETE FROM projects WHERE id=?').run(projectId)
+    removeProjectMemory(db,projects)
+    const ids = JSON.stringify([...projects])
+    db.prepare('DELETE FROM import_groups WHERE projectId IN (SELECT value FROM json_each(?))').run(ids)
+    db.prepare('DELETE FROM disclosures WHERE projectId IN (SELECT value FROM json_each(?))').run(ids)
+    db.prepare('DELETE FROM tool_policy WHERE projectId IN (SELECT value FROM json_each(?))').run(ids)
+    db.prepare("DELETE FROM tool_registry WHERE json_extract(data,'$.projectId') IN (SELECT value FROM json_each(?))").run(ids)
+    db.prepare('UPDATE hub_clients SET enabled=0,projectId=NULL,revision=revision+1 WHERE projectId IN (SELECT value FROM json_each(?))').run(ids)
+    db.prepare('DELETE FROM projects WHERE id IN (SELECT value FROM json_each(?))').run(ids)
     // A reader elsewhere may have lost a shared source.
     db.exec('UPDATE projects SET revision=revision+1')
   }

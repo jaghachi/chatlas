@@ -43,7 +43,7 @@ function Projects({ library:l }:Props) {
         <input aria-label="Rename project" value={newName} onChange={e=>rename(e.target.value)} maxLength={160}/>
         <button disabled={busy||!newName.trim()||current.name===newName.trim()} onClick={()=>void change({op:'rename',projectId:active,name:newName})}>Rename project</button>
         {w.host?.mode==='standalone' && <button className="trash-action" disabled={busy || w.saving}
-          onClick={() => l.reviewDelete(current)}><Trash2/>Delete project</button>}
+          onClick={() => l.reviewDelete([current])}><Trash2/>Delete project</button>}
       </div><div className="time-buttons">
         <label><input type="checkbox" checked={current.recall} disabled={busy}
           onChange={() => void change({ op:'settings',projectId:active,recall:!current.recall,personal:current.personal })}/>

@@ -167,6 +167,47 @@ test('Project deletion protects Unassigned, requires current consent and rolls b
   assert.equal(lib.info(chat).active,a)
 })
 
+test('Bulk project deletion validates the entire selection, moves each folder once and preserves other projects', t => {
+  const {store,lib,a,b,id,reopen} = setup(t)
+  const keep = lib.change({op:'create',name:'Keep'})
+  const first = store.create(a), second = store.create(b), archived = store.create(b)
+  const parent = randomUUID(), other = randomUUID()
+  const folder = {name:'Plans',parent:'',color:'#6986ba',icon:'',instructions:'Private notes',notes:'',isolated:false}
+  store.organize({folders:{[parent]:{...folder,projectId:a},[other]:{...folder,projectId:b}},
+    chats:{[first]:{folder:parent},[second]:{folder:other,state:'trash'},[archived]:{folder:parent,state:'archive'},[id]:{folder:other}}})
+  const target = (projectId:string,chatCount:number) =>
+    ({projectId,chatCount,revision:lib.projects().find(p => p.id===projectId)!.revision})
+  const left = target(a,1), right = target(b,2)
+  const remove = {op:'deleteMany' as const,confirmed:true as const,projects:[left,right]}
+  assert.throws(() => lib.change({...remove,projects:[]}),{issue:'invalid'})
+  assert.throws(() => lib.change({...remove,projects:[left,left]}),{issue:'invalid'})
+  assert.throws(() => lib.change({...remove,projects:[left,target(unassigned,1)]}),{issue:'project'})
+  assert.throws(() => lib.change({...remove,projects:[left,{...right,chatCount:0}]}),{issue:'changed'})
+  assert.throws(() => lib.change({...remove,projects:[left,{...right,revision:0}]}),{issue:'changed'})
+  const attempt = pending(first)
+  store.commit({attempt,selectionAtStart:null,newPrompt:{text:'In progress',parentId:null}})
+  assert.throws(() => lib.change(remove),{issue:'busy'})
+  assert.equal(lib.info(first).active,a)
+  assert.equal(lib.info(second).active,b)
+  store.save({...attempt,status:'completed',text:'Done'})
+  const binding = {...inherited,requested:[a,b],granted:[a,b]}
+  lib.db.prepare('INSERT INTO memory_bindings VALUES(?,?,1,0)').run(keep,JSON.stringify(binding))
+  assert.equal(lib.change(remove),unassigned)
+  const next = reopen()
+  assert.deepEqual(next.library.projects().map(p => p.id),[unassigned,keep])
+  assert.deepEqual(memoryConfig(next.library.db).bindings[keep]?.requested,[])
+  for (const chat of [first,second,archived]) assert.equal(next.library.info(chat).active,unassigned)
+  const data = next.organizer()
+  assert.equal(data.folders[parent]?.projectId,unassigned)
+  assert.equal(data.folders[other]?.projectId,unassigned)
+  assert.deepEqual(data.chats[first],{folder:parent})
+  assert.deepEqual(data.chats[second],{folder:other,state:'trash'})
+  // Inactive links across the old project boundaries must not become active.
+  assert.deepEqual(data.chats[archived],{state:'archive'})
+  assert.equal(data.chats[id]?.folder,undefined)
+  assert.equal(next.library.db.prepare('PRAGMA foreign_key_check').get(),undefined)
+})
+
 test('Empty Trash only removes trashed chats in the reviewed project and keeps the open chat selected', t => {
   const { id,store,lib,a,b,move,add,remember,reopen } = setup(t)
   move(id,a)

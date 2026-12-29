@@ -4,7 +4,7 @@ import type { Conversation, Filing, Folder } from '../../../core/contracts'
 import { filing, lineage, projectFolders, type Organization } from '../organization'
 import { unassigned, type Project } from '../../../core/library'
 import { Modal } from './Controls'
-import { ProjectRow, useProjectTree } from './ProjectTree'
+import { ProjectHeading, ProjectRow, useProjectTree } from './ProjectTree'
 import type { LibraryPanel } from './useLibrary'
 
 const dragType = 'application/chatlas'
@@ -57,7 +57,6 @@ export function Folders({ library, projectStatus, conversations, current, open, 
   const { data, save } = org
   const { folders, chats } = data
   const { active } = library
-  const tree = useProjectTree(library, current)
   const [edit, setEdit] = useState<{ id: string; folder: Folder; scope: string }>()
   const [picked, select] = useState(() => new Set<string>())
   const anchor = useRef<string | undefined>(undefined)
@@ -71,6 +70,7 @@ export function Folders({ library, projectStatus, conversations, current, open, 
     select(new Set())
     anchor.current = undefined
   }
+  const tree = useProjectTree(library,current,() => { setMulti(false); clearSelection() })
   useEffect(()=>{
     const reset=()=>{setView('Chats');clearSelection();setMulti(false)}
     window.addEventListener('chatlas:organizer',reset)
@@ -136,6 +136,7 @@ export function Folders({ library, projectStatus, conversations, current, open, 
     }
   }
   function pick(id: string, e: Pick<MouseEvent,'shiftKey'|'ctrlKey'|'metaKey'>) {
+    tree.clearSelection()
     setMulti(true)
     const scope = projectOf(id)
     setSelectionProject(scope)
@@ -154,6 +155,7 @@ export function Folders({ library, projectStatus, conversations, current, open, 
     }
   }
   function selectAll(scope: string) {
+    tree.clearSelection()
     setMulti(true)
     setSelectionProject(scope)
     const order = orders.get(scope) ?? []
@@ -163,7 +165,15 @@ export function Folders({ library, projectStatus, conversations, current, open, 
   function shortcuts(e: KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault()
+      if (tree.owner && (tree.selected.length || (e.target as HTMLElement).closest('.project-heading,.project-row'))) {
+        return tree.selectAll()
+      }
       selectAll((e.target as HTMLElement).closest<HTMLElement>('[data-project]')?.dataset.project ?? selectionScope)
+    } else if (tree.selected.length && e.key === 'Escape') {
+      tree.clearSelection()
+    } else if (tree.selected.length && e.key === 'Delete' && !org.saving) {
+      e.preventDefault()
+      library.reviewDelete(tree.selected)
     } else if (multi && e.key === 'Escape') {
       clearSelection()
       setMulti(false)
@@ -263,22 +273,13 @@ export function Folders({ library, projectStatus, conversations, current, open, 
   }
   const field = (change: Partial<Folder>) => edit && setEdit({ ...edit, folder: { ...edit.folder, ...change } })
   const item = chats[manage[0] ?? ''] ?? {}
-  const projectAction = tree.allClosed ? 'Expand all' : 'Collapse all'
-  const list = !tree.multiple ? contents(active,groups.get(active) ?? []) : <section className="sidebar-projects" aria-label="Projects">
-    <div className="folder-heading project-heading">
-      <h2>Projects</h2>
-      <button aria-label={projectAction + ' projects'} title={projectAction + ' projects'} disabled={!tree.shown.length} onClick={tree.toggleAll}>
-        {tree.allClosed ? <UnfoldVertical/> : <FoldVertical/>}<span>{projectAction}</span>
-      </button>
-      {tree.projects.length > 9 && <input type="search" aria-label="Filter projects" placeholder="Filter projects"
-        value={tree.filter} onChange={e => tree.setFilter(e.target.value)} onKeyDown={e => e.stopPropagation()}/>}
-    </div>
+  const list = !tree.multiple ? contents(active,groups.get(active) ?? []) : <>
     {tree.shown.map(p => {
       const expanded = tree.expanded.includes(p.id)
       const items = groups.get(p.id) ?? []
       return <div key={p.id} data-project={p.id}>
-        <ProjectRow library={library} project={p} expanded={expanded} count={items.length} status={projectStatus(p)}
-          toggle={() => tree.toggle(p.id)} newFolder={() => newFolder(p.id)}
+        <ProjectRow library={library} tree={tree} project={p} expanded={expanded} count={items.length} status={projectStatus(p)}
+          newFolder={() => newFolder(p.id)}
           create={() => { showProject(p.id); void library.workspace.open(undefined,p.id) }}/>
         {expanded && <div className="children project-contents">
           {contents(p.id,items)}
@@ -287,7 +288,11 @@ export function Folders({ library, projectStatus, conversations, current, open, 
       </div>
     })}
     {!tree.shown.length && <p>No matching projects</p>}
-  </section>
+  </>
+  const navigation = <nav key={view} ref={tree.nav} aria-label="Chat list" onKeyDown={tree.multiple ? undefined : shortcuts}>
+    {list}
+    {!tree.multiple && !rows.length && <p>{inTrash && !query ? 'Trash is empty' : 'No matches'}</p>}
+  </nav>
   const selectionScope = orders.get(selectionProject)?.length ? selectionProject :
     [...orders].find(([,ids]) => ids.length)?.[0] ?? active
   const order = orders.get(selectionScope) ?? []
@@ -311,7 +316,7 @@ export function Folders({ library, projectStatus, conversations, current, open, 
       </select>
       <button className="icon" title="New folder" aria-label="New folder" onClick={() => newFolder(active)}><FolderPlus/></button>
       <button className="icon" title="Select chats · Ctrl/⌘-click to toggle, Shift-click for a range" aria-label="Select chats" aria-pressed={multi}
-        onClick={() => { setMulti(!multi); clearSelection() }}><ListChecks/></button>
+        onClick={() => { tree.clearSelection(); setMulti(!multi); clearSelection() }}><ListChecks/></button>
       <button className="icon" title="Import a ZIP, extracted folder or JSON" aria-label="Import conversations" onClick={() => library.open('Import')}><Import/></button>
     </div>
     {multi && <div className="chat-selection" onKeyDown={shortcuts}>
@@ -328,10 +333,10 @@ export function Folders({ library, projectStatus, conversations, current, open, 
         {inTrash ? <RotateCcw/> : <Trash2/>}
       </button>
     </div>}
-    <nav key={view} ref={tree.nav} aria-label="Chat list" onKeyDown={shortcuts}>
-      {list}
-      {!tree.multiple && !rows.length && <p>{inTrash && !query ? 'Trash is empty' : 'No matches'}</p>}
-    </nav>
+    {tree.multiple ? <section className="sidebar-projects" aria-label="Projects" onKeyDown={shortcuts}>
+      <ProjectHeading tree={tree} library={library}/>
+      {navigation}
+    </section> : navigation}
     {!!discard.length && <Modal className="organize" label="Move selected chats to Trash" close={() => setDiscard([])}>
       <header><h2>Move {discard.length.toLocaleString()} {discard.length === 1 ? 'chat' : 'chats'} to Trash?</h2></header>
       <div className="fields">You can restore these chats from Trash. Linked memory will be withdrawn where applicable.</div>

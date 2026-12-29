@@ -12,7 +12,7 @@ type Location = Citation | (Pick<Citation,'id'|'conversationId'> & {kind?:never}
 export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false) {
   const [info,setInfo] = useState<LibraryInfo>()
   const [tab,setTab] = useState<DataTab>()
-  const [deleting,reviewDelete] = useState<Project>()
+  const [deleting,reviewDelete] = useState<Project[]>()
   const transfers=useTransfers(w.host?.mode==='standalone',tab,settingsOpen)
   const [review,setReview] = useState<(Pick<ImportReview,'progress'|'options'> & {project?:string})>()
   const [map,showMap] = useState<MapView>()
