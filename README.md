@@ -150,7 +150,7 @@ Click a project in the sidebar to expand or collapse it. You can keep several pr
 
 Choose **… → New folder** beside a project and select a **Parent folder** to nest it. **Collapse all** beside **Projects** closes every project. The same control beside **Folders** closes the folders and subfolders in that project. **Expand all** opens them again. Chatlas remembers which projects and folders you leave open on this device.
 
-To delete a named project, choose **… → Delete project** beside its name or go to **Settings → Data → Projects**. To delete several, click **Select all** beside **Projects**, uncheck any you want to keep, then click **Delete**. **Filter projects** limits the selection to matching names. You can also Ctrl-click (⌘-click on Mac) individual projects to select them.
+Use the checkboxes beside project names to select individual projects, or click **Select all** beside **Projects**. **Filter projects** limits selection to matching names. Uncheck any projects you want to keep, then click **Delete**. You can also delete a single project from its **…** menu or **Settings → Data → Projects**.
 
 Review the project names and chat counts before confirming. Deleting projects permanently removes their settings and access grants. Chats and subfolders move to **Unassigned**. Archived chats stay archived and chats in Trash stay there. You can’t delete **Unassigned**.
 

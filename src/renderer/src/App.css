@@ -77,7 +77,10 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.025em; }
 .project-selection { display: flex; width: 100%; align-items: center; gap: 2px; padding-left: 5px; margin-bottom: 4px; border-radius: 7px; background: var(--tint); }
 .project-selection span { font-size: 12px; margin-right: auto; color: var(--accent); }
 .project-row { display: flex; align-items: center; gap: 2px; }
-.project-row > input { margin: 0 4px; accent-color: var(--accent); cursor: pointer; }
+.project-check { display: grid; place-items: center; flex: 0 0 20px; align-self: stretch; cursor: pointer; }
+.project-check input { accent-color: var(--accent); cursor: pointer; }
+.sidebar-projects:has(.project-check) .project-name:first-child { margin-left: 22px; }
+.sidebar-projects:has(.project-check) .children.project-contents { margin-left: 30px; }
 .sidebar nav .project-row > button { width: auto; margin: 0; padding: 5px 4px; gap: 5px; font-size: 13px; font-weight: 550; }
 .sidebar nav .project-row > .project-name { flex: 1; min-width: 0; }
 .project-row small { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -89,6 +92,7 @@ h2 { font-size: 15px; font-weight: 600; letter-spacing: -.025em; }
 @container (width < 265px) { .project-heading > button span { display: none; } }
 @container (width < 230px) {
   .project-row:has(.project-transfer) small { display: none; }
+  .project-row:has(.project-transfer) .project-name svg:nth-child(2) { display: none; }
   .sidebar nav .project-row > .project-name { padding-inline: 2px; gap: 3px; }
 }
 @container (width < 200px) {

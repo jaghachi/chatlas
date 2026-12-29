@@ -141,8 +141,10 @@ export function ProjectRow({ library, tree, project:p, expanded, count, create, 
   const selectable = tree.owner && p.id !== unassigned
   const label = 'New conversation in ' + p.name
   return <div className="project-row">
-    {selectable && !!tree.selected.length && <input type="checkbox" aria-label={'Select project ' + p.name}
-      checked={tree.picked.has(p.id)} onChange={() => tree.select(p.id)}/>}
+    {selectable && <label className="project-check" title={'Select project ' + p.name}>
+      <input type="checkbox" aria-label={'Select project ' + p.name}
+        checked={tree.picked.has(p.id)} onChange={() => tree.select(p.id)}/>
+    </label>}
     <button className="project-name" aria-current={p.id === library.active ? 'true' : undefined} aria-label={'Open project ' + p.name}
       aria-expanded={expanded} title={(expanded ? 'Collapse ' : 'Expand ') + p.name}
       onClick={e => selectable && (e.ctrlKey || e.metaKey) ? tree.select(p.id) : tree.toggle(p.id)}>

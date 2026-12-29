@@ -380,12 +380,15 @@ test('project rows expand independently, create chats in place, and confirm dele
   } finally { await close() }
 })
 
-test('Select all projects follows the filter, keeps Unassigned safe and separates the heading from scrolling rows', async t => {
+test('Project checkboxes work before Select all, filtered and full batches preserve chats and protect Unassigned', async t => {
   const dir = temporaryProfile(t)
   const store = new SQLiteStore(join(dir,'chatvas.sqlite'))
   const project = (name:string) => store.library.change({op:'create',name})
   const first = project('Garden A'), second = project('Garden B'), third = project('Garden C')
-  for (let i=1; i<=25; i++) project('Orchard ' + i)
+  const imported = [third,...Array.from({length:41},(_,i) => project('Orchard ' + (i+1)))]
+  const route = store.library.db.prepare("INSERT INTO import_groups VALUES('test',?,?,NULL,'project')")
+  for (const id of imported) route.run(id,id)
+  const retained = imported.slice(-4).map((id,i) => chat(store,id,'Imported chat ' + i))
   chat(store,unassigned,'Home')
   const trash = chat(store,second,'In Trash')
   const archived = chat(store,second,'Archived')
@@ -405,13 +408,26 @@ test('Select all projects follows the filter, keeps Unassigned safe and separate
     await all.waitFor()
     await button(page,'Solarized Dark').click()
     await page.locator('.composer textarea').fill('Keep this draft')
+    const check = (name:string) => projects.getByRole('checkbox',{name:'Select project ' + name,exact:true})
+    await check('Garden B').check()
+    await check('Garden C').check()
+    await projects.getByText('2 selected').waitFor()
+    assert.equal(await button(page,'Open project Garden B').getAttribute('aria-expanded'),'false')
+    assert.equal(db.prepare('SELECT currentId FROM workspace').get()?.currentId,current)
+    await remove.click()
+    assert.deepEqual(await dialog.locator('li span').allTextContents(),['Garden B','Garden C'])
+    await dialog.getByRole('button',{name:'Cancel'}).click()
+    await check('Garden C').uncheck()
+    await check('Garden B').uncheck()
+    assert.equal(await remove.count(),0)
+    assert.equal(await check('Garden B').isVisible(),true)
     const nav = projects.locator('nav')
     await nav.evaluate(el => { el.scrollTop = 219 })
     assert.ok(await nav.evaluate(el => el.scrollTop > 0 &&
       el.getBoundingClientRect().top >= el.parentElement!.querySelector('.project-heading')!.getBoundingClientRect().bottom))
     await all.click()
-    await projects.getByText('28 selected').waitFor()
-    assert.equal(await projects.getByRole('checkbox',{checked:true}).count(),28)
+    await projects.getByText('44 selected').waitFor()
+    assert.equal(await projects.getByRole('checkbox',{checked:true}).count(),44)
     assert.equal(await page.getByLabel('Select project Unassigned').count(),0)
     await button(page,'Clear all projects').click()
     assert.equal(await remove.count(),0)
@@ -436,18 +452,23 @@ test('Select all projects follows the filter, keeps Unassigned safe and separate
     assert.equal(await remove.count(),0)
     assert.equal(await page.locator('.composer textarea').inputValue(),'Keep this draft')
     assert.equal(db.prepare('SELECT currentId FROM workspace').get()?.currentId,current)
-    assert.equal(db.prepare('SELECT count(*) n FROM projects').get()?.n,27)
+    assert.equal(db.prepare('SELECT count(*) n FROM projects').get()?.n,43)
     assert.ok(db.prepare('SELECT 1 FROM projects WHERE id=?').get(third))
     for (const id of [current,trash,archived]) {
       assert.equal(db.prepare('SELECT projectId FROM conversations WHERE id=?').get(id)?.projectId,unassigned)
     }
     await all.click()
     await remove.click()
-    await dialog.getByRole('heading',{name:'Delete 26 projects?'}).waitFor()
+    await dialog.getByRole('heading',{name:'Delete 42 projects?'}).waitFor()
+    await dialog.getByText('4 chats',{exact:true}).waitFor()
     await dialog.getByRole('button',{name:'Delete projects'}).click()
     await projects.waitFor({state:'detached'})
     await button(page,'Still drafting').waitFor()
     assert.equal(db.prepare('SELECT count(*) n FROM projects').get()?.n,1)
     assert.equal(db.prepare('SELECT id FROM projects').get()?.id,unassigned)
+    assert.equal(db.prepare('SELECT count(*) n FROM import_groups').get()?.n,0)
+    for (const id of retained) {
+      assert.equal(db.prepare('SELECT projectId FROM conversations WHERE id=?').get(id)?.projectId,unassigned)
+    }
   } finally { await close() }
 })

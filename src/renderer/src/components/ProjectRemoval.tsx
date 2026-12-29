@@ -34,9 +34,16 @@ export function ProjectRemoval({ library, projects }: { library: LibraryPanel; p
       await library.reload().catch(w.report)
     } catch (e) {
       const issue = publicIssue(e)
-      report(issue === 'busy' ? 'Wait for replies in the selected projects to finish. No projects were deleted.' :
-        issue === 'changed' || issue === 'project' ? 'The selection changed. No projects were deleted. Cancel and review the selection again.' : issues[issue])
-      if (issue === 'changed' || issue === 'project') void library.reload().catch(w.report)
+      if (issue === 'invalid') {
+        // The development sidebar can update while the desktop process is
+        // still running an older project API. Never retry a batch piecemeal.
+        report('Chatlas didn’t recognize this deletion request. Quit Chatlas completely and reopen it to load the update, then try again.')
+      } else if (issue === 'changed' || issue === 'project') {
+        report('The selection changed. No projects were deleted. Cancel and review the selection again.')
+        void library.reload().catch(w.report)
+      } else if (issue === 'busy') {
+        report('Wait for replies in the selected projects to finish. No projects were deleted.')
+      } else report(issues[issue])
       wait(false)
     }
   }
