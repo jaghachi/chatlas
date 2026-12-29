@@ -41,6 +41,9 @@ export const memoryBinding=z.strictObject({
 })
 export type MemoryBinding=z.infer<typeof memoryBinding>
 export const inherited:MemoryBinding={provider:'inherit',connection:null,personal:null,shared:[],capture:false,hubEditors:false}
+export function bindProjectSource(old:MemoryBinding|undefined,connection:string):MemoryBinding{
+  return {...inherited,mode:'inherit',captureMode:'inherit',summaries:'inherit',...old,connection}
+}
 export const sourceName=z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,126}$/)
 const connectionInput=z.strictObject({
   name:titleText,endpoint:bodyText(2048),sourceId:sourceName,owner:z.union([uid,z.literal('personal')]),

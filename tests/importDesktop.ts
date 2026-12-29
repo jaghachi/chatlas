@@ -390,7 +390,7 @@ async function failedProjectImport(t:TestContext,data:unknown[]){
       if(!grant.ok||!grant.value)return false
       const personal=grant.value.connections[0]!.id
       const saved=await window.chatlas.memoryAdmin({op:'defaults',confirmed:true,settings:{
-        ...defaults,provider:'gbrain',policy:{...initialPolicy,personal,server:personal}}})
+        ...defaults,provider:'gbrain',policy:{...initialPolicy,personal,server:personal,capture:'complete'}}})
       return saved.ok
     },{connection:server.connection('personal'),defaults,initialPolicy})
     assert.ok(ok)
@@ -406,6 +406,7 @@ async function failedProjectImport(t:TestContext,data:unknown[]){
     await page.getByText(/Provisioning access verified/).waitFor()
     await button(page,'Return to import').click()
     await button(page,'Review import').click()
+    await page.getByText('Future capture · Complete exchanges · Reviewed summaries off',{exact:true}).waitFor()
     await page.getByLabel(/Authorize source creation after local import/).check()
     assert.equal(fixture.calls.length,2)
     fixture.result.status=503
@@ -572,7 +573,7 @@ test('Unified project import · verify provisioning, recover the pending review 
     fixture.result.status=0
     await button(page,'Retry source setup for Orchard').click()
     await panel.getByText(/Created · orchard/).waitFor()
-    await panel.getByText(/Automatic recall off · Future capture off/).waitFor()
+    await panel.getByText(/Automatic recall off · Future capture · Complete exchanges · Reviewed summaries off/).waitFor()
     assert.equal(fixture.calls.length,4)
     assert.equal(fixture.calls.at(-1)?.key,fixture.calls.at(-2)?.key)
     assert.doesNotMatch(JSON.stringify(fixture.calls),/apples|Orchard|harvest/)

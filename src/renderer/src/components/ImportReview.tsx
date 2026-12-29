@@ -9,6 +9,7 @@ import {checkedSources,importDestinations,importTargets,type ImportDestination,t
 import type {MemorySettings} from '../../../core/memory'
 import {unwrap} from '../workspace'
 import type {MemoryTarget} from './MemorySettings'
+import {captureLabels} from './MemoryPreferences'
 
 import {number,bytes,count} from './ImportChoices'
 import {PathChoice,Records} from './MemoryTransfer'
@@ -16,6 +17,15 @@ import type {LibraryPanel} from './useLibrary'
 import {ImportVerification} from './ImportVerification'
 
 type Configure=(target:MemoryTarget)=>void
+
+function captureDetails(d:ImportDestination){
+  return `${captureLabels[d.capture]} · Reviewed summaries ${d.summaries?'on':'off'}`
+}
+
+function capturePlan(projects:ImportDestination[]){
+  const modes=[...new Set(projects.map(captureDetails))]
+  return modes.length===1?'Future capture · '+modes[0]:'Future capture varies by project. Review individual destinations for details.'
+}
 
 function destination(d:ImportDestination,propose=false){
   switch(d.status){
@@ -40,7 +50,8 @@ export function ImportProposal({preview,automatic,approval,authorize}:{
   },[preview.stamp,automatic])
   if(!config)return <p>{config===null?'Settings unavailable. Import locally and review destinations later.':'Checking destinations…'}</p>
   const targets=importDestinations(config,importTargets(preview)),p=config.provisioning
-  const proposed=automatic&&targets.some(d=>d.status==='missing')
+  const missing=targets.filter(d=>d.status==='missing')
+  const proposed=automatic&&missing.length>0
   const ready=!!(p?.active&&p.unlocked&&proposed)
   return <section className="import-section" aria-label="Proposed GBrain assignments">
     <h3>GBrain destinations</h3>
@@ -48,14 +59,17 @@ export function ImportProposal({preview,automatic,approval,authorize}:{
     <details className="import-details" open={targets.length<=3}><summary>{targets.filter(d=>!d.global).length} named projects
       {targets.some(d=>d.global)?' and Personal':''} · Review proposed destinations</summary>
       {targets.map(d=><div className="import-owner" key={d.project}><strong>{d.name}</strong>
-        <span>{destination(d,ready)}{d.automatic?' · recall already on':''}</span></div>)}
+        <span>{destination(d,ready)}{d.automatic?' · recall already on':''}
+          {(d.status==='missing'||d.status==='unassigned')&&<small>Capture once linked · {captureDetails(d)}</small>}</span></div>)}
     </details>
     {!targets.length&&<p>No new destinations in this preview.</p>}
     {ready&&p?<label className="import-type"><input type="checkbox" checked={!!approval} onChange={e=>
       authorize(e.target.checked?{profile:p.id,stamp:config.stamp,confirmed:true}:undefined)}/>
-      <span>Authorize source creation after local import · {count(targets.filter(d=>d.status==='missing').length,'project')}<small>{p.base} · Only listed, eligible projects. New sources start private with future capture off.</small></span>
+      <span>Authorize source creation after local import · {count(missing.length,'project')}
+        <small>{p.base} · Only listed, eligible projects get a private source.</small></span>
     </label>:proposed&&<p>Provisioning is unavailable. You can set it up after saving locally.</p>}
-    <p>No messages will be sent until you review and approve the transfer.</p>
+    {ready&&<p>New projects inherit workspace capture settings. <small>{capturePlan(missing)}</small></p>}
+    <p>Imported messages stay local until you review and approve the transfer.</p>
   </section>
 }
 
@@ -138,8 +152,8 @@ export function ImportMemoryReview({operation,configure,library,finish}:{
       <div><strong>{d.name}</strong><small>{destination(d)}</small>
         {d===focused&&d.source&&!d.issue&&!state.runs.some(r=>r.project===d.project&&r.state!=='preview')&&
           <small>Source linked. No messages from this import have been sent to this destination.</small>}
-        <small>Automatic recall {d.automatic?'on':'off'} · Future capture {d.source?
-          d.capture==='complete'?'user and assistant':d.capture==='prompts'?'user prompts':'off':'inactive'}</small>
+        <small>Automatic recall {d.automatic?'on':'off'} · {d.source?'Future capture · '+captureDetails(d):
+          d.status==='missing'||d.status==='unassigned'?'Capture once linked · '+captureDetails(d):'Future capture inactive'}</small>
         {d.issue&&<small className="import-error">{issues[d.issue]}</small>}</div>
       <div className="time-buttons">
         {profile&&d.status==='missing'&&<button disabled={busy||active}
@@ -244,13 +258,14 @@ function SourceSetup({state,busy,act}:ReviewActions){
     {!!missing.length&&!onlySkipped&&(profile?<div className="import-next">
       <div>
         <strong>{missing.length===1?missing[0]!.name+' needs':count(missing.length,'project')+' need'} a source{failed>0&&' · '+number(failed)+' failed'}</strong>
-        <p>{failed?'Retry all failed setups and check other missing sources.':'Check all missing sources in this import.'} Eligible projects get a private source with future capture off. No messages are sent.</p>
+        <p>{failed?'Retry all failed setups and check other missing sources.':'Check all missing sources in this import.'} Eligible projects get a private source. Setup sends no messages.</p>
+        <small>{capturePlan(missing)}</small>
       </div>
       <button className="primary" disabled={busy}
         onClick={()=>void act({op:'provision',operation,stamp,profile,confirmed:true})}>
         {failed?'Fix all':missing.length>1?'Set up all':'Set up source'}</button>
     </div>:<p>Provisioning unavailable. Your conversations are saved locally. Configure a service or assign sources individually.</p>)}
-    {destinations.some(d=>d.available.length)&&<small>Verify existing connections individually. New assignments are private with future capture off. Recall preferences stay in effect.</small>}
+    {destinations.some(d=>d.available.length)&&<small>Verify existing connections individually. New assignments are private and follow workspace capture settings unless the project has an override. Recall preferences stay in effect.</small>}
   </>
 }
 
@@ -279,7 +294,7 @@ function ImportSummary({state}:{state:ImportReview}){
   ]
   return <>
     <div className="import-counts">{labels.map(([n,label])=><div key={label}><strong>{number(n)}</strong><small>{label}</small></div>)}</div>
-    {!approved.length&&!progress.catchUp&&<p><strong>{destinations.every(d=>d.source)?'Projects linked. No messages sent yet.':'Transfer hasn’t started.'}</strong> Chats stay local until you approve a preview.</p>}
+    {!approved.length&&!progress.catchUp&&<p><strong>{destinations.every(d=>d.source)?'Projects linked. No messages sent yet.':'Transfer hasn’t started.'}</strong> Imported messages stay local until you approve a preview.</p>}
     {(unresolved>0||paths>0)&&<p>{count(unresolved,'chat')} awaiting source access{!!paths&&' · '+number(paths)+' needing path review'}</p>}
   </>
 }

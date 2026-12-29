@@ -14,7 +14,7 @@ import {initialImportMemory,type ImportOptions} from '../src/core/archives'
 import {unassigned} from '../src/core/library'
 import {Archives} from '../src/main/storage/archives'
 import {importChats,importMembers,importOperation,importProjects} from '../src/main/storage/importScope'
-import {route,temporary} from './helpers'
+import {pending,route,temporary} from './helpers'
 
 const options:ImportOptions={alias:'synthetic',projectId:unassigned,linkLegacy:false,restore:false,content:['text']}
 const prefs=initialImportMemory
@@ -161,8 +161,13 @@ test('Approved provisioning is scoped to committed eligible projects, private an
   assert.equal(fixture.calls.filter(r=>r.key==='chatlas-'+setup.workspaceId+'-'+b).length,2)
   const config=service.settings.info(),model=policyModel(config)
   assert.equal(config.bindings[a!]!.connection,prior)
-  assert.equal(model.nodes.get(a!)?.capture,'off')
-  assert.equal(model.nodes.get(a!)?.summaries,false)
+  for(const id of [a!,b!]){
+    assert.equal(config.bindings[id]?.captureMode,'inherit')
+    assert.equal(config.bindings[id]?.summaries,'inherit')
+    assert.equal(model.nodes.get(id)?.capture,'complete')
+    assert.equal(model.nodes.get(id)?.summaries,true)
+    assert.equal(config.bindings[id]?.hubEditors,false)
+  }
   assert.equal(model.nodes.get(a!)?.project.recall,false)
   assert.equal(model.decide(a!,b!).effective,false)
   assert.equal(model.decide(unassigned,b!).effective,false)
@@ -170,6 +175,41 @@ test('Approved provisioning is scoped to committed eligible projects, private an
   assert.equal(db.prepare('SELECT * FROM memory_sync_jobs').get(),undefined)
   const visible=JSON.stringify([state,retried,db.prepare('SELECT * FROM import_operations').all(),db.prepare('SELECT * FROM import_receipts').all()])
   for(const secret of [first.secret,second.secret,fixture.secret,server.secret])assert.ok(!visible.includes(secret))
+})
+
+test('A verified import source follows workspace capture changes for new turns only',async t=>{
+  const {api,service,server,store,preview,status,configure,tick,personal}=await connected(t)
+  const plan=await preview([conversation('history','Garden')],{...options,organization:'projects'})
+  const {operation}=api.apply(plan.stamp,true,8,prefs)
+  const project=(await status(operation)).destinations[0]!.project
+  const source=await simulatedMemory(t,'garden')
+  const connection=await source.connect(service,project)
+  const {stamp}=await status(operation)
+  const assigned=await service.imports.handle({op:'assign',operation,project,connection,stamp,confirmed:true})
+  assert.equal(assigned?.destinations[0]?.capture,'off')
+  const exchange=async(text:string)=>{
+    const attempt=pending(store.create(project))
+    store.commit({attempt,selectionAtStart:null,newPrompt:{text,parentId:null}})
+    store.save({...attempt,status:'completed',text:'Reply to '+text})
+    await tick()
+  }
+  await exchange('Disabled initially')
+  assert.equal(source.pages.size,0)
+  await configure(true)
+  await exchange('Both roles')
+  assert.equal(source.pages.size,2)
+  await service.admin({op:'defaults',settings:{...defaults,provider:'gbrain',policy:{
+    ...initialPolicy,personal,server:personal,capture:'prompts'}},confirmed:true})
+  await exchange('Prompt alone')
+  assert.equal(source.pages.size,3)
+  await configure()
+  await exchange('Disabled again')
+  assert.equal(source.pages.size,3)
+  const sent=JSON.stringify([...source.pages])
+  assert.match(sent,/Reply to Both roles/)
+  assert.match(sent,/Prompt alone/)
+  assert.doesNotMatch(sent,/Question history|Response history|Disabled initially|Reply to Prompt alone|Disabled again/)
+  assert.equal(server.pages.size,0)
 })
 
 test('Retrying one failed import destination cannot authorize its siblings or send messages',async t=>{
@@ -230,12 +270,13 @@ test('Resuming proposes earlier committed projects and respects skipped groups w
 })
 
 test('Folders share their owner and an existing unassigned connection requires explicit verification',async t=>{
-  const {db,api,service,server,store,preview,status}=await connected(t)
+  const {db,api,service,server,store,preview,status,configure}=await connected(t)
+  await configure(true)
   const project=store.library.change({op:'create',name:'Only this project'})
   const peer=server.peer('single')
   const config=await service.admin({op:'connect',connection:{...server.connection(project),sourceId:'single'},secret:peer.secret,confirmed:true})
   const connection=config.connections.find(c=>c.owner===project)!.id
-  await service.admin({op:'bind',project,binding:{...inherited,mode:'isolated'},confirmed:true})
+  await service.admin({op:'bind',project,binding:{...inherited,mode:'isolated',captureMode:'off',summaries:'off'},confirmed:true})
   const plan=await preview([conversation('one','A'),conversation('two','B')],{...options,projectId:project,organization:'folders'})
   assert.equal(plan.destinations.length,2)
   const {operation}=api.apply(plan.stamp,true,8,{...prefs,provision:true})
@@ -248,7 +289,10 @@ test('Folders share their owner and an existing unassigned connection requires e
   await assert.rejects(service.imports.handle({...action,project:unassigned}),{issue:'memoryScope'})
   const assigned=await service.imports.handle(action)
   assert.equal(assigned?.destinations[0]?.source?.id,connection)
-  assert.equal(service.settings.info().bindings[project]?.mode,'isolated')
+  const saved=service.settings.info().bindings[project]
+  assert.equal(saved?.mode,'isolated')
+  assert.equal(saved?.captureMode,'off')
+  assert.equal(saved?.summaries,'off')
   await assert.rejects(service.imports.handle(action),{issue:'changed'})
   assert.equal(db.prepare('SELECT * FROM memory_sync_jobs').get(),undefined)
 })

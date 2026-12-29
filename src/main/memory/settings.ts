@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { check, Fault, publicIssue } from '../../core/errors'
-import { inherited, memoryBinding, memoryDefaults, type ActiveMemory, type ConnectionInfo,
+import { bindProjectSource, memoryBinding, memoryDefaults, type ActiveMemory, type ConnectionInfo,
   type ConnectionInput, type MemoryBinding, type MemoryConnection, type MemoryDefaults } from '../../core/memory'
 import { personalNode,policyModel,reconcileSelection } from '../../core/memoryPolicy'
 import { importBinding } from '../../core/importMemory'
@@ -244,7 +244,7 @@ export class MemorySettingsStore {
           if(assign){
             const config=memoryConfig(this.db),old=config.bindings[conn.owner]
             this.save(conn.owner,fromImport?importBinding(old,conn.id,policyModel(config).nodes.get(conn.owner)?.mode==='isolated'):
-              {...inherited,mode:'inherit',captureMode:'inherit',summaries:'inherit',...old,connection:conn.id})
+              bindProjectSource(old,conn.id))
           }
         }
         this.bump()

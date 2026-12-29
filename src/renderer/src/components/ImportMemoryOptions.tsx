@@ -32,14 +32,14 @@ export function ImportMemoryChoices({value,change,configure,project}:Props){
     <label className="import-type" data-selected={enabled}><input type="checkbox" checked={enabled}
       onChange={e=>change(e.target.checked?{...initialImportMemory,mode:'automatic',allBranches:true,provision:true}:undefined)}/>Transfer imported conversations to GBrain</label>
     {value&&<>
-      <p>Save chats locally → Link projects → Review messages → Transfer → Summary. No chat text leaves Chatlas until you approve the preview.</p>
+      <p>Save chats locally → Link projects → Review messages → Transfer → Summary. Imported messages stay local until you approve the preview.</p>
       <div className="import-options" role="group" aria-label="GBrain setup mode">
         <button aria-pressed={value.mode==='automatic'} onClick={()=>change({...value,mode:'automatic',provision:true})}>
           <span><strong>Automatic preparation</strong>Check access and prepare a preview after saving. Ask before creating private sources.</span></button>
         <button aria-pressed={value.mode==='guided'} onClick={()=>change({...value,mode:'guided',provision:false})}>
           <span><strong>Guided setup</strong>Stop after each step so you can choose when to continue.</span></button>
       </div>
-      <p>Each project uses its own source. Unassigned chats use Personal. Future capture and automatic recall keep their current settings.</p>
+      <p>Each project uses its own source. Unassigned chats use Personal. New projects inherit workspace capture settings. Automatic recall stays unchanged.</p>
       <div className="import-grid">
         {toggle('users','Include eligible user messages','Visible imported text and voice transcripts.')}
         {toggle('assistants','Include eligible assistant responses','Quoted as unverified evidence, never approved facts.')}

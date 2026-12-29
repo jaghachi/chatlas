@@ -31,7 +31,7 @@ Provisioning is optional. In GBrain v0.60.886.0 managed persistence mode, a sepa
 1. In **Memory → Preferences**, select a Personal connection or choose a saved server under **Project provisioning without Personal memory**. Apply the defaults. Copy the **Workspace ID** from **Connections → GBrain → Project source provisioning**. The operator authorizes this workspace for the exact configured MCP URL.
 2. In **Connect provisioning service**, enter its HTTPS base URL and separate provisioning token. **Automatically provision new GBrain projects** is opt-in. **Test and save provisioning** checks capabilities and saves the token to the vault. **Test provisioning access** repeats that read-only check with the saved token. A successful check confirms the workspace, MCP endpoint and advertised capabilities. Source creation and grant delivery happen separately.
 3. For existing or interrupted assignments, choose pending projects and **Provision selected**. The same operation safely retries a lost response. Automatic creation applies to ordinary new projects. The [conversation importer](imports/README.md#optional-gbrain-transfer) requires separate authorization for its listed destinations. Connecting, restoring a backup or editing permissions never starts an import transfer.
-4. An ordinary assignment inherits the project's current rules. The importer creates private assignments with future capture off and preserves project recall permissions. Until verification succeeds, a missing destination stays pending. **Disconnect provisioning and clear token** leaves every assigned source intact. Revoke service access on the NAS separately.
+4. New project sources follow the workspace [capture settings](#capture-and-transfer) unless the project has an override. The importer keeps new sources private and preserves project recall permissions. Linking a source sends no chat history. Until verification succeeds, a missing destination stays pending. **Disconnect provisioning and clear token** leaves every assigned source intact. Revoke service access on the NAS separately.
 
 ### Common requirements
 
@@ -150,6 +150,8 @@ Connection problems leave the draft intact. Retry, continue without external mem
 ## Capture and transfer
 
 In **Preferences → Conversational capture**, choose **Disabled**, **User prompts only** or **Complete exchanges**. Apply defaults. Complete exchanges is recommended when enabling capture. Use **Project conversational capture** to override this for one project. **Automatically send reviewed main-path summaries** works independently of both conversational capture and automatic recall.
+
+Newly linked imported projects inherit both capture settings, including later changes to workspace defaults. Already linked projects keep their saved settings. To make a previously imported project follow the workspace, select it under **Configure a source**, choose **Inherit** for **Project conversational capture** or **Reviewed summary capture**, then select **Apply project settings**.
 
 | Action | What GBrain receives |
 | --- | --- |

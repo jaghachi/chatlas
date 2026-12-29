@@ -86,6 +86,8 @@
 .import-wizard .import-type input[type=checkbox] { flex:none; accent-color:var(--accent); }
 @media(max-height:660px) {
   .preferences .import-section:has(> .import-counts) { gap:6px; }
+  .preferences .import-section:has(> .import-counts) > .import-details { padding-top:4px; }
+  .preferences .import-section:has(> .import-counts) > .import-type { padding-block:4px; }
   .preferences .import-counts { padding-block:8px; }
 }
 @media(max-width:740px) {

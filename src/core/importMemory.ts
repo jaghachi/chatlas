@@ -2,7 +2,7 @@ import {z} from 'zod'
 import {uid} from './graph'
 import type {Issue} from './contracts'
 import type {ImportMemoryOptions,ImportPreview,ImportProgress} from './archives'
-import {inherited,type ConnectionInfo,type MemoryBinding,type MemorySettings,type SyncRun} from './memory'
+import {bindProjectSource,type CaptureMode,type ConnectionInfo,type MemoryBinding,type MemorySettings,type SyncRun} from './memory'
 import {locationName,policyModel} from './memoryPolicy'
 
 const approved={operation:uid,stamp:z.hash('sha256'),confirmed:z.literal(true)}
@@ -22,7 +22,7 @@ export const importMemoryAction=z.discriminatedUnion('op',[
 export type ImportMemoryAction=z.infer<typeof importMemoryAction>
 type Source=Pick<ConnectionInfo,'id'|'sourceId'|'state'|'endpoint'>
 export interface ImportDestination {
-  project:string;name:string;global:boolean;automatic:boolean;capture:string
+  project:string;name:string;global:boolean;automatic:boolean;capture:CaptureMode;summaries:boolean
   status:'assigned'|'missing'|'unassigned'|'personal'|'blocked'|'native'|'disabled'
   reason?:string;source?:Source;available:Source[]
   chats?:number;members?:number;provisioned?:boolean;issue?:Issue;example?:string;active?:number
@@ -62,8 +62,8 @@ export function importDestinations(config:Config,targets:Target[]):ImportDestina
   for(const project of ids){
     const node=model.nodes.get(project)
     if(!node)continue
-    const {global,binding:b,automatic,capture,provider}=node
-    const d:ImportDestination={project,name:locationName(node.project),global,automatic,capture,status:'missing',available:[]}
+    const {global,binding:b,automatic,capture,summaries,provider}=node
+    const d:ImportDestination={project,name:locationName(node.project),global,automatic,capture,summaries,status:'missing',available:[]}
     result.push(d)
     if(provider!=='gbrain'){d.status=provider;continue}
     const assigned=config.connections.find(c=>c.id===node.primary)
@@ -89,10 +89,9 @@ export function importDestinations(config:Config,targets:Target[]):ImportDestina
   return result
 }
 
-// New assignments opt out of inherited sharing and capture even in a
-// workspace where these are on by default. Project recall stays unchanged.
+// Use the usual capture defaults and project overrides. Import grants no
+// cross-project sharing or Hub access and leaves project recall unchanged.
 export function importBinding(old:MemoryBinding|undefined,connection:string,isolated:boolean):MemoryBinding{
-  return {...inherited,...old,connection,mode:isolated?'isolated':'own',
-    visibility:{global:false,projects:'none',selected:[]},capture:false,captureMode:'off',
-    captureSummaries:false,summaries:'off',hubEditors:false}
+  return {...bindProjectSource(old,connection),mode:isolated?'isolated':'own',
+    visibility:{global:false,projects:'none',selected:[]},hubEditors:false}
 }

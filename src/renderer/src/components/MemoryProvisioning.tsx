@@ -42,7 +42,7 @@ export function Provisioning({config,admin,busy,projects,integrated}:MemoryProps
         {!integrated&&<label>Provisioning token<input type="password" autoComplete="off" required maxLength={8192} value={secret} onChange={e=>write(e.target.value)}/></label>}
         <p>Use the service token only. Keep the GBrain owner credential on the host. {config.vault==='protected'?'Your device protects this token.':'Tokens last for this session only.'}</p>
         <label className="check"><input type="checkbox" checked={automatic} onChange={()=>enable(!automatic)}/>Automatically provision new GBrain projects</label>
-        <p>Projects created outside the importer inherit the workspace sharing and capture settings. Imports require separate approval and start new assignments privately with capture off.</p>
+        <p>New projects inherit workspace capture settings. Projects created outside the importer also inherit workspace sharing. Importing requires separate approval for source creation and keeps new sources private.</p>
         <button disabled={busy||!integrated&&!secret.trim()||!base.trim()} className="primary">{integrated?'Choose token file and test provisioning':'Test and save provisioning'}</button>
       </form>
     </details>}
