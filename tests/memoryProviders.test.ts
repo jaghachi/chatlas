@@ -358,6 +358,27 @@ test('A pending withdrawal is locally suppressed, including after reassignment a
   assert.equal((await turns.preview(request(String(otherChat!.id)))).recall,undefined)
 })
 
+test('Deleting a project cancels uploads, finishes owned withdrawals and leaves other projects syncing',async t=>{
+  const {project,other,elsewhere,lib,db,service,add,advance}=setup(t)
+  const server=await simulatedMemory(t)
+  const peer=await simulatedMemory(t)
+  await server.enable(service,project,true)
+  await peer.enable(service,other,true)
+  add('Already captured')
+  await advance()
+  assert.equal(server.pages.size,1)
+  add('Still queued')
+  add('Other source',elsewhere)
+  const revision=lib.projects().find(p=>p.id===project)!.revision
+  service.changeProject({op:'delete',projectId:project,revision,chatCount:1,confirmed:true})
+  await advance()
+  assert.equal(server.pages.size,0)
+  assert.equal(server.calls.filter(c=>c.name==='put_page').length,1)
+  assert.equal(peer.pages.size,1)
+  assert.equal(db.prepare('PRAGMA foreign_key_check').get(),undefined)
+  assert.equal(service.settings.info().bindings[project],undefined)
+})
+
 test('Network failures and settings changes during retrieval leave the draft uncommitted and avoid Native fallback',async t=>{
   const {id,turns,service,project,store,bind}=setup(t)
   const server=await simulatedMemory(t)

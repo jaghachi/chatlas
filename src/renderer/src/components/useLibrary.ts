@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { unassigned, type Citation, type LibraryInfo } from '../../../core/library'
+import { unassigned, type Citation, type LibraryInfo, type Project } from '../../../core/library'
 import type { ImportReview } from '../../../core/importMemory'
 import { useTransfers } from './useTransfers'
 import { filing } from '../organization'
@@ -12,6 +12,7 @@ type Location = Citation | (Pick<Citation,'id'|'conversationId'> & {kind?:never}
 export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false) {
   const [info,setInfo] = useState<LibraryInfo>()
   const [tab,setTab] = useState<DataTab>()
+  const [deleting,reviewDelete] = useState<Project>()
   const transfers=useTransfers(w.host?.mode==='standalone',tab,settingsOpen)
   const [review,setReview] = useState<(Pick<ImportReview,'progress'|'options'> & {project?:string})>()
   const [map,showMap] = useState<MapView>()
@@ -57,7 +58,8 @@ export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false)
   }
   function close() { setTab(undefined) }
   function locate(ref:Location) {
-    close()
+    // Memory and Recovery results open another Data page in this same window.
+    if (ref.kind !== 'memory' && ref.kind !== 'archive') close()
     navigate(ref)
     if (chat!==ref.conversationId) void w.open(ref.conversationId)
   }
@@ -76,6 +78,6 @@ export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false)
     close()
     await w.open(selected?.id, id)
   }
-  return { active,info,model,transfers,searchKnowledge,refresh,reload,open,review,openReview,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
+  return { active,info,model,transfers,searchKnowledge,refresh,reload,open,review,openReview,deleting,reviewDelete,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
 }
 export type LibraryPanel = ReturnType<typeof useLibrary>

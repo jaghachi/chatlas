@@ -84,6 +84,10 @@
 .import-settings .memory-form :is(input:not([type=checkbox]),select) { max-width:100%; min-width:0; }
 .import-wizard .import-grid .import-type { align-items:flex-start; }
 .import-wizard .import-type input[type=checkbox] { flex:none; accent-color:var(--accent); }
+@media(max-height:660px) {
+  .preferences .import-section:has(> .import-counts) { gap:6px; }
+  .preferences .import-counts { padding-block:8px; }
+}
 @media(max-width:740px) {
   .import-options,.mapping-grid,.import-group,.import-grid { grid-template-columns:1fr; }
   .import-counts { grid-template-columns:1fr 1fr; row-gap:12px; }

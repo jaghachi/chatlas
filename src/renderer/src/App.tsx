@@ -15,7 +15,7 @@ import type { ExternalPin, RecallOptions } from '../../core/library'
 import { refOf, type CardRevision } from '../../core/graph'
 import { TransferIndicator } from './components/TransferCenter'
 import { useLibrary } from './components/useLibrary'
-import { LibraryDialog } from './components/LibraryDialog'
+import { ProjectRemoval } from './components/ProjectRemoval'
 import { MemoryMap } from './components/MemoryMap'
 import { useCanvas } from './components/useCanvas'
 import { Attachments, CanvasDialog } from './components/CanvasDialog'
@@ -32,7 +32,7 @@ import Tree from './components/Tree'
 import { DraftContent, FloatingEnvironment } from './components/canvasContexts'
 import { draftId } from './components/layout'
 import { DraftBody } from './components/ContextPicker'
-import { FirstConnection, Settings } from './components/Settings'
+import { FirstConnection, Settings, type SettingsPage } from './components/Settings'
 
 function App() {
   const workspace = useWorkspace()
@@ -53,7 +53,7 @@ function App() {
   const [timeline, setTimeline] = useState(false)
   const [overlay, setOverlay] = useState(false)
   const [tree, setTree] = useState(true)
-  const [showSettings, setShowSettings] = useState<boolean|'memory'>(false)
+  const [section, setSection] = useState<Exclude<SettingsPage, 'Data'>>()
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [runsInFlight,track]=useState<Record<string,{scope:string;key:string;answer:string;text:string;target:string|null}>>({})
   const [history, setHistory] = useState<{ id: string; back: string[]; next: string[] }>({ id: '', back: [], next: [] })
@@ -82,8 +82,20 @@ function App() {
     binding:workspace.catalog?.scope},()=>setTree(true))
   const runs=useRunPicker(workspace,org,canvas.drafts.board.prompts)
   const {selection}=canvas.main
-  const library = useLibrary(workspace,canvas,model,!!showSettings)
+  const library = useLibrary(workspace,canvas,model,!!section)
   const tools=useTools(library)
+  const settingsPage = library.tab ? 'Data' : section ?? (tools.view && 'Tools')
+  function showSettings(page?: SettingsPage) {
+    // Direct shortcuts and the Settings navigation share the same dialog.
+    if (page !== 'Tools') tools.open(undefined)
+    if (page === 'Data') {
+      setSection(undefined)
+      if (!library.tab) library.open('Import')
+    } else {
+      library.close()
+      setSection(page)
+    }
+  }
   const discussion=useDiscussion(library)
   const [recalls,setRecalls] = useState<Record<string,RecallOptions>>({})
   const project = library.info?.projects.find(p => p.id===library.active)
@@ -240,7 +252,7 @@ function App() {
   return <RunContext value={runs}><DiscussionContext value={discussion.actions}><AgentContext value={agents}><ActivityContext value={tools}><div className="workspace" data-theme={theme} style={styles}>
     <div className="chat-area">
     {sidebar && <Sidebar org={org} library={library} conversations={workspace.allConversations} current={id}
-      settingsOpen={!!(showSettings || tools.view)} open={open} theme={theme} setTheme={setTheme}/>}
+      settingsOpen={!!settingsPage} open={open} theme={theme} setTheme={setTheme}/>}
     <main>
       <header className="chat-header">
         <button className="icon" aria-label="Toggle conversations" title="Toggle conversations" aria-expanded={sidebar}
@@ -269,12 +281,12 @@ function App() {
         <button className="icon" aria-label="Debates" title="Debates" onClick={discussion.actions.list}><MessagesSquare/></button>
         <button className="tree-switch" onClick={()=>agents.launch()}>Agents</button>
         <button className="icon" title="Settings" aria-label="Settings" disabled={working}
-          onClick={() => setShowSettings(true)}><SettingsIcon/></button>
+          onClick={() => showSettings('Connections')}><SettingsIcon/></button>
       </header>
-      <FloatingEnvironment value={{org,send,openSettings:()=>setShowSettings(true)}}>
+      <FloatingEnvironment value={{org,send,openSettings:()=>showSettings('Connections')}}>
       <DraftContent value={<Composer unresolved={canvas.main.unresolved} recallActive={automatic ? project?.revision : undefined} org={org} input={input} workspace={workspace} request={request} retry={!!retry}
         budget={inspection?.ok ? inspection.value : undefined} budgetIssue={budgetIssue}
-        openSettings={() => setShowSettings(true)}
+        openSettings={() => showSettings('Connections')}
         setText={text => editing ? setDrafts(previous => ({ ...previous, [key]: text })) : canvas.drafts.changeEntry(draftId,{text})}
         cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={(mode,turn) => void send(turn, mode)}>
         <DraftBody key={scope} messages={snapshot.messages} selection={selection} parent={parent}
@@ -286,7 +298,7 @@ function App() {
             memory.captureMode==='complete'?'Save this prompt and eligible main-path reply as unverified evidence':'Save only the prompt after an eligible main-path reply':project.name}>
           <input type="checkbox" checked={!recall?.disabled} disabled={working} onChange={() => setRecall({...recall,disabled:!recall?.disabled})}/>
           {memory?.capture?automatic?'Recall and capture':'Capture':'Recall'} · {memory?.global&&memory.sharing?'Global':project.name}</label>}
-          {memory?.provider==='gbrain' && <button title={memory.destinations.join(', ')} onClick={()=>setShowSettings('memory')}>GBrain · {memory.pending?'Setup pending':memory.online}</button>}
+          {memory?.provider==='gbrain' && <button title={memory.destinations.join(', ')} onClick={()=>showSettings('Memory')}>GBrain · {memory.pending?'Setup pending':memory.online}</button>}
           {!!pins.length && <button onClick={()=>setRecall({...recall,external:[]})}>Clear {pins.length} memory pins</button>}
           <button onClick={() => library.showMap({tab:'Draft'})}>Map draft</button>
           <button onClick={() => library.open('Memory')}>Memory</button></div>}
@@ -302,21 +314,21 @@ function App() {
     </main>
     </div>
     {browser.open && <BrowserPanel chat={id} messages={snapshot.messages} selected={selectedId} run={mainRun} close={browser.close}/>}
-    {library.tab && <LibraryDialog library={library} pins={pins} pin={pin}/>}
+    {library.deleting && <ProjectRemoval library={library} project={library.deleting}/>}
     <CanvasDialog library={library} canvas={canvas} workspace={workspace} org={org} request={request} root={root}/>
     {!workspace.prefs.provider && <FirstConnection workspace={workspace}/>}
     {discussion.view && <DebateDialog actions={discussion.actions} view={discussion.view} library={library} agents={agents} org={org}/>}
     {agents.show && <AgentsDialog agents={agents} library={library} used={answerId=>used(request,answerId)}/>}
     {workspace.host?.mode==='standalone' && <DecisionDialog/>}
-    {(showSettings || tools.view) && <Settings workspace={workspace} library={library} run={mainRun} memory={showSettings==='memory'}
-      tools={tools.view} org={org} data={() => library.open('Import')} close={() => { setShowSettings(false);tools.open(undefined) }}/>}
+    {settingsPage && <Settings workspace={workspace} library={library} run={mainRun} page={settingsPage} setPage={showSettings}
+      tools={tools.view} org={org} pins={pins} pin={pin}/>}
     {failure && failure.request.conversationId===id && <Modal className="first-provider" label="Check memory connection" close={dismissFailure}>
       <h2>Check memory connection</h2><p role="alert">{issues[failure.issue]}</p>
       <p>Your draft is intact. Continue without external results, pins or automatic capture for this turn, or change the provider in Memory settings.</p>
       <div className="settings-actions">
         <button className="primary" onClick={()=>retryMemory(false)}>Retry</button>
         <button onClick={()=>retryMemory(true)}>Continue without external memory</button>
-        <button onClick={()=>{dismissFailure();setShowSettings('memory')}}>Memory settings</button>
+        <button onClick={()=>{dismissFailure();showSettings('Memory')}}>Memory settings</button>
         <button onClick={dismissFailure}>Back to draft</button>
       </div>
     </Modal>}

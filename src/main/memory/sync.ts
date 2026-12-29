@@ -54,7 +54,7 @@ export class MemorySync {
       // need its receipt checked on the original, still-authorized source.
       return !!run&&!!authority&&(job.state==='verify'||run.state==='running'&&run.policy===authority)
     }
-    if(!liveBinding(this.db,job.project,job.connection) && !(job.kind==='withdraw'&&meta.privacy))return false
+    if(!(job.kind==='withdraw'&&meta.privacy) && !liveBinding(this.db,job.project,job.connection))return false
     if(meta.automatic && job.state!=='verify'){
       const {rule}=bindings(this.db,job.project)
       if(job.connection!==rule.connection || meta.message?.role==='assistant' && rule.captureMode!=='complete')return false
@@ -85,6 +85,9 @@ export class MemorySync {
     const eligible=this.db.prepare("SELECT DISTINCT project,connection FROM memory_sync_jobs WHERE state IN ('pending','verify') AND nextAt<=?").all(Date.now()).flatMap(row=>{
       const project=String(row.project),connection=String(row.connection)
       if(!this.settings.ready(connection))return []
+      // A removed project can still owe a withdrawal on its original grant.
+      if(!this.db.prepare('SELECT 1 FROM projects WHERE id=?').get(project))
+        return [{project,connection,active:false,capture:false,complete:false,summaries:false}]
       const config=bindings(this.db,project)
       return [{project,connection,active:liveBinding(this.db,project,connection),capture:config.rule.capture,
         complete:config.node.capture==='complete',summaries:!!config.rule.captureSummaries}]

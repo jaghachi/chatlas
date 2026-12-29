@@ -299,11 +299,14 @@ export function queueWithdrawal(db:DatabaseSync,p:Pick<Projection,'connection'|'
       p.hash,JSON.stringify(meta),Date.now())
   return id
 }
-export function revokeProjections(db:DatabaseSync,chat:string,mode:'all'|'path'|'stale'='all'){
-  const rows=db.prepare(`SELECT * FROM memory_projections WHERE state='active'
-    AND (?!='stale' OR kind!='message') AND (chat=? OR kind IN ('manual','memory') AND EXISTS
-      (SELECT 1 FROM json_each(metadata,'$.citations') WHERE json_extract(value,'$.conversationId')=?))`)
-    .all(mode,chat,chat) as unknown as Projection[]
+export function revokeProjections(db:DatabaseSync,chat:string|string[],mode:'all'|'path'|'stale'='all'){
+  // Scan citations once even when a whole project moves at once.
+  const ids=JSON.stringify(Array.isArray(chat)?chat:[chat])
+  const rows=db.prepare(`WITH targets AS (SELECT value FROM json_each(?))
+    SELECT * FROM memory_projections WHERE state='active'
+    AND (?!='stale' OR kind!='message') AND (chat IN targets OR kind IN ('manual','memory') AND EXISTS
+      (SELECT 1 FROM json_each(metadata,'$.citations') WHERE json_extract(value,'$.conversationId') IN targets))`)
+    .all(ids,mode) as unknown as Projection[]
   for(const p of rows){
     if(mode!=='all'){
       if(p.kind==='manual'||p.transferred){
@@ -318,9 +321,10 @@ export function revokeProjections(db:DatabaseSync,chat:string,mode:'all'|'path'|
     withdrawProjection(db,p)
   }
   if(mode==='all'){
-    db.prepare("UPDATE memory_sync_jobs SET state='skipped' WHERE chat=? AND kind!='withdraw' AND state IN ('pending','preview','failed','conflict')").run(chat)
+    db.prepare(`UPDATE memory_sync_jobs SET state='skipped' WHERE chat IN (SELECT value FROM json_each(?))
+      AND kind!='withdraw' AND state IN ('pending','preview','failed','conflict')`).run(ids)
     db.prepare(`UPDATE memory_sync_jobs SET metadata=json_set(metadata,'$.cancelled',json('true'))
-      WHERE chat=? AND kind!='withdraw' AND state IN ('writing','verify')`).run(chat)
+      WHERE chat IN (SELECT value FROM json_each(?)) AND kind!='withdraw' AND state IN ('writing','verify')`).run(ids)
   }
 }
 export function revokeSources(db:DatabaseSync,ids:string[]){

@@ -9,7 +9,7 @@ import { rebuildOnline } from './rebuild'
 import { ftsEnabled, resolveSource, search } from './search'
 import { ownership, recordSources, requireAccess, restricted, revokeLinks, revokeMemory } from './policy'
 import { revokeProjections,revokeSources } from './memorySync'
-import { bindings,memoryConfig } from './memoryScope'
+import { bindings,memoryConfig,removeProjectMemory } from './memoryScope'
 import { policyModel } from '../../core/memoryPolicy'
 import { hiddenMessage,lineageAllowed,shareable } from './memoryLineage'
 
@@ -116,7 +116,16 @@ export class Library {
         return projectId
       }
       const { projectId } = edit
-      check(db.prepare('SELECT 1 FROM projects WHERE id=?').get(projectId),'project')
+      const project = db.prepare('SELECT revision FROM projects WHERE id=?').get(projectId)
+      check(project,'project')
+      if (edit.op === 'delete') {
+        check(projectId !== unassigned,'project')
+        const chats = db.prepare('SELECT id FROM conversations WHERE projectId=?').all(projectId).map(r => String(r.id))
+        check(project.revision === edit.revision && chats.length === edit.chatCount,'changed')
+        this.moveChats(chats,unassigned)
+        this.removeProject(projectId,chats)
+        return unassigned
+      }
       if(edit.op==='rename'){
         check(projectId!==unassigned,'project')
         check(!db.prepare('SELECT 1 FROM projects WHERE name=? AND id!=?').get(edit.name.trim(),projectId),'duplicate')
@@ -129,19 +138,48 @@ export class Library {
       } else {
         const chats = [...new Set(edit.chats)].filter(id => ownership(db,id).projectId !== projectId)
         if (!chats.length) return projectId
-        revokeSources(db,revokeLinks(db,chats,'moved').map(row=>row.id))
-        for (const chat of chats) {
-          check(!db.prepare("SELECT 1 FROM attempts WHERE conversationId=? AND status IN ('pending','streaming')").get(chat),'busy')
-          this.bump(ownership(db,chat).projectId)
-          revokeProjections(db,chat)
-          db.prepare('UPDATE conversations SET projectId=?,epoch=epoch+1 WHERE id=?').run(projectId,chat)
-          db.prepare("UPDATE memory SET status='review',projectId=? WHERE conversationId=? AND status IN ('accepted','proposal','review')")
-            .run(projectId,chat)
-        }
+        this.moveChats(chats,projectId)
       }
       this.bump(projectId)
       return projectId
     })
+  }
+  private moveChats(chats:string[],projectId:string) {
+    if (!chats.length) return
+    const db = this.db
+    const list = JSON.stringify(chats)
+    check(!db.prepare(`SELECT 1 FROM attempts WHERE conversationId IN (SELECT value FROM json_each(?))
+      AND status IN ('pending','streaming')`).get(list),'busy')
+    revokeSources(db,revokeLinks(db,chats,'moved').map(row=>row.id))
+    revokeProjections(db,chats)
+    db.prepare(`UPDATE projects SET revision=revision+1 WHERE id IN
+      (SELECT projectId FROM conversations WHERE id IN (SELECT value FROM json_each(?)))`).run(list)
+    db.prepare('UPDATE conversations SET projectId=?,epoch=epoch+1 WHERE id IN (SELECT value FROM json_each(?))')
+      .run(projectId,list)
+    db.prepare(`UPDATE memory SET status='review',projectId=? WHERE conversationId IN (SELECT value FROM json_each(?))
+      AND status IN ('accepted','proposal','review')`).run(projectId,list)
+  }
+  private removeProject(projectId:string,chats:string[]) {
+    const db = this.db
+    const data:Organizer = JSON.parse(String(db.prepare('SELECT organizer FROM workspace').get()!.organizer))
+    const moved = new Set(chats)
+    // A previous move can leave an inactive folder link. Don't accidentally
+    // apply that folder's instructions to a different chat in Unassigned.
+    for (const [id,entry] of Object.entries(data.chats)) {
+      const scope = entry.folder && data.folders[entry.folder]?.projectId
+      if (scope && (moved.has(id) ? scope !== projectId : scope === projectId)) delete entry.folder
+    }
+    for (const folder of Object.values(data.folders)) if (folder.projectId === projectId) folder.projectId = unassigned
+    db.prepare('UPDATE workspace SET organizer=?').run(JSON.stringify(data))
+    removeProjectMemory(db,projectId)
+    db.prepare('DELETE FROM import_groups WHERE projectId=?').run(projectId)
+    db.prepare('DELETE FROM disclosures WHERE projectId=?').run(projectId)
+    db.prepare('DELETE FROM tool_policy WHERE projectId=?').run(projectId)
+    db.prepare("DELETE FROM tool_registry WHERE json_extract(data,'$.projectId')=?").run(projectId)
+    db.prepare('UPDATE hub_clients SET enabled=0,projectId=NULL,revision=revision+1 WHERE projectId=?').run(projectId)
+    db.prepare('DELETE FROM projects WHERE id=?').run(projectId)
+    // A reader elsewhere may have lost a shared source.
+    db.exec('UPDATE projects SET revision=revision+1')
   }
   bump(id:string) {
     this.db.prepare('UPDATE projects SET revision=revision+1 WHERE id=?').run(id)

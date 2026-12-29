@@ -21,7 +21,7 @@ test('desktop pairs a scoped SDK client, shares a branch, inspects an approved r
     await button(page,'Create project').click()
     await button(page,'Move 1 selected').click()
     await page.getByText('Automatically recall relevant project sources').waitFor()
-    await button(page,'Close data').click()
+    await button(page,'Close settings').click()
     await send(page,'SDK example')
     await settled(page,2)
     await button(page,'Settings').click()

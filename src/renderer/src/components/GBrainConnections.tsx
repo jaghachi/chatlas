@@ -22,7 +22,7 @@ export function SemanticFields({slug,expect,question,ask,busy,run,fixed}:{
 function Grant({config,admin,busy,projects,connection:c,integrated}:MemoryProps & {connection:ConnectionInfo}){
   const [secret,write]=useState('')
   const [question,ask]=useState(''),[slug,expect]=useState('')
-  const name=projects.find(p=>p.id===c.owner)?.name??'Personal'
+  const name=c.owner==='personal'?'Personal':projects.find(p=>p.id===c.owner)?.name??'Deleted project'
   return <article className="memory-form">
     <div className="settings-row"><strong>{labels(c)}</strong><span className="source-tag">{c.state}</span></div>
     <p>{name} · {c.endpoint}<br/>{c.auth==='oauth'?'OAuth client credentials':'Bearer token'}

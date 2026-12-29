@@ -1,5 +1,5 @@
 import { useContext, useEffect, useState } from 'react'
-import { ArrowLeft, Box, BrainCircuit, Cable, ChevronRight, Cpu, Frame, Globe2, KeyRound,
+import { ArrowLeft, Box, BrainCircuit, Cable, ChevronRight, Cpu, Database, Frame, Globe2, KeyRound,
   Monitor, Plug, RefreshCw, Server, UserRound, Wrench, X } from 'lucide-react'
 import { HostedConnections, OllamaWeb } from './HostedConnections'
 import { McpConnections } from './McpConnections'
@@ -8,6 +8,8 @@ import { ActivityContext, type ToolView } from './ToolActivity'
 import type { Pick } from './useRunPicker'
 import { RuntimeConnection } from './RuntimePicker'
 import { MemorySettings } from './MemorySettings'
+import { DataSettings } from './LibraryDialog'
+import type { PinControl } from './KnowledgePanel'
 import type { LibraryPanel } from './useLibrary'
 import { isLocal, issues, type Profile } from '../../../core/contracts'
 import type { Organization } from '../organization'
@@ -230,20 +232,20 @@ function Hosting({ workspace:w, manage }:{ workspace:Workspace; manage:()=>void 
     </section>
   </>
 }
-const tabs = { Connections: Cable, Models: Cpu, Memory: BrainCircuit, Tools: Wrench, Canvas: Frame, Hub: Server }
-type Page = keyof typeof tabs | ConnectionPage
-export function Settings({ workspace, org, close, data, tools, library, memory, run }: {
-  workspace: Workspace; org: Organization; close: () => void; data: () => void; tools?: ToolView; run: Pick
-  library: LibraryPanel; memory?: boolean
-}) {
-  const [page, setPage] = useState<Page>(tools ? 'Tools' : memory ? 'Memory' : 'Connections')
+const tabs = { Connections: Cable, Models: Cpu, Memory: BrainCircuit, Tools: Wrench, Canvas: Frame, Hub: Server, Data: Database }
+export type SettingsPage = keyof typeof tabs | ConnectionPage
+export function Settings({ workspace, org, page, setPage, tools, library, run, pins, pin }: {
+  workspace: Workspace; org: Organization; tools?: ToolView; run: Pick
+  library: LibraryPanel; page: SettingsPage; setPage: (page?: SettingsPage) => void
+} & PinControl) {
+  const close = () => setPage()
   const [view, open] = useState<ToolView>(tools ?? { tab: 'Access' })
-  const [memoryOwner, setMemoryOwner] = useState(memory ? library.active : undefined)
+  const [memoryOwner, setMemoryOwner] = useState(page === 'Memory' ? library.active : undefined)
   const [accounts, setAccounts] = useState<'settings'|'developer'>()
   const { preferences } = run
   const tab = Object.hasOwn(connectionPages, page) ? 'Connections' : page
   const detail = tab !== page
-  function navigate(next: Page, project = library.active) {
+  function navigate(next: SettingsPage, project = library.active) {
     // Keep Memory's pending choices when taking either route through Connections.
     if (next === 'GBrain' || next === 'Memory') setMemoryOwner(project)
     else if (next !== 'Connections') setMemoryOwner(undefined)
@@ -259,9 +261,9 @@ export function Settings({ workspace, org, close, data, tools, library, memory, 
         const Icon = tabs[name]
         return <button key={name} aria-pressed={tab === name} onClick={() => navigate(name)}><Icon/>{name}</button>
       })}
-      <button onClick={() => { close(); data() }}>Data</button>
     </nav>
-    {page === 'Tools' ? <ToolSettings library={library} run={run} view={view} open={open} manage={navigate} close={close}/> :
+    {page === 'Data' ? <DataSettings library={library} pins={pins} pin={pin}/> :
+      page === 'Tools' ? <ToolSettings library={library} run={run} view={view} open={open} manage={navigate} close={close}/> :
       <div className="settings-content" key={memoryOwner !== undefined ? 'memory' : page}>
         {detail && <div className="connection-back">
           <button onClick={() => navigate('Connections')}><ArrowLeft/>All connections</button>
@@ -286,11 +288,11 @@ export function Settings({ workspace, org, close, data, tools, library, memory, 
       </div>}
     {accounts && <ConnectionsDialog initial={accounts} workspace={workspace} close={() => {setAccounts(undefined); preferences.refresh()}}
       onUse={id => workspace.chooseConnection(id, true)}/>}
-    <footer><span>{workspace.issue === 'storage' ? issues.storage :
+    {page !== 'Data' && <footer><span>{workspace.issue === 'storage' ? issues.storage :
       tab === 'Memory' ? 'Done closes Settings. Approved transfers continue while Chatlas is open.' :
       tab === 'Tools' ? 'Manage accounts, services and MCP connections in Connections.' :
       tab === 'Connections' ? 'Chatlas checks saved model connections automatically without sending prompts.' :
       tab === 'Hub' ? 'Manage desktop access in Connections.' : 'Changes save automatically on this device.'}</span>
-      <button className="primary" onClick={close}>Done</button></footer>
+      <button className="primary" onClick={close}>Done</button></footer>}
   </Modal>
 }

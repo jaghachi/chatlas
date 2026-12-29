@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Search, X } from 'lucide-react'
+import { Search, Trash2, X } from 'lucide-react'
 import { issues } from '../../../core/contracts'
 import { unassigned, memoryKinds, type SearchResult, type Memory, type ProjectEdit } from '../../../core/library'
 import { ConversationTrash, RemovalReview } from './ConversationTrash'
 import type { Unsupported,RecoveryPage } from '../../../core/archives'
 import { unwrap } from '../workspace'
 import { type DataTab, type LibraryPanel } from './useLibrary'
-import { Modal } from './Controls'
 import { TransferCenter } from './TransferCenter'
 import { ExportArchive, ImportArchive } from './Archives'
 import { nameOf } from './useCanvas'
@@ -43,6 +42,8 @@ function Projects({ library:l }:Props) {
       <><div className="time-buttons">
         <input aria-label="Rename project" value={newName} onChange={e=>rename(e.target.value)} maxLength={160}/>
         <button disabled={busy||!newName.trim()||current.name===newName.trim()} onClick={()=>void change({op:'rename',projectId:active,name:newName})}>Rename project</button>
+        {w.host?.mode==='standalone' && <button className="trash-action" disabled={busy || w.saving}
+          onClick={() => l.reviewDelete(current)}><Trash2/>Delete project</button>}
       </div><div className="time-buttons">
         <label><input type="checkbox" checked={current.recall} disabled={busy}
           onChange={() => void change({ op:'settings',projectId:active,recall:!current.recall,personal:current.personal })}/>
@@ -241,18 +242,22 @@ function Archive({library:l}:Props) {
         <span>{offset+1}–{offset+page.items.length}</span><button disabled={offset+50>=page.total} onClick={()=>jump(offset+50)}>Next</button></>}
     </div>}
     {page?.items.map(row=><button className="recovery-row" key={row.id} aria-pressed={row.id===focus}
-      onClick={()=>{inspect(row.id);document.querySelector('.data-dialog .work-body')?.scrollTo({top:0})}}>
+      onClick={e=>{inspect(row.id);e.currentTarget.closest('.work-body')?.scrollTo({top:0})}}>
       <strong>{row.title} · {row.role}</strong><span>{row.provider||'Legacy import'} · {row.reason} · {row.text.slice(0,100)}</span></button>)}
   </div>
 }
 
-const tabs:DataTab[] = ['Projects','Search','Memory','Import','Transfers','Export','Archive','Trash','Delete']
-export function LibraryDialog({ library:l, ...control }:Props & PinControl) {
+const pages: Record<DataTab, string> = {
+  Projects: 'Projects', Search: 'Search', Memory: 'Memories', Import: 'Import', Transfers: 'Transfers',
+  Export: 'Export', Archive: 'Recovery', Trash: 'Trash', Delete: 'Delete'
+}
+export function DataSettings({ library:l, ...control }:Props & PinControl) {
   const { info,tab,workspace:w } = l
-  return <Modal className="work-dialog materials data-dialog" label="Projects and data" close={l.close}>
-    <header><h2>Data</h2>
-      {tabs.filter(t=>t!=='Transfers'||w.host?.mode==='standalone').map(t => <button key={t} aria-pressed={tab===t} onClick={() => l.open(t)}>{t==='Archive'?'Recovery':t}</button>)}
-      <button className="icon" aria-label="Close data" onClick={l.close}><X/></button></header>
+  return <div className="work-dialog materials data-dialog">
+    <nav aria-label="Data pages">
+      {(Object.keys(pages) as DataTab[]).map(t => (t !== 'Transfers' || w.host?.mode === 'standalone') &&
+        <button key={t} aria-pressed={tab === t} onClick={() => { if (tab !== t) l.open(t) }}>{pages[t]}</button>)}
+    </nav>
     {w.issue && <button role="alert" onClick={() => w.setIssue(null)}>{issues[w.issue]}<X/></button>}
     {info && info.active===l.active && (tab==='Projects' ? <Projects library={l}/> : tab==='Search' ? <Find library={l}/> :
       tab==='Memory' ? info.activeMemory?.provider==='disabled'?<div className="work-body">Memory is disabled. Change it in Settings → Memory.</div>:
@@ -263,5 +268,5 @@ export function LibraryDialog({ library:l, ...control }:Props & PinControl) {
       tab==='Transfers' ? <TransferCenter library={l}/> :
       tab==='Import' ? <ImportArchive key={l.review?.progress.operation} library={l}/> :
         <ExportArchive project={l.active} workspace={w}/>)}
-  </Modal>
+  </div>
 }

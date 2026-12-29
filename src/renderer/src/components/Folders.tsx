@@ -1,20 +1,23 @@
-import { useEffect,useLayoutEffect,useRef,useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect,useLayoutEffect,useMemo,useRef,useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Ellipsis, FolderClosed, FolderPlus, FoldVertical, Import, ListChecks, MessageSquare, Pin, RotateCcw, Star, Trash2, UnfoldVertical } from 'lucide-react'
 import type { Conversation, Filing, Folder } from '../../../core/contracts'
-import { filing, lineage, type Organization } from '../organization'
+import { filing, lineage, projectFolders, type Organization } from '../organization'
+import { unassigned, type Project } from '../../../core/library'
 import { Modal } from './Controls'
+import { ProjectRow, useProjectTree } from './ProjectTree'
+import type { LibraryPanel } from './useLibrary'
 
 const dragType = 'application/chatlas'
 const empty: Folder = { name: '', parent: '', color: '#6986ba', icon: '', instructions: '', notes: '', isolated: false }
 type Props = {
-  collapseKey: string
+  library: LibraryPanel
+  projectStatus: (project: Project) => ReactNode
   conversations: Conversation[]
   current: string
   open: (id: string) => void
   org: Organization
   search: string
-  importChats: () => void
-  manageTrash: () => void
+  clearSearch: () => void
 }
 
 // Keep folder headings, the active conversation and keyboard focus mounted.
@@ -50,30 +53,16 @@ function ChatRows({items,current,render}:{items:Conversation[];current:string;re
   </div>
 }
 
-function readCollapsed(key: string): string[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
-    if (Array.isArray(saved)) return saved.filter(id => typeof id === 'string')
-  } catch { /* Start with folders open if the preference is unavailable. */ }
-  return []
-}
-
-export function Folders({ collapseKey, conversations, current, open, org, search, importChats, manageTrash }: Props) {
+export function Folders({ library, projectStatus, conversations, current, open, org, search, clearSearch }: Props) {
   const { data, save } = org
   const { folders, chats } = data
-  const [collapsed, fold] = useState(() => readCollapsed(collapseKey))
-  const closed = new Set(collapsed)
-  useLayoutEffect(() => {
-    const ids = collapsed.filter(id => Object.hasOwn(folders, id))
-    try {
-      if (ids.length) localStorage.setItem(collapseKey, JSON.stringify(ids))
-      else localStorage.removeItem(collapseKey)
-    } catch { /* Keep the current view if storage is unavailable. */ }
-  }, [collapseKey, collapsed, folders])
-  const [edit, setEdit] = useState<{ id: string; folder: Folder }>()
+  const { active } = library
+  const tree = useProjectTree(library, current)
+  const [edit, setEdit] = useState<{ id: string; folder: Folder; scope: string }>()
   const [picked, select] = useState(() => new Set<string>())
   const anchor = useRef<string | undefined>(undefined)
   const [multi, setMulti] = useState(false)
+  const [selectionProject, setSelectionProject] = useState(active)
   const [manage, setManage] = useState<string[]>([])
   const [discard, setDiscard] = useState<string[]>([])
   const [view, setView] = useState('Chats')
@@ -88,19 +77,32 @@ export function Folders({ collapseKey, conversations, current, open, org, search
     return ()=>window.removeEventListener('chatlas:organizer',reset)
   },[])
   const query = search.trim().toLowerCase()
-  const scope=conversations[0]?.projectId
-  const entries = Object.entries(folders).filter(([,f])=>!f.projectId||f.projectId===scope)
-    .sort((a,b) => a[1].name.localeCompare(b[1].name))
-  const allCollapsed = entries.every(([id]) => closed.has(id))
-  const folderAction = allCollapsed ? 'Expand all' : 'Collapse all'
+  const flat = !!query || view !== 'Chats'
+  const byId = useMemo(() => new Map(conversations.map(c => [c.id,c])), [conversations])
+  const projectOf = (id: string) => byId.get(id)?.projectId ?? unassigned
+  const entries = useMemo(() => projectFolders(data,conversations,active), [data,conversations,active])
+  const entriesFor = (scope: string) => entries.get(scope) ?? []
+  function newFolder(scope: string) {
+    setEdit({ id: '', folder: { ...empty, projectId:scope }, scope })
+  }
+  function showProject(scope: string) {
+    clearSearch()
+    setView('Chats')
+    tree.reveal(scope)
+  }
+  function revealFolder(scope: string, folder: string) {
+    const path = lineage(data, folder)
+    tree.fold(scope, tree.closed(scope).filter(id => !path.includes(id)))
+  }
   const folderPath = (id: string) => lineage(data, id).map(key => folders[key]!.name).join(' / ')
-  const rows = conversations.filter(c => {
+  const rows = useMemo(() => conversations.filter(c => {
     const info = filing(data, c)
     const visible = inTrash ? info.state === 'trash' : view === 'Archived' ? info.state === 'archive' :
       !info.state && (view !== 'Favorites' || info.favorite)
     return visible && (!query||[c.title, info.tags, c.importedProject, folderPath(info.folder ?? '')].join(' ').toLowerCase().includes(query))
   }).sort((a,b) => Number(!!chats[b.id]?.pinned) - Number(!!chats[a.id]?.pinned) ||
-    (chats[a.id]?.pinned && chats[b.id]?.pinned ? (chats[b.id]?.pinnedAt??0)-(chats[a.id]?.pinnedAt??0):0))
+    (chats[a.id]?.pinned && chats[b.id]?.pinned ? (chats[b.id]?.pinnedAt??0)-(chats[a.id]?.pinnedAt??0):0)), [conversations, data, view, query])
+  const groups = useMemo(() => Map.groupBy(rows,c => c.projectId ?? unassigned), [rows])
 
   async function apply(ids: string[], patch: Filing) {
     const next = { ...chats }
@@ -114,49 +116,54 @@ export function Folders({ collapseKey, conversations, current, open, org, search
       clearSelection()
       setDiscard([])
       setMulti(false)
-      if (patch.folder) {
-        const path = lineage(data, patch.folder)
-        fold(old => old.filter(id => !path.includes(id)))
-      }
+      if (patch.folder) revealFolder(projectOf(ids[0]!), patch.folder)
     }
   }
-  function drop(folder: string) {
+  function drop(scope: string, folder: string) {
     return {
       onDragOver: (e: DragEvent) => { if (e.dataTransfer.types.includes(dragType)) e.preventDefault() },
       onDrop: (e: DragEvent) => {
         e.preventDefault()
         e.stopPropagation()
-        const id = e.dataTransfer.getData(dragType)
-        if (Object.hasOwn(folders, id) && !lineage(data, folder).includes(id)) {
+        const [source,id] = e.dataTransfer.getData(dragType).split('/')
+        // A filing change must never move a chat across permission boundaries.
+        if (source !== scope || !id) return
+        if (entriesFor(scope).some(([key]) => key === id) && !lineage(data, folder).includes(id)) {
           void save({ chats, folders: { ...folders, [id]: { ...folders[id]!, parent: folder } } })
-        } else if (conversations.some(c => c.id === id)) void apply(picked.has(id) ? selection : [id], { folder, state: '' })
+            .then(saved => { if (saved) revealFolder(scope,folder) })
+        } else if (byId.has(id) && projectOf(id) === scope) void apply(picked.has(id) ? selection : [id], { folder, state: '' })
       }
     }
   }
   function pick(id: string, e: Pick<MouseEvent,'shiftKey'|'ctrlKey'|'metaKey'>) {
     setMulti(true)
+    const scope = projectOf(id)
+    setSelectionProject(scope)
+    const order = orders.get(scope) ?? []
     const from = order.indexOf(anchor.current ?? current)
     if (e.shiftKey && from >= 0) {
       const to = order.indexOf(id)
       const range = order.slice(Math.min(from,to), Math.max(from,to)+1)
-      select(new Set(e.ctrlKey || e.metaKey ? [...selection,...range] : range))
+      select(new Set((e.ctrlKey || e.metaKey) && scope === selectionScope ? [...selection,...range] : range))
     } else {
       anchor.current = id
-      const next = new Set(selection)
+      const next = new Set(scope === selectionScope ? selection : [])
       if (next.has(id)) next.delete(id)
       else next.add(id)
       select(next)
     }
   }
-  function selectAll() {
+  function selectAll(scope: string) {
     setMulti(true)
+    setSelectionProject(scope)
+    const order = orders.get(scope) ?? []
     anchor.current = order[0]
     select(new Set(order))
   }
   function shortcuts(e: KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
       e.preventDefault()
-      selectAll()
+      selectAll((e.target as HTMLElement).closest<HTMLElement>('[data-project]')?.dataset.project ?? selectionScope)
     } else if (multi && e.key === 'Escape') {
       clearSelection()
       setMulti(false)
@@ -167,7 +174,7 @@ export function Folders({ collapseKey, conversations, current, open, org, search
   }
   function chatRow(c: Conversation) {
     const info = filing(data, c)
-    return <div className="file-row" key={c.id} data-selected={picked.has(c.id)} draggable onDragStart={e => e.dataTransfer.setData(dragType, c.id)}>
+    return <div className="file-row" key={c.id} data-selected={picked.has(c.id)} draggable onDragStart={e => e.dataTransfer.setData(dragType, projectOf(c.id) + '/' + c.id)}>
       {multi && <input type="checkbox" aria-label={'Select ' + c.title} checked={picked.has(c.id)}
         onChange={e => pick(c.id,e.nativeEvent as MouseEvent)}/>}
       <button aria-current={c.id === current ? 'page' : undefined} title={[c.title, info.tags, c.importedProject].filter(Boolean).join(' · ')}
@@ -182,36 +189,58 @@ export function Folders({ collapseKey, conversations, current, open, org, search
       <button className="icon" aria-label={'Organize ' + c.title} onClick={() => setManage(picked.has(c.id) ? selection : [c.id])}><Ellipsis/></button>
     </div>
   }
-  const grouped = new Map<string, Conversation[]>()
-  // Capture the actual display order before virtualization. Collapsed children
-  // are never visited, while offscreen rows still participate in a range.
-  const order: string[] = []
-  function chatList(items:Conversation[]=[]) {
-    for (const chat of items) order.push(chat.id)
-    if(rows.length<=200)return items.map(chatRow)
-    const chunks=[]
-    for(let i=0;i<items.length;i+=24)
-      chunks.push(<ChatRows key={items[i]!.id} items={items.slice(i,i+24)} current={current} render={chatRow}/>)
-    return chunks
-  }
-  for (const c of rows) {
-    const key = filing(data,c).folder ?? ''
-    if (!grouped.has(key)) grouped.set(key, [])
-    grouped.get(key)!.push(c)
-  }
-  function tree(parent: string): React.ReactNode {
-    return entries.filter(([,f]) => f.parent === parent).map(([id, f]) => {
-      const shut = closed.has(id)
-      return <div key={id}>
-        <div className="file-row" {...drop(id)} draggable onDragStart={e => e.dataTransfer.setData(dragType, id)}>
-          <button aria-expanded={!shut} title={folderPath(id)} onClick={() => fold(shut ? collapsed.filter(k => k !== id) : [...collapsed,id])}>
-            {shut ? <ChevronRight/> : <ChevronDown/>}{f.icon || <FolderClosed color={f.color}/>}<span>{f.name}</span>
-          </button>
-          <button className="icon" aria-label={'Edit ' + f.name} onClick={() => setEdit({ id, folder: f })}><Ellipsis/></button>
+  // Construct each project's keyboard order before virtualizing its chat rows.
+  // Collapsed branches never participate in a range or a bulk action.
+  const orders = new Map<string,string[]>()
+  function contents(scope: string, items: Conversation[]) {
+    const order: string[] = []
+    orders.set(scope,order)
+    function chatList(list: Conversation[] = []) {
+      for (const chat of list) order.push(chat.id)
+      if (rows.length <= 200) return list.map(chatRow)
+      const chunks = []
+      for (let i=0; i<list.length; i+=24)
+        chunks.push(<ChatRows key={list[i]!.id} items={list.slice(i,i+24)} current={current} render={chatRow}/>)
+      return chunks
+    }
+    if (flat) return chatList(items)
+    const grouped = Map.groupBy(items,c => filing(data,c).folder ?? '')
+    const scoped = entriesFor(scope)
+    const children = Map.groupBy(scoped,([,f]) => f.parent)
+    const closed = new Set(tree.closed(scope))
+    const allCollapsed = scoped.every(([id]) => closed.has(id))
+    const folderAction = allCollapsed ? 'Expand all' : 'Collapse all'
+    function branch(parent: string): ReactNode {
+      return children.get(parent)?.map(([id, f]) => {
+        const shut = closed.has(id)
+        return <div key={id}>
+          <div className="file-row" {...drop(scope,id)} draggable onDragStart={e => e.dataTransfer.setData(dragType, scope + '/' + id)}>
+            <button aria-expanded={!shut} title={folderPath(id)} onClick={() => {
+              tree.fold(scope,shut ? [...closed].filter(k => k !== id) : [...closed,id])
+            }}>
+              {shut ? <ChevronRight/> : <ChevronDown/>}{f.icon || <FolderClosed color={f.color}/>}<span>{f.name}</span>
+            </button>
+            <button className="icon" aria-label={'Edit ' + f.name} onClick={() => setEdit({ id, folder: f, scope })}><Ellipsis/></button>
+          </div>
+          {!shut && <div className="children">{branch(id)}{chatList(grouped.get(id))}</div>}
         </div>
-        {!shut && <div className="children">{tree(id)}{chatList(grouped.get(id))}</div>}
-      </div>
-    })
+      })
+    }
+    return <>
+      {scoped.length > 0 && <div>
+        <div className="folder-heading">
+          <h2>Folders</h2>
+          <button aria-label={folderAction + ' folders'} title={folderAction + ' folders'}
+            onClick={() => tree.fold(scope,allCollapsed ? [] : scoped.map(([id]) => id))}>
+            {allCollapsed ? <UnfoldVertical/> : <FoldVertical/>}<span>{folderAction}</span>
+          </button>
+        </div>
+        {branch('')}
+      </div>}
+      {(!tree.multiple || !!scoped.length) && <h2 {...drop(scope,'')}>Unfiled chats</h2>}
+      {chatList(grouped.get(''))}
+      {tree.multiple && !items.length && !scoped.length && <p>No chats yet</p>}
+    </>
   }
   async function saveFolder(remove = false) {
     if (!edit) return
@@ -224,46 +253,70 @@ export function Folders({ collapseKey, conversations, current, open, org, search
       for (const [key, f] of Object.entries(next)) if (f.parent === id) next[key] = { ...f, parent }
       for (const [key, c] of Object.entries(moved)) if (c.folder === id) moved[key] = { ...c, folder: parent }
     } else next[id || crypto.randomUUID()] = { ...folder, name: folder.name.trim() }
-    if (await save({ folders: next, chats: moved })) setEdit(undefined)
+    if (await save({ folders: next, chats: moved })) {
+      if (!remove) {
+        showProject(edit.scope)
+        revealFolder(edit.scope,folder.parent)
+      }
+      setEdit(undefined)
+    }
   }
   const field = (change: Partial<Folder>) => edit && setEdit({ ...edit, folder: { ...edit.folder, ...change } })
   const item = chats[manage[0] ?? ''] ?? {}
-  const flat = query || view !== 'Chats'
-  const list = flat ? chatList(rows) : <>
-    {entries.length > 0 && <div>
-      <div className="folder-heading">
-        <h2>Folders</h2>
-        <button aria-label={folderAction + ' folders'} title={folderAction + ' folders'}
-          onClick={() => fold(allCollapsed ? [] : entries.map(([id]) => id))}>
-          {allCollapsed ? <UnfoldVertical/> : <FoldVertical/>}{folderAction}
-        </button>
+  const projectAction = tree.allClosed ? 'Expand all' : 'Collapse all'
+  const list = !tree.multiple ? contents(active,groups.get(active) ?? []) : <section className="sidebar-projects" aria-label="Projects">
+    <div className="folder-heading project-heading">
+      <h2>Projects</h2>
+      <button aria-label={projectAction + ' projects'} title={projectAction + ' projects'} disabled={!tree.shown.length} onClick={tree.toggleAll}>
+        {tree.allClosed ? <UnfoldVertical/> : <FoldVertical/>}<span>{projectAction}</span>
+      </button>
+      {tree.projects.length > 9 && <input type="search" aria-label="Filter projects" placeholder="Filter projects"
+        value={tree.filter} onChange={e => tree.setFilter(e.target.value)} onKeyDown={e => e.stopPropagation()}/>}
+    </div>
+    {tree.shown.map(p => {
+      const expanded = tree.expanded.includes(p.id)
+      const items = groups.get(p.id) ?? []
+      return <div key={p.id} data-project={p.id}>
+        <ProjectRow library={library} project={p} expanded={expanded} count={items.length} status={projectStatus(p)}
+          toggle={() => tree.toggle(p.id)} newFolder={() => newFolder(p.id)}
+          create={() => { showProject(p.id); void library.workspace.open(undefined,p.id) }}/>
+        {expanded && <div className="children project-contents">
+          {contents(p.id,items)}
+          {flat && !items.length && <p>{inTrash && !query ? 'Trash is empty' : 'No matches'}</p>}
+        </div>}
       </div>
-      {tree('')}
-    </div>}
-    <h2 {...drop('')}>Unfiled chats</h2>
-    {chatList(grouped.get(''))}
-  </>
+    })}
+    {!tree.shown.length && <p>No matching projects</p>}
+  </section>
+  const selectionScope = orders.get(selectionProject)?.length ? selectionProject :
+    [...orders].find(([,ids]) => ids.length)?.[0] ?? active
+  const order = orders.get(selectionScope) ?? []
   const selection = picked.size ? order.filter(id => picked.has(id)) : []
   const all = !!order.length && selection.length === order.length
   // A folder may be closed or a selected chat restored in the Trash dialog.
   useLayoutEffect(() => {
     if (selection.length !== picked.size) select(new Set(selection))
     if (anchor.current && !order.includes(anchor.current)) anchor.current = undefined
-  }, [selection.length,picked.size,collapsed,chats])
-  useLayoutEffect(clearSelection, [view, search])
+  }, [selection.length,picked.size,tree.expanded,chats])
+  useLayoutEffect(clearSelection, [view, search, tree.filter])
+  useLayoutEffect(() => {
+    setSelectionProject(active)
+    clearSelection()
+    setMulti(false)
+  }, [active])
   return <>
     <div className="file-tools" onKeyDown={shortcuts}>
       <select aria-label="Conversation filter" value={view} onChange={e => setView(e.target.value)}>
         {['Chats','Favorites','Archived','Trash'].map(v => <option key={v}>{v}</option>)}
       </select>
-      <button className="icon" title="New folder" aria-label="New folder" onClick={() => setEdit({ id: '', folder: empty })}><FolderPlus/></button>
+      <button className="icon" title="New folder" aria-label="New folder" onClick={() => newFolder(active)}><FolderPlus/></button>
       <button className="icon" title="Select chats · Ctrl/⌘-click to toggle, Shift-click for a range" aria-label="Select chats" aria-pressed={multi}
         onClick={() => { setMulti(!multi); clearSelection() }}><ListChecks/></button>
-      <button className="icon" title="Import a ZIP, extracted folder or JSON" aria-label="Import conversations" onClick={importChats}><Import/></button>
+      <button className="icon" title="Import a ZIP, extracted folder or JSON" aria-label="Import conversations" onClick={() => library.open('Import')}><Import/></button>
     </div>
     {multi && <div className="chat-selection" onKeyDown={shortcuts}>
-      <button disabled={!order.length} onClick={all ? clearSelection : selectAll}
-        title={all ? 'Clear selection' : 'Select all chats in this list, including offscreen rows (Ctrl/⌘+A)'}>
+      <button disabled={!order.length} onClick={all ? clearSelection : () => selectAll(selectionScope)}
+        title={all ? 'Clear selection' : 'Select all visible chats in ' + tree.projects.find(p => p.id===selectionScope)?.name + ' (Ctrl/⌘+A)'}>
         {all ? 'Clear all' : 'Select all'}
       </button>
       <span aria-live="polite">{selection.length.toLocaleString()} selected</span>
@@ -275,9 +328,9 @@ export function Folders({ collapseKey, conversations, current, open, org, search
         {inTrash ? <RotateCcw/> : <Trash2/>}
       </button>
     </div>}
-    <nav key={view} aria-label="Chat list" onKeyDown={shortcuts}>
+    <nav key={view} ref={tree.nav} aria-label="Chat list" onKeyDown={shortcuts}>
       {list}
-      {!rows.length && <p>{inTrash && !query ? 'Trash is empty' : 'No matches'}</p>}
+      {!tree.multiple && !rows.length && <p>{inTrash && !query ? 'Trash is empty' : 'No matches'}</p>}
     </nav>
     {!!discard.length && <Modal className="organize" label="Move selected chats to Trash" close={() => setDiscard([])}>
       <header><h2>Move {discard.length.toLocaleString()} {discard.length === 1 ? 'chat' : 'chats'} to Trash?</h2></header>
@@ -293,7 +346,7 @@ export function Folders({ collapseKey, conversations, current, open, org, search
         <label>Name<input autoFocus maxLength={100} value={edit.folder.name} onChange={e => field({ name: e.target.value })}/></label>
         <label>Parent folder<select value={edit.folder.parent} onChange={e => field({ parent: e.target.value })}>
           <option value="">Top level</option>
-          {entries.filter(([id]) => !lineage(data,id).includes(edit.id)).map(([id]) => <option key={id} value={id}>{folderPath(id)}</option>)}
+          {entriesFor(edit.scope).filter(([id]) => !lineage(data,id).includes(edit.id)).map(([id]) => <option key={id} value={id}>{folderPath(id)}</option>)}
         </select></label>
         <label>Folder color<input type="color" value={edit.folder.color} onChange={e => field({ color: e.target.value })}/></label>
         <label>Custom icon<input placeholder="Optional emoji" maxLength={5} value={edit.folder.icon} onChange={e => field({ icon: e.target.value })}/></label>
@@ -322,11 +375,11 @@ export function Folders({ collapseKey, conversations, current, open, org, search
         {manage.length === 1 && <strong>{conversations.find(c => c.id === manage[0])?.title}</strong>}
         <p>Restore to Chats to open {manage.length === 1 ? 'this conversation' : 'these conversations'}.</p>
         <button disabled={org.saving} onClick={() => void apply(manage, { state: '' })}>Restore</button>
-        <button onClick={() => { setManage([]); manageTrash() }}>Manage Trash</button>
+        {projectOf(manage[0]!) === active && <button onClick={() => { setManage([]); library.open('Trash') }}>Manage Trash</button>}
       </div> : <div className="fields">
         <label>Move to<select value="" onChange={e => void apply(manage, { folder: e.target.value === 'root' ? '' : e.target.value, state: '' })}>
           <option disabled value="">Choose folder</option><option value="root">Unfiled chats</option>
-          {entries.map(([id]) => <option key={id} value={id}>{folderPath(id)}</option>)}
+          {entriesFor(projectOf(manage[0]!)).map(([id]) => <option key={id} value={id}>{folderPath(id)}</option>)}
         </select></label>
         <button onClick={() => void apply(manage, { favorite: !item.favorite })}>{item.favorite ? 'Remove from favorites' : 'Add to favorites'}</button>
         <button onClick={() => void apply(manage, { pinned: !item.pinned })}>{item.pinned ? 'Unpin' : 'Pin'}</button>

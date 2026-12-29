@@ -36,7 +36,7 @@ On first launch, choose a default connection. **ChatGPT OAuth** is preselected. 
 | **Connections** | Set the default chat connection. Manage model accounts, local servers, Codex, GBrain sources, Ollama web, hosted tools, MCP servers and clients, and desktop access to the hub. |
 | **Models** | Pick a connection, refresh its models and choose a preferred model. Check the context window and set instructions, output limit, reasoning effort and sampling options where supported. The composer’s model settings let you override generation defaults for a folder, chat or branch. |
 | **Canvas** | Set node width, automatic height limit, starting zoom, branch spacing and minimap width. Existing manual sizes and saved views take priority. |
-| **Data** | Review projects, import or export selected history, search and manage memory. |
+| **Data** | Use the second row to manage projects, search, review saved memories, import or export history, track transfers, or open Recovery and Trash. Sidebar shortcuts open the same pages in Settings. |
 | **Memory** | Choose [Native or GBrain memory](docs/chatlas/MEMORY.md), select saved sources, configure sharing and preview transfers. |
 | **Tools** | Select tool services and saved MCP servers, grant [per-project access](docs/chatlas/TOOLS.md), review approvals and inspect activity. |
 | **Hub** | Check the local owner, desktop authorization and handoff instructions. |
@@ -146,13 +146,15 @@ For an interactive page, open **Browser panel → Use on this node**. A guest se
 
 Use **Toggle conversations** to open or close the sidebar. Drag its right edge to resize it. Chatlas remembers the width and whether you left the sidebar open or closed on this device. Double-click the divider to restore automatic sizing. With the divider focused, use the left and right arrow keys to resize or press Enter to reset.
 
-Open **Projects** in the sidebar to switch between named projects. Each has its own chats and folders. When a [GBrain import review](docs/chatlas/imports/README.md#optional-gbrain-transfer) is pending, select a project's status icon to review its source or transfer. You can open local chats even if setup failed.
+Click a project in the sidebar to expand or collapse it. You can keep several projects open while you work in one chat. Select a chat to open it, or click **+** beside a project to start a conversation there. When a [GBrain import review](docs/chatlas/imports/README.md#optional-gbrain-transfer) is pending, select a project's status icon to review its source or transfer. You can open local chats even if setup failed.
 
-Choose **Collapse all** beside **Folders** to close every folder and subfolder in the current project. Choose **Expand all** to open them again. Chatlas remembers which folders you leave open for each project on this device.
+Choose **… → New folder** beside a project and select a **Parent folder** to nest it. **Collapse all** beside **Projects** closes every project. The same control beside **Folders** closes the folders and subfolders in that project. **Expand all** opens them again. Chatlas remembers which projects and folders you leave open on this device.
 
-Use **New folder** in the sidebar to group chats. Drag a conversation into a folder, or open its **Organize** menu to move it, add tags, mark it as a favorite, pin it in the sidebar, archive it or move it to Trash. The **Chats** filter changes the sidebar list. The canvas shows one conversation and its branches. A sidebar pin affects ordering. A message pin changes what goes to the model.
+To delete a named project, choose **… → Delete project** beside its name or go to **Settings → Data → Projects**. Confirming permanently removes project settings and access grants. Chats and subfolders move to **Unassigned**. Archived chats stay archived and chats in Trash stay there. You can’t delete **Unassigned**.
 
-Use **Select chats** or Ctrl-click (⌘-click on Mac) to toggle individual chats. Shift-click selects a range in list order. Hold Ctrl or ⌘ with Shift to add another range. **Select all** or Ctrl/⌘+A with the chat list focused includes offscreen results and skips collapsed folders. Search results include all matching chats in the current project and filter. Press Delete or click the trash icon and confirm to move the selection to Trash. Escape exits selection mode.
+Drag a conversation into a folder, or open its **Organize** menu to move it, add tags, mark it as a favorite, pin it in the sidebar, archive it or move it to Trash. The **Chats** filter changes the sidebar list. The canvas shows one conversation and its branches. A sidebar pin affects ordering. A message pin changes what goes to the model.
+
+Use **Select chats** or Ctrl-click (⌘-click on Mac) to toggle individual chats within one project. Shift-click selects a range in list order. Hold Ctrl or ⌘ with Shift to add another range. **Select all** or Ctrl/⌘+A with the chat list focused includes offscreen results and skips collapsed folders. Search shows matching chats in each expanded project. Press Delete or click the trash icon and confirm to move the selection to Trash. Escape exits selection mode.
 
 Open **Trash** in the sidebar or **Settings → Data → Trash** to see the current project’s deleted conversations. Choose **Restore** to return one to Chats, or **Delete permanently** to remove one. **Empty Trash** asks you to confirm the total across all pages in that project. It leaves archived chats and other projects alone. Restore a conversation before opening it again.
 

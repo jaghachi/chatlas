@@ -8,6 +8,7 @@ export interface Project { id:string; name:string; revision:number; recall:boole
 export const projectEdit = z.discriminatedUnion('op', [
   z.strictObject({ op:z.literal('create'), name:titleText }),
   z.strictObject({ op:z.literal('rename'), projectId:uid, name:titleText }),
+  z.strictObject({ op:z.literal('delete'), projectId:uid, revision:revisionNo, chatCount:revisionNo, confirmed:z.literal(true) }),
   z.strictObject({ op:z.literal('move'), projectId:uid, chats:z.array(uid).min(1).max(10000) }),
   z.strictObject({ op:z.literal('settings'), projectId:uid, recall:z.boolean(), personal:z.boolean() }),
   z.strictObject({ op:z.literal('main'), conversationId:uid, tip:uid.nullable() })

@@ -1,4 +1,4 @@
-.preferences:has(.mp-map) {width:min(96vw,1350px);max-height:min(94vh,960px)}
+.preferences:has(.mp-map) {width:min(96vw,1350px);height:auto;max-height:min(94vh,960px)}
 .memory-settings:has(.mp-map) {gap:10px}
 .mp-map {display:grid;gap:10px;min-width:0;grid-template-columns:minmax(0,1fr)}
 .mp-body {display:grid;grid-template-columns:minmax(0,1fr) 270px;border:var(--line);border-radius:13px;overflow:hidden;

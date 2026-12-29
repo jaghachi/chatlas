@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { check } from '../../core/errors'
 import { defaults, memoryBinding, memoryDefaults, type MemoryBinding } from '../../core/memory'
 import { unassigned, type Project } from '../../core/library'
 import { policyModel } from '../../core/memoryPolicy'
@@ -28,7 +29,8 @@ export function memoryConfig(db:DatabaseSync) {
 // A connection is never inferred from a name, an edge, or a sibling grant.
 export function bindings(db:DatabaseSync,project:string,projectOnly=false,editor=false) {
   const config=memoryConfig(db),model=policyModel(config)
-  const node=model.nodes.get(project)!
+  const node=model.nodes.get(project)
+  check(node,'project')
   const allowed=model.read(project,projectOnly,editor)
   const ids=allowed.flatMap(d=>d.connection?[d.connection]:[])
   const personal=allowed.find(d=>d.to===unassigned)
@@ -54,4 +56,33 @@ export function importAuthority(db:DatabaseSync,project:string,connection:string
 }
 export function allowedSources(db:DatabaseSync,project:string,projectOnly=false,editor=false){
   return bindings(db,project,projectOnly,editor).ids
+}
+
+export function removeProjectMemory(db:DatabaseSync,project:string) {
+  // Keep history and the original destination for withdrawals. Never turn a
+  // deleted project's credentials or transfer jobs into a Personal grant.
+  check(!db.prepare(`SELECT 1 FROM memory_sync_jobs WHERE project=? AND kind!='withdraw'
+    AND state IN ('writing','verify')`).get(project),'memoryPending')
+  const {provider,rule}=bindings(db,project)
+  if(provider==='gbrain')db.prepare(`UPDATE memory_sync_jobs SET metadata=json_set(metadata,'$.privacy',json('true'))
+    WHERE project=? AND kind='withdraw' AND state IN ('pending','writing','verify','failed','conflict')
+    AND connection IN (?,?) AND NOT coalesce(json_extract(metadata,'$.incoming'),0)`)
+    .run(project,rule.connection,rule.personal)
+  db.prepare("DELETE FROM memory_sync_runs WHERE project=? AND state IN ('building','preview')").run(project)
+  db.prepare("UPDATE memory_sync_runs SET state='cancelled' WHERE project=? AND state IN ('running','paused')").run(project)
+  // Older revisions can still point here even after their chat moved elsewhere.
+  db.prepare(`UPDATE memory SET projectId=(SELECT projectId FROM conversations WHERE id=memory.conversationId)
+    WHERE projectId=?`).run(project)
+  db.prepare('DELETE FROM memory_layout WHERE id=?').run(project)
+  db.prepare('DELETE FROM memory_bindings WHERE scope=?').run(project)
+  const sources=new Set(db.prepare('SELECT id FROM memory_connections WHERE owner=?').all(project).map(c=>c.id))
+  const update=db.prepare('UPDATE memory_bindings SET data=?,revision=revision+1 WHERE scope=?')
+  for(const row of db.prepare('SELECT scope,data FROM memory_bindings').all()){
+    // The lists in a binding contain project IDs, except for legacy shared
+    // connections. Scalar settings (including the workspace server) stay put.
+    const data=JSON.parse(String(row.data),(key,value)=>Array.isArray(value)
+      ?value.filter(id=>key==='shared'?!sources.has(id):id!==project):value)
+    const next=JSON.stringify(data)
+    if(next!==row.data)update.run(next,row.scope!)
+  }
 }

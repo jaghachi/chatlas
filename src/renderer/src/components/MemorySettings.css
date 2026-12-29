@@ -30,7 +30,6 @@
 .memory-settings .discovery dt { text-transform:capitalize; }
 @media (max-width:580px) { .memory-settings .tuning-grid { grid-template-columns:minmax(0,1fr); } }
 
-.preferences:has(.mp-preferences) {width:min(94vw,1000px)}
 .mp-preferences {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}
 .mp-card,.mp-project {border:var(--line);border-radius:13px;padding:18px}
 .mp-project>.mp-card {padding:14px 0 0;border:none;border-top:var(--line);border-radius:0}

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useState } from 'react'
-import { isLocal, type Message,type TurnRequest,type Conversation, type Filing, type Issue, type Organizer, type Tuning } from '../../core/contracts'
+import { isLocal, type Message,type TurnRequest,type Conversation, type Filing, type Folder, type Issue, type Organizer, type Tuning } from '../../core/contracts'
+import { unassigned } from '../../core/library'
 import { inputBudget, minimumInput, modelBudget, reasoningState, validTuning } from '../../core/capabilities'
 import type { Workspace } from './workspace'
 
@@ -24,6 +25,39 @@ export function lineage(data: Organizer, id = '') {
   while (id && data.folders[id] && !result.includes(id)) {
     result.unshift(id)
     id = data.folders[id]!.parent
+  }
+  return result
+}
+
+// Older folders have no project ID. Show them along the paths that use them,
+// without duplicating every empty folder under every expanded project.
+export function projectFolders(data: Organizer, conversations: Conversation[], active: string) {
+  const entries = Object.entries(data.folders).sort((a,b) => a[1].name.localeCompare(b[1].name))
+  const owners = new Map<string, Set<string>>()
+  function include(id: string, scope: string) {
+    while (id && data.folders[id] && !owners.get(id)?.has(scope)) {
+      const folder = data.folders[id]!
+      if (folder.projectId && folder.projectId !== scope) break
+      if (!owners.has(id)) owners.set(id,new Set())
+      owners.get(id)!.add(scope)
+      id = folder.parent
+    }
+  }
+  for (const [id,f] of entries) if (f.projectId) include(id,f.projectId)
+  if (entries.some(([,f]) => !f.projectId)) {
+    for (const c of conversations) {
+      const id = data.chats[c.id]?.folder
+      if (id) include(id,c.projectId ?? unassigned)
+    }
+  }
+  const result = new Map<string,[string,Folder][]>()
+  for (const entry of entries) {
+    const [id,f] = entry
+    const owner = owners.has(id) ? id : lineage(data,f.parent).reverse().find(key => owners.has(key))
+    for (const scope of owners.get(owner ?? '') ?? [active]) {
+      if (!result.has(scope)) result.set(scope,[])
+      result.get(scope)!.push(entry)
+    }
   }
   return result
 }

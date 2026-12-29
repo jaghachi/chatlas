@@ -3,6 +3,8 @@ import test, { type TestContext } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { cite, unassigned } from '../src/core/library'
+import { defaults, inherited, initialPolicy } from '../src/core/memory'
+import { memoryConfig } from '../src/main/storage/memoryScope'
 import { refOf } from '../src/core/graph'
 import { search } from '../src/main/storage/search'
 import { Connections, type Provider } from '../src/core/connections'
@@ -88,6 +90,81 @@ test('P2-03 memory corrections preserve transcripts, forgetting suppresses deriv
   next.library.rebuild()
   assert.equal(next.library.search({ projectId:a,query:'Original' }).matches.length,0)
   assert.throws(() => next.read(id),{ issue:'history' })
+})
+
+test('Deleting a project keeps all chats and nested folders, and retires its permissions and import routes', t => {
+  const { id,store,lib,a,b,move,add,remember,reopen } = setup(t)
+  const db = lib.db
+  move(id,a)
+  add(id,'Preserved transcript')
+  const first = remember('First draft')
+  lib.memory({ op:'correct',id:first.id,revision:1,conversationId:id,scope:'project',kind:'decision',
+    text:'Reviewed draft',accepted:true,sources:[] })
+  const archive = store.create(a), trash = store.create(a), other = store.create(b)
+  store.activate(id)
+  const parent = randomUUID(), child = randomUUID(), foreign = randomUUID()
+  const folder = { name:'Notes',parent:'',color:'#6986ba',icon:'',instructions:'Stay scoped',notes:'',isolated:false }
+  store.organize({ folders:{
+    [parent]:{ ...folder,projectId:a }, [child]:{ ...folder,projectId:a,parent }, [foreign]:{ ...folder,projectId:b }
+  },chats:{
+    [id]:{ folder:child,pinned:true,tags:'keep' }, [archive]:{state:'archive'}, [trash]:{state:'trash'},
+    [other]:{folder:foreign}
+  } })
+  db.prepare("INSERT INTO import_groups VALUES('test','source',?,NULL,'project')").run(a)
+  db.prepare('INSERT INTO tool_policy VALUES(?,1,1)').run(a)
+  db.prepare("INSERT INTO tool_registry VALUES('client','example',?)").run(JSON.stringify({projectId:a}))
+  db.prepare("INSERT INTO hub_clients(id,publicKey,role,projectId,expires) VALUES('viewer','test','observer',?,0)").run(a)
+  const binding = db.prepare('INSERT INTO memory_bindings VALUES(?,?,1,0)')
+  binding.run(a,JSON.stringify(inherited))
+  binding.run(b,JSON.stringify({ ...inherited,requested:[a],granted:[a],visibility:{global:false,projects:'selected',selected:[a]} }))
+  binding.run('workspace',JSON.stringify({ ...defaults,policy:{ ...initialPolicy,globalSources:[a,b],members:[a,b] } }))
+  const revision = lib.projects().find(p => p.id===a)!.revision
+  assert.equal(lib.change({ op:'delete',projectId:a,revision,chatCount:3,confirmed:true }),unassigned)
+  const next = reopen()
+  assert.equal(next.list().currentId,id)
+  assert.equal(next.read(id).messages.at(-1)?.text,'Preserved transcript')
+  assert.equal(next.library.info(id).active,unassigned)
+  assert.equal(next.library.info(id).memories[0]?.status,'review')
+  assert.deepEqual(next.library.previewTrash(unassigned).ids,[trash])
+  assert.equal(next.organizer().chats[archive]?.state,'archive')
+  assert.equal(next.organizer().folders[child]?.parent,parent)
+  assert.equal(next.organizer().folders[parent]?.projectId,unassigned)
+  assert.equal(next.organizer().folders[child]?.projectId,unassigned)
+  assert.deepEqual(next.organizer().chats[id],{folder:child,pinned:true,tags:'keep'})
+  assert.equal(next.organizer().folders[foreign]?.projectId,b)
+  assert.equal(next.library.info(other).active,b)
+  const saved = next.library.db
+  assert.equal(saved.prepare('PRAGMA foreign_key_check').get(),undefined)
+  assert.equal(saved.prepare('SELECT 1 FROM import_groups UNION ALL SELECT 1 FROM tool_registry UNION ALL SELECT 1 FROM tool_policy').get(),undefined)
+  assert.equal(saved.prepare("SELECT enabled FROM hub_clients WHERE id='viewer'").get()?.enabled,0)
+  const config = memoryConfig(saved)
+  assert.deepEqual(config.defaults.policy?.globalSources,[b])
+  assert.deepEqual(config.bindings[b]?.visibility?.selected,[])
+  assert.ok(!JSON.stringify(config).includes(a))
+  assert.notEqual(next.library.change({op:'create',name:'Orchard'}),a)
+})
+
+test('Project deletion protects Unassigned, requires current consent and rolls back a busy or failed move', t => {
+  const { id,store,lib,a,b,move } = setup(t)
+  const empty = { op:'delete' as const,projectId:a,revision:1,chatCount:0,confirmed:true as const }
+  assert.throws(() => lib.change({...empty,confirmed:false as true}),{ issue:'invalid' })
+  assert.throws(() => lib.change({...empty,projectId:unassigned}),{ issue:'project' })
+  assert.throws(() => lib.change({...empty,projectId:randomUUID()}),{ issue:'project' })
+  lib.change({...empty,projectId:b})
+  assert.equal(lib.projects().some(p => p.id===b),false)
+  const chat = store.create(a)
+  assert.throws(() => lib.change(empty),{ issue:'changed' })
+  move(id,a)
+  const remove = { ...empty,chatCount:2,revision:lib.projects().find(p => p.id===a)!.revision }
+  assert.throws(() => lib.change({...remove,revision:1}),{ issue:'changed' })
+  const attempt = pending(chat)
+  store.commit({attempt,selectionAtStart:null,newPrompt:{text:'Preparing',parentId:null}})
+  assert.throws(() => lib.change(remove),{ issue:'busy' })
+  store.save({...attempt,status:'completed',text:'Done'})
+  lib.db.exec("CREATE TEMP TRIGGER reject_delete BEFORE DELETE ON projects BEGIN SELECT raise(ABORT,'test'); END")
+  assert.throws(() => lib.change(remove),{ issue:'storage' })
+  assert.equal(lib.info(id).active,a)
+  assert.equal(lib.info(chat).active,a)
 })
 
 test('Empty Trash only removes trashed chats in the reviewed project and keeps the open chat selected', t => {

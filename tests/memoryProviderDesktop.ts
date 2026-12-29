@@ -129,7 +129,7 @@ test('Memory settings, a local transfer preview, GBrain map, verified dispatch a
     await settled(page,2)
     assert.ok(provider.requests[0]?.messages.some(m=>m.content.includes(text)))
     await button(page,'Memory').click()
-    const data=page.getByRole('dialog',{name:'Projects and data'})
+    const data=page.getByRole('dialog',{name:'Settings',exact:true})
     const action=(name:string)=>data.getByRole('button',{name,exact:true})
     await action('Load facts').click()
     await action('Correct').click()
@@ -146,7 +146,7 @@ test('Memory settings, a local transfer preview, GBrain map, verified dispatch a
     await action('Confirm change').click()
     await data.getByText(/Withdrawn\. The original/).waitFor()
     assert.equal(server.facts.size,0)
-    await action('Close data').click()
+    await action('Close settings').click()
     server.state.offline=true
     await draft.fill('Keep this draft')
     await button(page,'Send').click()

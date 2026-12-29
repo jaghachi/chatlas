@@ -205,7 +205,7 @@ export class MemorySettingsStore {
   }
   async connect(value:ConnectionInput,secret:string,previous?:Saved,temporary=false,multi=false,assign?:()=>void,fromImport=false) {
     check(!this.closing,'memoryLocked')
-    if(value.owner!=='personal')this.project(value.owner)
+    if(!previous && value.owner!=='personal')this.project(value.owner)
     const url=endpoint(value.endpoint)
     if(value.auth==='oauth')check(value.clientId.trim() && !/[\r\n]/.test(value.clientId),'gbrainClientId')
     else check(!value.clientId,'memorySettingsInput')
@@ -237,6 +237,7 @@ export class MemorySettingsStore {
           this.db.prepare('UPDATE memory_connections SET credentialRef=? WHERE id=?').run(ref,conn.id)
         }else{
           assign?.()
+          if(conn.owner!=='personal')this.project(conn.owner)
           check(!this.db.prepare('SELECT 1 FROM memory_connections WHERE endpoint=? AND sourceId=?').get(conn.endpoint,conn.sourceId),'duplicate')
           this.db.prepare('INSERT INTO memory_connections VALUES (?,?,?,?,?,?,?,?,?,?)')
             .run(conn.id,conn.name,conn.endpoint,conn.sourceId,conn.owner,conn.auth,conn.clientId,ref,principal,readSources)

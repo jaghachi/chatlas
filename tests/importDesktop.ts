@@ -88,7 +88,7 @@ test('Import wizard · folder, project selection, Recovery, expandable history a
     await page.getByRole('button',{name:/known follow-ups/}).click()
     await page.waitForFunction(()=>document.querySelectorAll('.recovery-row').length===1)
     await shot('recovery')
-    await button(page,'Close data').click()
+    await button(page,'Close settings').click()
     await button(page,'Forecast').click()
     await button(page,'Expand 2 messages by Assistant').click()
     await page.waitForFunction(()=>document.querySelectorAll('.tree-card.message').length===3)
