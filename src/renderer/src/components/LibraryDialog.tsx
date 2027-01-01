@@ -260,8 +260,7 @@ export function DataSettings({ library:l, ...control }:Props & PinControl) {
     </nav>
     {w.issue && <button role="alert" onClick={() => w.setIssue(null)}>{issues[w.issue]}<X/></button>}
     {info && info.active===l.active && (tab==='Projects' ? <Projects library={l}/> : tab==='Search' ? <Find library={l}/> :
-      tab==='Memory' ? info.activeMemory?.provider==='disabled'?<div className="work-body">Memory is disabled. Change it in Settings → Memory.</div>:
-        info.activeMemory?.provider==='gbrain'?<KnowledgePanel library={l} {...control} key={l.canvas.chat}/>:<Memories library={l}/> :
+      tab==='Memory' ? <KnowledgePanel library={l} {...control} key={l.canvas.chat+'/'+l.active} native={<Memories library={l}/>}/> :
       tab==='Archive' ? <Archive library={l}/> :
       tab==='Trash' ? <ConversationTrash key={l.active} library={l}/> :
       tab==='Delete' ? <RemovalReview key={l.canvas.chat} library={l} target={l.canvas.chat} back={l.close}/> :

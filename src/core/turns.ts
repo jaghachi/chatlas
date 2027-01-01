@@ -520,7 +520,11 @@ export class Turns {
           this.finish(live, event)
           return
         }
-        if (event.queued!==undefined && event.queued!==live.queued) { live.queued=event.queued;this.emit(live) }
+        if (event.queued!==undefined && event.queued!==live.queued) {
+          // Check while still queued, before resuming the provider iterator.
+          if (!event.queued && !this.revalidate(live)) return
+          live.queued=event.queued;this.emit(live)
+        }
         if (event.reportedModel) live.progress.reportedModel = event.reportedModel
         if (event.text) this.append(live, event.text)
       }
@@ -563,11 +567,14 @@ export class Turns {
     if (live.restricted) return false
     const p=live.progress
     if (this.store.canRetry(p.conversationId,p.answerId)) return true
+    // A permission check can reject a queued turn before the provider
+    // receives it. Preserve that failure while still redacting the reply.
+    const blocked=p.status==='pending'&&live.queued
     live.restricted=true
     live.queued=false
     live.controller.abort()
     p.text=p.text.slice(0,live.savedLength)
-    if (this.owns(live)) this.complete(live,{kind:'end',status:'interrupted',failure:'restricted'})
+    if (this.owns(live)) this.complete(live,{kind:'end',status:blocked?'failed':'interrupted',failure:'restricted'})
     return false
   }
 

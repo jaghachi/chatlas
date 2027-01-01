@@ -26,6 +26,10 @@ const page=z.object({source_id:name,slug:name,revision:name,content,deleted_at:o
   compiled_truth:optional,title:optional,superseded:z.boolean().optional(),superseded_by:z.unknown().optional(),
   unconfirmed:z.boolean().optional(),contested:z.boolean().optional(),expired_at:optional})
 const graphEdge=z.object({from_source_id:name,to_source_id:name,from_slug:name,to_slug:name,link_type:optional})
+const pageMetadata=page.omit({content:true})
+const currentPage=(row:z.infer<typeof pageMetadata>,slug:string,source:string)=>
+  row.slug===slug&&!row.deleted_at&&!row.expired_at&&!row.unconfirmed&&!row.contested&&
+  !row.superseded&&!row.superseded_by&&row.source_id===source&&!invalidTrust(row.trust_tier)
 const scopeOnly=(value:unknown,source:string|string[])=>{
   if(!value || typeof value!=='object')return
   const todo=[value]
@@ -46,6 +50,11 @@ function unfence(text:string){
 }
 const invalidTrust=(value?:string|null)=>['blocked','quarantined','rejected','revoked'].includes(value ?? '')
 const active=(date:string|null|undefined,future:boolean)=>!date || (future ? Date.parse(date)>Date.now() : Date.parse(date)<=Date.now())
+// GBrain labels a skipped optional reranker as ranking-only. It does not
+// remove matches or disable the vector arm. Treat every other (including
+// unknown) degradation as a retrieval issue.
+const retrievalFailed=(meta:McpResult['meta'])=>!!meta?.retrieval?.degraded?.some(stage=>
+  !stage||typeof stage!=='object'||!('stage' in stage)||stage.stage!=='reranker_skipped')
 
 export function brainCapabilities(session:BrainSession):Capabilities {
   const {who}=session
@@ -66,6 +75,8 @@ export function brainCapabilities(session:BrainSession):Capabilities {
   const result=Object.fromEntries(features.map(f=>[f,'unknown'])) as Capabilities
   const vector=embeddings==='unavailable'?'unavailable':embeddings==='enabled'?'enabled':'unknown'
   return {...result,embeddings,semantic:facts?vector:'unavailable',hybrid:has('query','query','source_id')?vector:'unavailable',
+    pageListing:available(has('list_pages','source_id','limit')),
+    neighbors:available(has('chatlas_neighbors','source_id','session','phase','offset','total','pages')),
     keyword:available(has('search','match','source_id')),facts:available(facts),pages:available(pages),
     entities:available(has('entity','name')),conflicts:available(has('find_conflicts','slug')),
     graph:available(has('traverse_graph','depth','direction','slug')||has('get_backlinks','slug')),
@@ -95,6 +106,10 @@ export class GBrainMemory implements ExternalProvider {
     this.caps=brainCapabilities(session)
   }
   capabilities(){return {...this.caps}}
+  askUnavailable(){
+    if(!this.session.has('synthesize','question'))return 'This source does not offer Ask GBrain for this connection.'
+    if(this.caps.synthesis==='unavailable')return 'GBrain reports that its answer model is unavailable. Search is independent of that model.'
+  }
   async diagnose(question:string,slug:string,signal?:AbortSignal,revision?:string) {
     check(this.session.has('search','match','source_id') && this.session.has('query','query','source_id','include_meta'),
       'memoryCapability')
@@ -106,7 +121,7 @@ export class GBrainMemory implements ExternalProvider {
     const rows=z.array(z.unknown()).max(200).safeParse(result.data).data
     check(rows,'memoryCapability')
     const vector=result.meta?.retrieval
-    if(!vector?.vector_enabled||vector.degraded?.length||exact.some(i=>i.slug===slug)||
+    if(!vector?.vector_enabled||retrievalFailed(result.meta)||exact.some(i=>i.slug===slug)||
       hit.safeParse(rows[0]).data?.slug!==slug)return false
     const first=(await this.pages(rows.slice(0,1),signal))[0]?.source
     if(first?.remoteId===slug&&(!revision||first.pageRevision===revision)){
@@ -124,7 +139,7 @@ export class GBrainMemory implements ExternalProvider {
     const r=await this.session.call(op,{...params,...this.args(op,{source_id:this.source})},signal)
     scopeOnly(r.data,this.source)
     const meta=r.meta?.retrieval
-    if((op==='query'||op==='recall') && (meta?.vector_enabled===false || meta?.degraded?.length)){
+    if((op==='query'||op==='recall') && (meta?.vector_enabled===false || retrievalFailed(r.meta))){
       if(this.caps.semantic!=='unavailable')this.caps.semantic='degraded'
       if(this.caps.hybrid!=='unavailable')this.caps.hybrid='degraded'
     }
@@ -158,9 +173,7 @@ export class GBrainMemory implements ExternalProvider {
     const r=await this.read('get_page',local?{slug,body:'none'}:{slug,include_content:true},signal)
     const data=local?{...z.record(z.string(),z.unknown()).parse(r.data),content:local.content}:r.data
     const row=page.safeParse(data).data
-    check(row && row.slug===slug && !row.deleted_at && !row.expired_at && !row.unconfirmed && !row.contested &&
-      !row.superseded && !row.superseded_by && row.source_id===this.source && !invalidTrust(row.trust_tier) &&
-      (!local||row.revision===local.revision),'memoryConflict')
+    check(row && currentPage(row,slug,this.source) && (!local||row.revision===local.revision),'memoryConflict')
     const literal=unfence(row.content)
     const body=unfence(row.compiled_truth || row.content)
     const match=excerpt && unfence(excerpt)
@@ -207,7 +220,7 @@ export class GBrainMemory implements ExternalProvider {
     if(args.question && value.facts_order!=='relevance')items.length=0
     const pages=await this.pages(value.results||[],signal)
     this.caps.facts='verified'
-    const degraded=!!(value.facts_degraded || value.search_degraded || r.meta?.retrieval?.degraded?.length)
+    const degraded=!!(value.facts_degraded || value.search_degraded || retrievalFailed(r.meta))
     if(degraded && this.caps.semantic!=='unavailable')this.caps.semantic='degraded'
     return {items:[...items,...pages],degraded}
   }
@@ -237,7 +250,7 @@ export class GBrainMemory implements ExternalProvider {
     const rows=value?value.results??[]:z.array(z.unknown()).max(200).safeParse(r.data).data
     check(rows && (op!=='recall'||value),'memoryCapability')
     const facts=value && (!automatic||value.facts_order==='relevance')?value.facts:[]
-    const degraded=!!(value?.facts_degraded||value?.search_degraded||r.meta?.retrieval?.degraded?.length)
+    const degraded=!!(value?.facts_degraded||value?.search_degraded||retrievalFailed(r.meta))
     const results=new Map<string,RankedHits>(requested.map(id=>[id,{facts:[],pages:[],degraded,order:new Map()}]))
     let rank=0
     for(const [kind,list] of [['fact',facts],['page',rows]] as const)for(const item of list){
@@ -280,7 +293,7 @@ export class GBrainMemory implements ExternalProvider {
       check(rows,'memoryCapability')
       if(keyword)this.caps.keyword='verified'
       return {items:await this.pages(rows,signal),degraded:!keyword && (r.meta?.retrieval?.vector_enabled===false ||
-        !!r.meta?.retrieval?.degraded?.length)}
+        retrievalFailed(r.meta))}
     }
     if(input.op==='synthesize'){
       check(input.query && this.caps.synthesis!=='unavailable','memoryCapability')
@@ -319,6 +332,29 @@ export class GBrainMemory implements ExternalProvider {
     }
     throw new Fault('memoryCapability')
   }
+  async matchesPage(slug:string,revision:string,signal:AbortSignal){
+    check(this.allowed('page',slug),'memoryScope')
+    const args=this.session.has('get_page','body')?{slug,body:'none'}:{slug,include_content:true}
+    const row=pageMetadata.safeParse((await this.read('get_page',args,signal)).data).data
+    return !!row&&currentPage(row,slug,this.source)&&row.revision===revision
+  }
+  async graphLinks(slug:string,op:'traverse_graph'|'get_backlinks',signal?:AbortSignal){
+    check(this.allowed('page',slug),'memoryScope')
+    const result=await this.read(op,{slug,...this.args(op,op==='traverse_graph'?{depth:1,direction:'both'}:{limit:80})},signal)
+    const list=z.object({links:z.array(z.unknown()),has_more:z.boolean().optional(),next_cursor:z.unknown().optional()}).safeParse(result.data).data
+    const rows=Array.isArray(result.data)?result.data:list?.links
+    check(rows,'memoryCapability')
+    const links:Relationship[]=[]
+    for(const item of rows.slice(0,256)){
+      const e=graphEdge.safeParse(item).data
+      if(!e||e.from_source_id!==this.source||e.to_source_id!==this.source||
+        ![e.from_slug,e.to_slug].includes(slug)||e.from_slug===e.to_slug)continue
+      const other=e.to_slug===slug?e.from_slug:e.to_slug
+      if(!this.allowed('page',other)||other.startsWith('memory/'))continue
+      links.push({from:e.from_slug,to:e.to_slug,kind:clean(e.link_type||'reference',80)})
+    }
+    return {links,limited:rows.length>256||!!list?.has_more||!!list?.next_cursor||op==='get_backlinks'&&rows.length>=80}
+  }
   async related(source:ExternalSource,signal?:AbortSignal):Promise<Knowledge>{
     const slug=source.object==='page'?source.remoteId:source.entity
     check(slug && source.connection===this.id && this.allowed('page',slug),'memoryCapability')
@@ -326,18 +362,10 @@ export class GBrainMemory implements ExternalProvider {
     const slugs=new Set<string>()
     for(const op of ['traverse_graph','get_backlinks'] as const){
       if(!this.session.has(op,'slug'))continue
-      const result=await this.read(op,{slug,...this.args(op,op==='traverse_graph'?{depth:1,direction:'both'}:{limit:20})},signal)
-      const rows=z.array(z.unknown()).safeParse(result.data).data ??
-        z.object({links:z.array(z.unknown())}).safeParse(result.data).data?.links ?? []
-      for(const item of rows.slice(0,80)){
-        const e=graphEdge.safeParse(item).data
-        if(!e||e.from_source_id!==this.source||e.to_source_id!==this.source||
-          ![e.from_slug,e.to_slug].includes(slug))continue
-        const other=e.to_slug===slug?e.from_slug:e.to_slug
-        if(!this.allowed('page',other)||other.startsWith('memory/'))continue
-        slugs.add(other)
-        if(!links.some(l=>l.from===e.from_slug&&l.to===e.to_slug&&l.kind===(e.link_type||'reference')))
-          links.push({from:e.from_slug,to:e.to_slug,kind:clean(e.link_type||'reference',80)})
+      const result=await this.graphLinks(slug,op,signal)
+      for(const e of result.links){
+        slugs.add(e.to===slug?e.from:e.to)
+        if(!links.some(l=>l.from===e.from&&l.to===e.to&&l.kind===e.kind))links.push(e)
         if(slugs.size>=8)break
       }
     }

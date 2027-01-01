@@ -199,14 +199,15 @@ export function MemoryMap(props:Props) {
   const [info,setInfo]=useState<Scope|null>()
   const connected=l.workspace.connected
   const live=!!snapshot.live
+  const localView=tab!=='Knowledge'
   useEffect(()=>{
     let active=true
     setInfo(undefined)
-    if(connected)window.chatlas.memoryMap(id).then(result=>{
+    if(connected&&localView)window.chatlas.memoryMap(id).then(result=>{
       if(active)setInfo(result.ok && result.value.project.id===l.active ? {...result.value,current:id}:null)
     },()=>{if(active)setInfo(null)})
     return ()=>{active=false}
-  },[id,l.active,connected,live])
+  },[id,l.active,connected,live,localView])
   const replies=useMemo(()=>snapshot.messages.filter(m=>m.role==='assistant' && m.status==='completed' && !m.restricted).reverse(),[snapshot.messages])
   const answer=replies.find(m=>m.id===(view.answer ?? selectedId)) ?? replies[0]
   const close=()=>l.showMap(undefined)
@@ -227,13 +228,14 @@ export function MemoryMap(props:Props) {
     <header>
       <h2><BrainCircuit size={20}/>Memory map</h2>
       {exact?<strong>Context preview</strong>:<div className="mm-tabs">
-        {external && <button aria-pressed={tab==='Knowledge'} onClick={()=>l.showMap({tab:'Knowledge'})}>Knowledge</button>}
+        {l.workspace.host?.mode==='standalone' && <button aria-pressed={tab==='Knowledge'} onClick={()=>l.showMap({tab:'Knowledge'})}>Knowledge</button>}
         {(['Project','Draft','Reply'] as const).map(name=><button key={name} aria-pressed={name===tab}
           onClick={()=>l.showMap({...view,tab:name})}>{name}</button>)}
       </div>}
       <button className="icon" aria-label="Close memory map" onClick={close}><X/></button>
     </header>
-    {!connected || !info || !project ? <Empty text={!connected || info===null?'Project data unavailable. Reopen the map after reconnecting.':'Reading project sources…'}/> :
+    {tab==='Knowledge'&&connected&&l.info?.active===l.active?<KnowledgePanel map library={l} pin={props.pin} pins={props.pins}/>:
+      !connected || !info || !project ? <Empty text={!connected || info===null?'Project data unavailable. Reopen the map after reconnecting.':'Reading project sources…'}/> :
       <>
         <div className="mm-scope">
           <Folder size={16}/><strong title={project.name}>{project.name}</strong>
@@ -245,8 +247,7 @@ export function MemoryMap(props:Props) {
           {!exact && <div><button onClick={()=>{close();l.open('Memory')}}>Manage memory</button>
             <button onClick={()=>{close();l.open('Projects')}}>Project settings</button></div>}
         </div>
-        {tab==='Knowledge' && external ? <KnowledgePanel map library={l} pin={props.pin} pins={props.pins}/>:
-          tab==='Project' ? <Board info={{...info,project:{...info.project,recall:!external&&(active?.automatic??project.recall)},
+        {tab==='Project' ? <Board info={{...info,project:{...info.project,recall:!external&&(active?.automatic??project.recall)},
             memories:external||active?.provider==='disabled'?[]:info.memories}} locate={locate} title={project.name} target="Project" description={projectDescription}/> :
           tab==='Draft' ? <Draft info={info} locate={locate} props={props}/> :
           tab==='Reply' ? (answer ? <Reply key={answer.id} info={info} locate={locate} message={answer}/> :

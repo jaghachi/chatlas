@@ -8,6 +8,7 @@ import { ownership } from '../storage/policy'
 import { activeChat, enqueue, loadPayload, projection, projectionOrigin, unavailable, validSources, withdrawProjection, workspaceId, type Meta } from '../storage/memorySync'
 import type { SQLiteStore } from '../storage'
 import { MemoryAccess } from './access'
+import { MemoryExplorer } from './explore'
 import { MemorySettingsStore } from './settings'
 import { bindings,liveBinding } from '../storage/memoryScope'
 import { shareable } from '../storage/memoryLineage'
@@ -22,11 +23,13 @@ import type { Mutation } from './provider'
 import { NativeMemory } from './native'
 
 export class MemoryService extends MemoryAccess {
+  readonly explorer:MemoryExplorer
   readonly sync:MemorySync
   readonly history:HistoryMigration
   readonly imports:ImportMemory
   constructor(store:SQLiteStore,vault:Vault,automatic=true) {
     super(store,new MemorySettingsStore(store.library.db,vault,run=>store.atomic(run)))
+    this.explorer=new MemoryExplorer(this.db,this.settings)
     this.sync=new MemorySync(store,this.settings,automatic)
     this.history=new HistoryMigration(store)
     this.imports=new ImportMemory(this.db,this.settings,this.history,()=>this.clearHandles())
@@ -35,6 +38,7 @@ export class MemoryService extends MemoryAccess {
   searchTransfer(input:TransferSearch){return checkTransferSearch(this.db,this.settings,input)}
   transfers(details:boolean){return transferStatus(this.db,this.settings,details)}
   close(){
+    this.explorer.close()
     this.imports.close()
     this.clearHandles()
     this.history.cancel()

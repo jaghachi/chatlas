@@ -24,7 +24,7 @@ export function ImportVerification({destination:d,operation,title,library,disabl
       check(live&&live.source?.id===source.id&&live.example===d.example,'changed')
       if(mode==='search'){
         check(d.example,'restricted')
-        library.searchKnowledge(d.example)
+        library.searchKnowledge(d.project)
       }else if(mode==='preview'){
         check(d.example&&library.model,'changed')
         const plan=unwrap(await api.preview({conversationId:d.example,targetId:null,action:'continue',

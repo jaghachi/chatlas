@@ -48,6 +48,8 @@ const bridge: ChatlasBridge = {
   importMemory:operation('importMemory'),
   memoryCredential:operation('memoryCredential'),
   memoryBrowse:operation('memoryBrowse'),
+  memoryExplore:operation('memoryExplore'),
+  memoryAnalysis:operation('memoryAnalysis'),
   memoryAction:operation('memoryAction'),
   memoryPaths:operation('memoryPaths'),
   memoryRecords:operation('memoryRecords'),

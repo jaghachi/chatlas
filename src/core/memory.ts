@@ -51,7 +51,7 @@ const connectionInput=z.strictObject({
 })
 export type ConnectionInput=z.infer<typeof connectionInput>
 export type MemoryConnection=ConnectionInput & { id:string }
-export const features=['keyword','embeddings','semantic','hybrid','facts','graph','entities','conflicts',
+export const features=['keyword','embeddings','semantic','hybrid','facts','graph','pageListing','neighbors','entities','conflicts',
   'pages','writes','corrections','withdrawals','synchronization','extraction','synthesis','contextPack','changes','maintenance'] as const
 export type Feature=typeof features[number]
 export type Capability='supported'|'enabled'|'verified'|'unavailable'|'unknown'|'degraded'

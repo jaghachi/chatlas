@@ -123,11 +123,14 @@ export function replyPages(db:DatabaseSync,id:string,project:string){
 
 // Inspect only identifiers and flags from the actual inputs. Never project
 // system instructions, tool payloads, private drafts or off-path context.
-export function visibleInputs(db:DatabaseSync,chat:string,ids:string[],tip:string,automatic:boolean,knownPath?:Set<string>){
-  const path=knownPath??new Set(db.prepare(`WITH RECURSIVE path(id) AS (SELECT ? UNION
+export function completedPath(db:DatabaseSync,chat:string,tip:string){
+  return new Set(db.prepare(`WITH RECURSIVE path(id) AS (SELECT ? UNION
     SELECT parentId FROM messages JOIN path ON messages.id=path.id
     WHERE conversationId=? AND parentId IS NOT NULL AND status='completed')
     SELECT id FROM path`).all(tip,chat).map(r=>String(r.id)))
+}
+export function visibleInputs(db:DatabaseSync,chat:string,ids:string[],tip:string,automatic:boolean,knownPath?:Set<string>){
+  const path=knownPath??completedPath(db,chat,tip)
   const unsafe=db.prepare(`WITH RECURSIVE used(id) AS (
       SELECT value FROM json_each(?) UNION SELECT i.value FROM used u JOIN attempts a ON a.answerId=u.id
       JOIN json_each(a.inputIds) i LEFT JOIN effective_inputs e ON e.attemptId=a.attemptId

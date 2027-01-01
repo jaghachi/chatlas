@@ -364,6 +364,8 @@ export type Requests = {
   importMemory:{input:import('./importMemory').ImportMemoryAction;output:import('./importMemory').ImportReview|null}
   memoryCredential:{input:import('./memory').MemoryCredential;output:import('./memory').MemorySettings|null}
   memoryBrowse:{input:import('./memory').MemoryBrowse;output:import('./memory').Knowledge}
+  memoryExplore:{input:import('./memoryExplore').MemoryExplore;output:import('./memoryExplore').ExploreResult}
+  memoryAnalysis:{input:import('./memoryAnalysis').AnalysisInput;output:import('./memoryAnalysis').AnalysisResult}
   memoryAction:{input:import('./memory').MemoryAction;output:import('./memory').MemoryResult}
   memoryPaths:{input:{project:string;chat:string;offset?:number};output:import('./memory').PathTip[]}
   memoryRecords:{input:import('./memory').RecordQuery;output:import('./memory').TransferPage}

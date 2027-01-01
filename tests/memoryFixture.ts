@@ -14,7 +14,7 @@ const definitions:Record<string,string[]>={
   query:['query','source_id','source_ids','include_meta','limit','expand'],get_page:['slug','include_content','source_id','body'],
   put_page:['slug','content','content_origin','source_id','expected_revision','request_id'],
   delete_page:['slug','source_id','expected_revision','request_id'],get_write_request:['request_id'],
-  traverse_graph:['slug','source_id','depth','direction'],get_backlinks:['slug','source_id','limit'],
+  traverse_graph:['slug','source_id','depth','direction'],get_backlinks:['slug','source_id','limit'],list_link_sources:[],
   entity:['name','source_id'],find_conflicts:['slug','source_id'],entity_timeline:['slug','source_id'],
   delta:['cursor','since','source_id'],context_pack:['entities','budget_tokens','source_id'],
   synthesize:['question'],extract_facts:['source_slug','turn_text','request_id']
@@ -48,7 +48,9 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
     peers.set(source,record)
     return record
   }
+  const manifests=new Map<string,{slug:string;revision:string}[]>()
   const state={offline:false,federated:false,omit:'',malformed:'',delay:undefined as undefined|Promise<void>,
+    filtered:false,neighbors:false,embedded:Infinity,degraded:[] as unknown[],
     drop:'',beforeWrite:false,requests:0,wrongAuth:0,hidden:false,foreignEdge:false,redirect:false,delayOp:'recall',
     embedding:'queued',index:undefined as string|undefined,semanticPage:''}
   const server=createServer(async(req,res)=>{
@@ -85,7 +87,8 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
       serverInfo:{name:'gbrain',version:'fixture'}})
     if(!id&&id!==0){res.writeHead(202).end();return}
     if(method==='tools/list')return send({tools:state.hidden?[{name:'request_tools',inputSchema:{type:'object',properties:{tools:{}}}}]:
-      tools.filter(t=>t.name!==state.omit)})
+      [...tools.filter(t=>t.name!==state.omit),...(state.neighbors?[{name:'chatlas_neighbors',inputSchema:{type:'object',
+        properties:{source_id:{},session:{},phase:{},offset:{},total:{},pages:{}}}}]:[])]})
     const name=String(params.name),a=params.arguments
     calls.push({name,args:a})
     if(state.delay && name===state.delayOp)await state.delay
@@ -99,7 +102,24 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
     if(name==='sources_list')return result({sources:identity.read_sources.map(id=>({id,federated:state.federated}))})
     const requested:string[]=a.source_ids??[a.source_id??identity.source_id]
     if(!requested.length||requested.some(id=>!identity.read_sources.includes(id)))return result({code:'scope_denied'},true)
-    const pageHits=()=>requested.flatMap(id=>[...(peers.get(id)?.pages??pages)].map(([slug,{content}])=>{
+    if(name==='chatlas_neighbors'&&state.neighbors){
+      const manifest=manifests.get(a.session)??[]
+      if(a.phase==='stage'){manifest.push(...a.pages);manifests.set(a.session,manifest)}
+      const rows=manifest.slice(a.offset,a.offset+a.pages.length).map((ref,i)=>{
+        const index=a.offset+i,embedded=index<state.embedded
+        // Deterministic display data only. Actual cosine and permission
+        // checks run separately in the isolated GBrain server suite.
+        const neighbors=a.phase==='rank'&&embedded?[1,2,4,6,10,14].flatMap((delta,k)=>{
+          const n=index+delta,candidate=manifest[n]
+          return candidate&&n<state.embedded&&Math.floor(n/40)===Math.floor(index/40)?[{...candidate,score:.96-.05*k}]:[]
+        }):[]
+        return {...ref,embedded,neighbors}
+      })
+      const {source_id,session,phase,offset,total}=a
+      return result({protocol_version:1,source_id,session,phase,offset,total,index:'simulated',rows})
+    }
+    const pageHits=()=>requested.flatMap(id=>[...(peers.get(id)?.pages??pages)]
+      .filter(([,page])=>!state.filtered||!a.query||page.content.toLowerCase().includes(a.query.toLowerCase())).map(([slug,{content}])=>{
       const term=a.question??a.query
       const at=term?content.indexOf(term):-1
       return {source_id:id,slug,...(at>=0&&content.length>2400&&{chunk:content.slice(Math.max(0,at-70),at+100)})}
@@ -114,9 +134,10 @@ export async function simulatedMemory(t:TestContext,sourceId='orchard'){
     if(state.semanticPage&&name==='search')return result([])
     if(state.semanticPage&&name==='query'){
       const hits=pageHits().filter(hit=>hit.slug===state.semanticPage)
-      return send({content:[{type:'text',text:JSON.stringify(hits)}],_meta:{retrieval:{vector_enabled:true}}})
+      return send({content:[{type:'text',text:JSON.stringify(hits)}],_meta:{retrieval:{vector_enabled:true,degraded:state.degraded}}})
     }
     if(name==='search'||name==='query')return result(pageHits())
+    if(name==='list_link_sources')return result(pages.size<2?[]:[{link_source:'manual',count:pages.size}])
     if(name==='get_backlinks'||name==='traverse_graph')return result([...pages.keys()].filter(s=>s!==a.slug)
       .map(slug=>({from_source_id:sourceId,to_source_id:state.foreignEdge?'other':sourceId,from_slug:a.slug,to_slug:slug,link_type:'mentions'})))
     if(name==='entity')return result({found:true})

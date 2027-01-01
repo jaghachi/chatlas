@@ -1,15 +1,13 @@
-import { BrainCircuit, ChevronRight, CircleAlert, Database, Link2, ScanSearch, Palette, Plus, Search, ShieldCheck, Trash2, X } from 'lucide-react'
+import { BrainCircuit, CircleAlert, Database, Link2, ScanSearch, Palette, Plus, Search, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { accepted } from '../../../core/transfers'
 import { issues, type Conversation } from '../../../core/contracts'
-import { checkedSources, type ImportDestination, type ImportReview } from '../../../core/importMemory'
+import type { ImportDestination, ImportReview } from '../../../core/importMemory'
 import type { Project } from '../../../core/library'
 import { type Theme, themes } from '../themes'
 import { Mark } from './Brand'
 
 import { Folders } from './Folders'
-import { TransferIndicator } from './TransferCenter'
-import { usePendingImport } from './ImportReview'
 import type { Organization } from '../organization'
 
 const openKey = 'chatlas.sidebarOpen'
@@ -121,7 +119,7 @@ function ResizableSidebar({ children }: { children: ReactNode }) {
 interface SidebarProps {
   org: Organization
   library: import('./useLibrary').LibraryPanel
-  settingsOpen: boolean
+  review: ImportReview | null
   conversations: Conversation[]
   current: string
   open: (id?: string) => void
@@ -146,25 +144,8 @@ function sourceStatus(review: ImportReview, d: ImportDestination) {
   return { label: 'Linked · 0 sent', linked: true, hint: 'Source linked. No messages sent from this import. Click to review the transfer.' }
 }
 
-function ImportStatus({ review, open }: { review: ImportReview; open: () => void }) {
-  const errors = review.destinations.filter(d => d.issue).length
-  const saved = review.runs.reduce((n,r) => n + accepted(r.counts), 0)
-  const setup = review.setup
-  const detail = review.activity ? review.activity.phase === 'preparing' ? 'Preparing preview' :
-    setup ? checkedSources(setup).toLocaleString() + ' of ' + setup.total.toLocaleString() + ' projects checked' : 'Setting up sources' :
-    errors ? errors.toLocaleString() + (errors === 1 ? ' source error' : ' source errors') :
-    setup?.skipped ? setup.skipped.toLocaleString() + (setup.skipped === 1 ? ' project skipped' : ' projects skipped') :
-    review.runs.some(r => r.counts.failed || r.counts.conflict) ? 'Transfer errors' :
-    review.runs.some(r => r.state === 'running') ? 'Transferring' :
-    review.runs.some(r => r.state === 'paused') ? 'Transfer paused' : 'Review import'
-  return <button className="sidebar-import" onClick={open} title="Open GBrain import review">
-    <BrainCircuit/><span>GBrain · {saved.toLocaleString()} accepted<small>{detail}</small></span><ChevronRight/>
-  </button>
-}
-
-export default function Sidebar({ org, library, settingsOpen, conversations, current, open, theme, setTheme }: SidebarProps) {
+export default function Sidebar({ org, library, review, conversations, current, open, theme, setTheme }: SidebarProps) {
   const [search, setSearch] = useState('')
-  const review = usePendingImport(library.workspace.host?.mode === 'standalone' && !settingsOpen && library.tab !== 'Import')
   function chooseProject(id: string) {
     setSearch('')
     void library.switchProject(id)
@@ -207,9 +188,6 @@ export default function Sidebar({ org, library, settingsOpen, conversations, cur
     </label>
     <Folders key={library.workspace.host?.workspace} org={org} conversations={conversations} current={current} open={open}
       search={search} clearSearch={() => setSearch('')} library={library} projectStatus={projectStatus}/>
-    {review && !library.transfers.status?.headline?.unresolved && (review.activity || !library.transfers.status?.headline ||
-      (review.draft&&!review.runs.some(r=>r.state!=='preview'))) ?
-      <ImportStatus review={review} open={() => library.openReview(review)}/> : <TransferIndicator library={library}/>}
     <button className="sidebar-trash" aria-label="Trash" title="View and manage Trash in this project" onClick={() => library.open('Trash')}>
       <Trash2/>Trash <span>{library.trash.length.toLocaleString()}</span>
     </button>

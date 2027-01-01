@@ -626,7 +626,8 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       const other = selectedId && visible.has(selectedId) ? selectedId : draftId
       const at = positions.get(other)!, box = sizes.get(other)!
       const left = Math.min(pos.x, at.x), right = Math.max(pos.x + size.width, at.x + box.width)
-      let margin = showing ? 78 : 24
+      // The toolbar also occupies the bottom of an empty conversation.
+      let margin = showTree ? 78 : 24
       const preferred = defaults.zoom / 100
       zoom = Math.max(.01, Math.min(first || navigated || !showing ? preferred : current.zoom,
         Math.max(Math.min(.72, preferred), (canvas.width - 32) / (right - left)),
@@ -646,13 +647,14 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
         zoom = Math.min(zoom, (canvas.height - margin - 12) / size.height)
       }
       x = canvas.width / 2 - middle * zoom
-      y = showing ? Math.min(32, canvas.height - margin - (pos.y + size.height) * zoom) :
-        canvas.height / 2 - (pos.y + size.height / 2) * zoom
+      const centered = canvas.height / 2 - (pos.y + size.height / 2) * zoom
+      const aboveTools = canvas.height - margin - (pos.y + size.height) * zoom
+      y = showTree ? Math.min(showing ? 32 : centered, aboveTools) : centered
     }
     if (Math.abs(x - current.x) > .1 || Math.abs(y - current.y) > .1 || Math.abs(zoom - current.zoom) > .0001) {
       void flow.setViewport({ x, y, zoom })
     }
-  }, [flow, canvas, selectedId, parentId, showing, focus, jump, visible, path, view.collapsed, update,
+  }, [flow, canvas, selectedId, parentId, showTree, showing, focus, jump, visible, path, view.collapsed, update,
     positions, sizes, fit, defaults.zoom, gestures.active, live, mapWidth])
 
   const cards = useMemo(() => nodes.map(n => ({ id:n.id, ...n.position,

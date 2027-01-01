@@ -288,10 +288,14 @@ export class MemorySettingsStore {
   availability(id:string){
     return this.ready(id)?this.health.get(id)?.state??'untested':'locked'
   }
+  checked(id:string){
+    const health=this.health.get(id)
+    return health?.state==='ready'?{capabilities:health.capabilities,version:health.serverVersion}:{}
+  }
   usable(id:string){
     return !['locked','offline','denied'].includes(this.availability(id))
   }
-  async use<T>(id:string,guard:()=>void,run:(brain:GBrainMemory,signal:AbortSignal)=>Promise<T>,signal?:AbortSignal){
+  private async credentials(id:string,guard:()=>void){
     const record=this.connection(id)
     guard()
     const ref=this.temporaryRefs.get(id)??record.credentialRef
@@ -302,6 +306,37 @@ export class MemorySettingsStore {
       check((this.temporaryRefs.get(id)??this.connection(id).credentialRef)===ref,'memoryLocked')
       guard()
     }
+    return {record,secret,authorize}
+  }
+  // A full map can take hundreds of short reads. Keep a checked transport
+  // across adjacent batches so each one doesn't mint a new OAuth token.
+  async openMapReader(id:string,guard:()=>void){
+    const {record,secret,authorize}=await this.credentials(id,guard)
+    const ctrl=new AbortController()
+    const current=()=>{check(!this.closing&&!ctrl.signal.aborted,'memoryUnavailable');authorize()}
+    current()
+    const transport=new GBrainTransport(record,current,grantSources(record))
+    this.active.add(ctrl)
+    ctrl.signal.addEventListener('abort',()=>{
+      this.active.delete(ctrl)
+      transport.close()
+    },{once:true})
+    try{
+      await transport.open(secret.key,AbortSignal.any([ctrl.signal,AbortSignal.timeout(30000)]))
+      current()
+      check(transport.principal===record.principal,'memoryScope')
+      const brain=new GBrainMemory(transport)
+      const capabilities=brain.capabilities(),version=transport.version
+      this.health.set(id,{state:'ready',capabilities,verifiedAt:Date.now(),serverVersion:version})
+      const info={version,capabilities,askUnavailable:brain.askUnavailable(),items:[],matches:[]}
+      return {transport,info,signal:ctrl.signal,close:()=>ctrl.abort()}
+    }catch(error){
+      ctrl.abort()
+      throw connectionFailure(error,record.auth)
+    }
+  }
+  async use<T>(id:string,guard:()=>void,run:(brain:GBrainMemory,signal:AbortSignal)=>Promise<T>,signal?:AbortSignal){
+    const {record,secret,authorize}=await this.credentials(id,guard)
     return this.session(record,secret.key,authorize,async(brain,signal)=>{
       check(brain.session.principal===record.principal,'memoryScope')
       return run(brain,signal)

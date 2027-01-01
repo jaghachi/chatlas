@@ -328,7 +328,7 @@ test('Connect the owner service, assign an existing project and review a workspa
   finally{await close()}
 })
 
-test('GBrain transfer stays visible after closing Settings, switching projects, collapsing the sidebar and restarting',{timeout:90000},async t=>{
+test('GBrain transfer stays below the canvas after closing Settings, switching projects, collapsing the sidebar and restarting',{timeout:90000},async t=>{
   const dir=temporaryProfile(t),server=await simulatedMemory(t,'personal')
   await stub(t,0)
   const store=new SQLiteStore(join(dir,'chatvas.sqlite'))
@@ -361,10 +361,11 @@ test('GBrain transfer stays visible after closing Settings, switching projects, 
     const {app,page,close}=await desktop(dir)
     try{
       if(!await page.locator('.sidebar').isVisible())await button(page,'Toggle conversations').click()
-      const card=page.locator('.sidebar-transfer')
+      const card=page.locator('main .canvas-transfer')
       const details=page.locator('.transfer-center')
       if(stage==='locked'){
         await card.getByText('0 of 2 accepted').waitFor()
+        assert.equal(await page.getByRole('button',{name:/^GBrain transfer · /}).count(),1)
         await button(page,'Open project Other project').click()
         const {open,control}=panel(page)
         await open()
@@ -375,7 +376,7 @@ test('GBrain transfer stays visible after closing Settings, switching projects, 
         await button(page,'Done').click()
         await button(page,'Toggle conversations').click()
         await page.reload()
-        await page.locator('.transfer-chip').click()
+        await card.click()
         await details.getByText(/Locked · 0%/).waitFor()
         await button(page,'Done').click()
         await button(page,'Toggle conversations').click()
@@ -405,6 +406,8 @@ test('GBrain transfer stays visible after closing Settings, switching projects, 
       }
       await button(page,'Done').click()
       await card.getByText('2 of 2 accepted').waitFor({timeout:16000})
+      await button(page,'Solarized Dark').click()
+      await panel(page).shot('transfer-complete')
       assert.equal(server.pages.size,2)
       const lookups=server.calls.filter(c=>c.name==='get_write_request').map(c=>c.args.request_id)
       assert.ok(lookups.length>=2)

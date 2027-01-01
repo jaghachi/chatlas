@@ -1,7 +1,7 @@
 import { isolatedHome } from './home'
-import { stubPort } from './stub'
+import { pointFixtureAtStub,stubPort } from './stub'
 import { _electron, type Page } from 'playwright-core'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
@@ -25,6 +25,13 @@ export function temporaryProfile(t: TestContext) {
 
 export async function desktop(dir: string, options: { startupNetLog?: string; firstRun?: boolean; stressOpen?: boolean } = {}) {
   const { exe } = testEnvironment()
+  // A preseeded test chat can already reference the default Ollama profile.
+  // Point that disposable profile at the same fixture as first-run setup.
+  if(process.env.CHATLAS_TEST_EPHEMERAL_PORT==='1'&&stubPort&&stubPort!==11434&&
+    resolve(dir).startsWith(join(tmpdir(),'chatlas-desktop-'))&&existsSync(join(dir,'chatvas.sqlite'))){
+    const seed=new DatabaseSync(join(dir,'chatvas.sqlite'))
+    try{pointFixtureAtStub(seed)}finally{seed.close()}
+  }
   const args = exe ? [] : [resolve('.')]
   if (options.startupNetLog) args.push('--log-net-log=' + options.startupNetLog)
   const errors: string[] = []

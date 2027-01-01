@@ -281,6 +281,7 @@ test('legacy model and theme survive restart and Escape closes only the active d
     await page.getByRole('dialog', { name: 'Settings' }).waitFor()
     await page.getByLabel('Add local provider').selectOption('ollama')
     assert.equal(await page.getByLabel('Profile name').inputValue(), 'Ollama 2')
+    if(stubPort&&stubPort!==11434)await page.getByLabel('Local port').fill(String(stubPort))
     await button(page, 'Test and save').click()
     await button(page, 'Edit Ollama 2').waitFor()
     await page.keyboard.press('Escape')

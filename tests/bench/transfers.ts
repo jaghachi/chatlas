@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
-import test from 'node:test'
+import { mkdirSync,writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test,{type TestContext} from 'node:test'
 import { initialImportMemory } from '../../src/core/archives'
 import { importDestinations,type ImportReview } from '../../src/core/importMemory'
 import { unassigned } from '../../src/core/library'
@@ -12,12 +13,18 @@ import { temporary } from '../helpers'
 import { simulatedMemory } from '../memoryFixture'
 import { mockProvisioning } from '../provisioningFixture'
 import { Samples } from './samples'
+import { acceptFixtureQueue } from '../mapFixture'
+import { button,desktop,temporaryProfile } from '../harness'
+import { stub } from '../stub'
+import { detailLayout,overviewLayout } from '../../src/core/memoryLayout'
+import type { Neighbor } from '../../src/core/memoryExplore'
 
 const chats=4500,projects=48,exchanges=5,branched=800
 const original=(chats-branched)*exchanges*2,missing=branched*(exchanges*2+1)
 
 function conversation(i:number) {
-  const message=(parent:string|null,role:string,text:string)=>({parent,message:{author:{role},content:{parts:[text]}}})
+  const message=(parent:string|null,role:string,text:string)=>({parent,message:{
+    author:{role},content:{parts:[text]},create_time:1640995200+i*26000}})
   const mapping:Record<string,unknown>={}
   for(let p=0;p<exchanges;p++){
     mapping['q'+p]=message(p?'a'+(p-1):null,'user','Question '+i+' step '+p)
@@ -98,5 +105,127 @@ test('catch up a large archive while an earlier single-path transfer is queued',
   assert.equal(jobs.n,original+missing)
   assert.equal(jobs.ids,jobs.n)
   assert.equal(server.calls.filter(c=>c.name==='put_page').length,0)
+  data.node('beforeInventory')
+  data.timed('syntheticReceipts',()=>acceptFixtureQueue(db))
+  const inventory=service.explorer.inventory
+  const stop=await data.delay('inventory')
+  const snapshot=await data.during('inventory',()=>inventory.read({project:'all'}))
+  await stop()
+  assert.equal(snapshot.view.sources.length,projects+1)
+  assert.equal(snapshot.view.chats.length,chats)
+  assert.equal(snapshot.messages.size,original+missing)
+  assert.equal(snapshot.view.sources.reduce((n,s)=>n+s.indexed,0),original+missing)
+  data.node('afterInventory')
+  const titles=await data.during('findTitles',()=>inventory.search(snapshot,'Example'))
+  assert.equal(titles.length,chats)
+  const matches=await data.during('findAlternatives',()=>inventory.search(snapshot,'Alternative '))
+  assert.equal(matches.length,branched)
+  const visible=data.timed('ungrouped',()=>overviewLayout(snapshot.view.chats,[]))
+  assert.equal(visible.ungrouped,chats)
+  const sample=matches[0]!
+  const detail=data.timed('readBranch',()=>inventory.detail(snapshot,sample.chat,sample.messages[0]))
+  assert.equal(detail.total,11)
+  const replies=data.timed('replies',()=>detailLayout(sample.chat,detail.messages,true,[],snapshot.view.chats))
+  assert.equal(replies.edges.length,10)
+  // Synthetic sparse same-source scores exercise layout cost independently
+  // from embedding/index availability. See deploy/gbrain-neighbors for parity.
+  const scores:Neighbor[]=[]
+  for(const source of snapshot.sources.values()){
+    for(const [i,p] of source.pages.entries()){
+      const q=source.pages[(i+12)%source.pages.length]!
+      scores.push({from:p.id,fromChat:p.chat,to:q.id,toChat:q.chat,score:.8})
+    }
+  }
+  const map=data.timed('topicLayout',()=>overviewLayout(snapshot.view.chats,scores))
+  assert.equal(map.points.length,chats)
+  assert.ok(map.edges.length)
+  data.node('afterLayout')
+  if(process.env.CHATLAS_BENCH_MAP==='1'){
+    const dir=temporaryProfile(t)
+    db.prepare('VACUUM INTO ?').run(join(dir,'chatvas.sqlite'))
+    server.state.neighbors=true
+    const tokens=new Map([...fixture.projects.values()].map(item=>[item.source,item.token]))
+    tokens.set('personal',server.secret)
+    const grants=service.settings.info().connections.map(c=>({id:c.id,secret:tokens.get(c.sourceId)!}))
+    await mapWindow(t,dir,data,grants)
+    assert.equal(server.calls.filter(c=>c.name==='put_page').length,0)
+  }
   data.finish()
 })
+
+async function mapWindow(t:TestContext,dir:string,data:Samples,grants:{id:string;secret:string}[]){
+  await stub(t,0)
+  const {app,page,close}=await desktop(dir)
+  try{
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setContentSize(1420,940))
+    await page.getByRole('meter').waitFor()
+    const capture=async(name:string)=>{
+      const folder=process.env.MEMORY_MAP_SHOTS
+      if(!folder)return
+      mkdirSync(folder,{recursive:true})
+      await page.screenshot({path:join(folder,'large-'+name+'.png'),animations:'disabled',scale:'css'})
+    }
+    const map=page.getByRole('dialog',{name:'Memory map',exact:true})
+    const select=map.getByLabel('Memory project')
+    const sky=map.locator('canvas[aria-label="Conversation map"]')
+    const action=(name:string)=>map.getByRole('button',{name,exact:true})
+    await button(page,'Memory map').click()
+    await select.selectOption('all')
+    await data.during('desktopFirstDraw',async()=>{
+      await sky.waitFor({timeout:45000})
+      assert.equal(await sky.getAttribute('data-points'),String(chats))
+      await sky.evaluate(()=>new Promise<void>(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))))
+    })
+    await capture('unavailable')
+    await action('Close memory map').click()
+    await page.evaluate(async grants=>{
+      for(const credentials of grants){
+        const r=await window.chatlas.memoryAdmin({op:'unlock',...credentials,confirmed:true})
+        if(!r.ok)throw Error(r.issue)
+      }
+    },grants)
+    await button(page,'Memory map').click()
+    await select.selectOption('all')
+    await data.during('desktopTopics',async()=>{
+      await map.getByText(/45,800 \/ 45,800 messages with verified embeddings/).waitFor({timeout:180000})
+      assert.ok(Number(await sky.getAttribute('data-lines'))>0)
+    })
+    await capture('topics')
+    const frames=await sky.evaluate(async node=>{
+      const durations:number[]=[]
+      for(let i=0;i<10;i++){
+        const {x,y,width,height}=node.getBoundingClientRect()
+        const start=performance.now()
+        node.dispatchEvent(new WheelEvent('wheel',{deltaY:i<5?-40:40,clientX:x+width/2,clientY:y+height/2,bubbles:true,cancelable:true}))
+        await new Promise<void>(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())))
+        durations.push(performance.now()-start)
+      }
+      return durations
+    })
+    for(const duration of frames)data.add('zoomTwoFramesMs',duration)
+    // With no selected conversation, magnification should reveal a dense
+    // neighborhood without picking an arbitrary conversation at the center.
+    await sky.press('Home')
+    for(let i=0;i<3;i++)await action('Zoom in').click()
+    assert.ok(Number(await sky.getAttribute('data-zoom'))>3)
+    await capture('neighborhood')
+    await sky.press('Home')
+    await sky.press('ArrowRight')
+    await data.during('desktopZoomToMessages',async()=>{
+      await sky.press('Enter')
+      await map.locator('canvas[aria-label="Message map"]').waitFor()
+    })
+    await action('By reply').click()
+    await capture('branch')
+    await action('Overview').click()
+    await action('All conversations').click()
+    await data.during('desktopSearch',async()=>{
+      await map.getByLabel('Search GBrain',{exact:true}).fill('Alternative ')
+      await action('Search').click()
+      await map.getByText(/800 conversations matching/).waitFor()
+    })
+    await capture('highlight')
+    const memory=await app.evaluate(({app})=>app.getAppMetrics().filter(m=>m.type==='Tab').map(m=>m.memory.workingSetSize))
+    data.add('desktopRendererMiB',memory.reduce((n,m)=>n+m,0)/1024)
+  }finally{await close()}
+}

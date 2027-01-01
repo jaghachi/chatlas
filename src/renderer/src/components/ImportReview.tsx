@@ -306,7 +306,7 @@ function TransferProgress({state,busy,act}:ReviewActions){
     <TransferTotals progress={transferProgress(runs)}/>
     {!transferring(state)&&<TransferSearch runs={runs.map(r=>({id:r.id,counts:r.counts,messages:r.summary.messages,
       name:(state.destinations.find(d=>d.project===r.project)?.name??'Original location')+' · '+r.target}))}/>}
-    <p>Follow progress in the sidebar or the GBrain indicator while Chatlas is open.</p>
+    <p>Follow GBrain progress at the bottom of the canvas while Chatlas is open.</p>
     <details className="import-details" open={runs.length<=3}><summary>Transfer by destination ({runs.length})</summary>
     {runs.map(run=>{
       const d=state.destinations.find(d=>d.project===run.project)

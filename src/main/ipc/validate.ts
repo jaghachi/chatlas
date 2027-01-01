@@ -1,6 +1,8 @@
 import { browserAction } from '../../core/browser'
 import {transferSearch} from '../../core/transfers'
 import { importMemoryAction } from '../../core/importMemory'
+import { memoryExplore } from '../../core/memoryExplore'
+import { analysisInput } from '../../core/memoryAnalysis'
 import { memoryAction,memoryBrowse,memoryRecords,pathInput,validateMemoryRequest } from '../../core/memory'
 import { resultAction } from '../../core/results'
 import { settingsAction,nodeSettings } from '../../core/routing'
@@ -105,6 +107,8 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
     case 'transferStatus': return check(z.strictObject({details:z.boolean()}).safeParse(value).success)
     case 'importMemory': return check(importMemoryAction.safeParse(value).success)
     case 'memoryBrowse': return check(memoryBrowse.safeParse(value).success)
+    case 'memoryExplore': return check(memoryExplore.safeParse(value).success)
+    case 'memoryAnalysis': return check(analysisInput.safeParse(value).success)
     case 'memoryAction': return check(memoryAction.safeParse(value).success)
     case 'memoryPaths': return check(pathInput.safeParse(value).success)
     case 'memoryRecords': return check(memoryRecords.safeParse(value).success)

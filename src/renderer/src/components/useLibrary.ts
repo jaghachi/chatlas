@@ -7,7 +7,8 @@ import { unwrap, type Workspace } from '../workspace'
 import type { Canvas } from './useCanvas'
 
 export type DataTab = 'Projects'|'Search'|'Memory'|'Import'|'Transfers'|'Export'|'Archive'|'Trash'|'Delete'
-export type MapView = { tab:'Project'|'Draft'|'Reply'|'Preview'|'Knowledge'; answer?:string }
+export type MapView = { tab:'Project'|'Draft'|'Reply'|'Preview'|'Knowledge'; answer?:string
+  browse?:import('../../../core/memoryExplore').MemorySelection&{chat?:string;message?:string;query?:string} }
 type Location = Citation | (Pick<Citation,'id'|'conversationId'> & {kind?:never})
 export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false) {
   const [info,setInfo] = useState<LibraryInfo>()
@@ -16,7 +17,7 @@ export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false)
   const transfers=useTransfers(w.host?.mode==='standalone',tab,settingsOpen)
   const [review,setReview] = useState<(Pick<ImportReview,'progress'|'options'> & {project?:string})>()
   const [map,showMap] = useState<MapView>()
-  const [knowledge,requestKnowledge]=useState<string>()
+  const [knowledge,requestKnowledge]=useState<import('../../../core/memoryExplore').MemorySelection>()
   const [source,target] = useState<Citation>()
   const [pending,navigate] = useState<Location>()
   const chat = w.snapshot?.conversation.id
@@ -48,6 +49,7 @@ export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false)
     w.setIssue(null)
     c.close()
     setReview(undefined)
+    requestKnowledge(undefined)
     target(ref)
     setTab(next)
     void refresh()
@@ -56,28 +58,22 @@ export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false)
     open('Import')
     setReview({progress,options,project})
   }
-  function close() { setTab(undefined) }
+  function close() { setTab(undefined);requestKnowledge(undefined) }
   function locate(ref:Location) {
     // Memory and Recovery results open another Data page in this same window.
     if (ref.kind !== 'memory' && ref.kind !== 'archive') close()
     navigate(ref)
     if (chat!==ref.conversationId) void w.open(ref.conversationId)
   }
-  useEffect(()=>{
-    if(knowledge&&chat===knowledge&&info?.active===active){
-      requestKnowledge(undefined)
-      open('Memory')
-    }
-  },[knowledge,chat,info?.active,active])
-  function searchKnowledge(id:string){
-    requestKnowledge(id)
-    if(id!==chat){close();void w.open(id)}
+  function searchKnowledge(project:string,folder?:string){
+    open('Memory')
+    requestKnowledge({project,folder})
   }
   async function switchProject(id:string) {
     const selected = w.conversations.find(chat => chat.projectId===id && !filing(w.organizer,chat).state)
     close()
     await w.open(selected?.id, id)
   }
-  return { active,info,model,transfers,searchKnowledge,refresh,reload,open,review,openReview,deleting,reviewDelete,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
+  return { active,info,model,transfers,knowledge,searchKnowledge,refresh,reload,open,review,openReview,deleting,reviewDelete,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
 }
 export type LibraryPanel = ReturnType<typeof useLibrary>

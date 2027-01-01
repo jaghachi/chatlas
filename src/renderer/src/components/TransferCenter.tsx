@@ -5,7 +5,8 @@ import {useState} from 'react'
 import {BrainCircuit,ChevronRight} from 'lucide-react'
 import {issues} from '../../../core/contracts'
 import {publicIssue} from '../../../core/errors'
-import {acceptedLabel,transferProgress,type TransferAction,type TransferBatch,type TransferProgress,type TransferRun} from '../../../core/transfers'
+import {checkedSources,type ImportReview} from '../../../core/importMemory'
+import {accepted,acceptedLabel,transferProgress,type TransferAction,type TransferBatch,type TransferProgress,type TransferRun} from '../../../core/transfers'
 import {unwrap} from '../workspace'
 import type {LibraryPanel} from './useLibrary'
 import {MemorySettings,type MemoryTarget} from './MemorySettings'
@@ -14,23 +15,50 @@ import './TransferCenter.css'
 type Props={library:LibraryPanel}
 const number=(n:number)=>n.toLocaleString()
 const progressText=(p:TransferProgress)=>p.label+' · '+acceptedLabel(p)
-export function TransferIndicator({library,compact=false}:Props&{compact?:boolean}){
+function importDetail(review:ImportReview){
+  const errors=review.destinations.filter(d=>d.issue).length
+  const setup=review.setup
+  if(review.activity){
+    if(review.activity.phase==='preparing')return 'Preparing preview'
+    return setup?number(checkedSources(setup))+' of '+number(setup.total)+' projects checked':'Setting up sources'
+  }
+  if(errors)return number(errors)+(errors===1?' source error':' source errors')
+  if(setup?.skipped)return number(setup.skipped)+(setup.skipped===1?' project skipped':' projects skipped')
+  if(review.runs.some(r=>r.counts.failed||r.counts.conflict))return 'Transfer errors'
+  if(review.runs.some(r=>r.state==='running'))return 'Transferring'
+  if(review.runs.some(r=>r.state==='paused'))return 'Transfer paused'
+  return 'Review import'
+}
+
+function indicatorContent(library:LibraryPanel,review:ImportReview|null){
   const {status,error}=library.transfers
   const p=status?.headline
-  if(!p&&!status?.reviews.length&&!error)return null
-  const title=error?'Status unavailable':p?progressText(p):'Review import'
-  const label=error?'Check status':!p?'Setup':p.active?p.percent+'%':p.label==='Transfer complete'?'Complete':p.label
+  if(review&&!p?.unresolved&&(review.activity||!p||
+    (review.draft&&review.runs.every(r=>r.state==='preview')))){
+    const saved=review.runs.reduce((n,r)=>n+accepted(r.counts),0)
+    return {kind:'import',label:importDetail(review),counts:number(saved)+' accepted',open:()=>library.openReview(review)}
+  }
+  if(!p&&!status?.reviews.length&&!error)return
   const open=()=>library.open('Transfers')
-  if(compact)return <button className="transfer-chip" onClick={open} aria-label={'GBrain transfer · '+title} title={title}>
-    <BrainCircuit/><span>GBrain</span>{label}
-  </button>
-  return <button className="sidebar-import sidebar-transfer" onClick={open} aria-label={'GBrain transfer · '+title} title={title}>
-    <span><strong><BrainCircuit/>GBrain transfer<ChevronRight/></strong>
-      {p&&!error?<><span>{p.label}<b>{p.percent}%</b></span>
-        <progress aria-label="Accepted by GBrain" max={p.total||1} value={p.accepted}/>
-        <small>{acceptedLabel(p)}{p.failed+p.conflict>0?' · '+number(p.failed+p.conflict)+' issues':''}</small>
-      </>:<small>{title}</small>}
-    </span>
+  if(error||!p)return {kind:'transfer',label:error?'Status unavailable':'Review import',open}
+  const problems=p.failed+p.conflict
+  const counts=acceptedLabel(p)+(problems?' · '+number(problems)+(problems===1?' issue':' issues'):'')
+  return {kind:'transfer',label:p.label,counts,progress:p,open}
+}
+
+export function TransferIndicator({library,review}:Props&{review:ImportReview|null}){
+  const content=indicatorContent(library,review)
+  if(!content)return null
+  const {kind,label,counts,progress,open}=content
+  const title=['GBrain '+kind,label,counts].filter(Boolean).join(' · ')
+  return <button className="canvas-transfer" aria-label={title} title={title} onClick={open}>
+    <BrainCircuit/><strong>GBrain <span>{kind}</span></strong><span>{label}</span>
+    {progress&&<>
+      <progress aria-label="Accepted by GBrain" max={progress.total||1} value={progress.accepted}/>
+      <b>{progress.percent}%</b>
+    </>}
+    {counts&&<small>{counts}</small>}
+    <ChevronRight/>
   </button>
 }
 

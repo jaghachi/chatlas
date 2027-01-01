@@ -1762,10 +1762,9 @@ test('Canvas-04 · dark and light selection controls fit the minimum desktop siz
     near((await rect(first)).y,(await rect(second)).y,'aligned')
     await button(page,'More').click()
     await button(page,'Duplicate').click()
-    assert.equal(await prompts(page).count(),4)
+    await t.waitFor(async()=>assert.equal(await prompts(page).count(),4))
     await page.keyboard.press('Control+z')
-    await frame(page)
-    assert.equal(await prompts(page).count(),2)
+    await t.waitFor(async()=>assert.equal(await prompts(page).count(),2))
     assert.equal(service.requests.length,0)
   }finally{await close()}
 })

@@ -965,6 +965,18 @@ test('Completed branches share one prompt, preserve the selected main and let ex
   await service.imports.handle({op:'start',operation,stamp:state.stamp,review:state.draft!.review,confirmed:true})
   await tick();await tick()
   assert.equal(server.pages.size,3)
+  const inventory=service.explorer.inventory
+  const view=await inventory.read({project:unassigned})
+  assert.deepEqual(view.view.chats.map(dot=>[dot.id,dot.count]),[[chat,3]])
+  assert.equal(view.view.sources[0]?.messages,3)
+  assert.equal(view.view.sources[0]?.queued,3)
+  assert.equal(view.view.sources[0]?.indexed,0)
+  assert.equal(view.view.sources[0]?.embedded,0)
+  assert.equal(view.view.nativeFacts.length,0)
+  const detail=inventory.detail(view,chat)
+  assert.deepEqual(detail.messages.map(m=>[m.id,m.parent]),[[q,undefined],[a,q],[b,q]])
+  assert.deepEqual((await inventory.search(view,'second choice'))[0]?.messages,[b])
+  assert.deepEqual(await inventory.search(view,'Still typing'),[])
   const result=service.transfers(true).batches[0]!
   assert.deepEqual(result.exclusions,run.summary.skipped)
   assert.equal(result.exclusions['Unfinished reply'],1)
@@ -1006,7 +1018,14 @@ test('Completed branches share one prompt, preserve the selected main and let ex
   await tick()
   assert.equal(server.pages.size,2)
   assert.ok(!(await search()).some(r=>r.source.origin?.id===a))
+  await assert.rejects(inventory.read({project:unassigned},view.view.stamp),{issue:'changed'})
+  const current=await inventory.read({project:'all'})
+  assert.deepEqual(current.view.chats.map(dot=>dot.count),[2])
+  assert.deepEqual(inventory.detail(current,chat).messages.map(m=>m.id),[q,b])
+  assert.deepEqual(await inventory.search(current,'Response tree'),[])
   assert.equal((await prepare(operation)).runs.find(r=>r.state==='preview')!.summary.messages,0)
+  api.apply((await preview([data])).stamp,true,8,{...prefs,allBranches:true})
+  assert.deepEqual((await inventory.read({project:'all'})).view.chats.map(dot=>dot.count),[2])
 })
 
 test('Only completed, visible ancestry qualifies for linking. A later hidden reply cannot be uploaded',async t=>{
@@ -1167,6 +1186,13 @@ test('Optional search checks a single accepted message, requires a semantic firs
   server.state.semanticPage=slug
   assert.deepEqual(await service.searchTransfer(input),{verified:true})
   assert.deepEqual(server.calls.filter(c=>c.name==='search'||c.name==='query').map(c=>c.args.source_id),['personal','personal'])
+  server.state.degraded=[{stage:'reranker_skipped',reason:'no_key'}]
+  assert.deepEqual(await service.searchTransfer(input),{verified:true})
+  server.state.degraded.push({stage:'vector_search'})
+  assert.deepEqual(await service.searchTransfer(input),{verified:false})
+  server.state.degraded=[null]
+  assert.deepEqual(await service.searchTransfer(input),{verified:false})
+  server.state.degraded=[]
   server.state.semanticPage='unknown-page'
   assert.deepEqual(await service.searchTransfer(input),{verified:false})
   server.state.semanticPage=''

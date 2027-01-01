@@ -2,6 +2,7 @@ import { resultResource } from '../storage/results'
 import { pathTips } from '../memory/migration'
 import { GBrainCheckError } from '../memory/gbrainCheck'
 import type { MemoryAdmin } from '../../core/memory'
+import { MapAnalysis } from '../memory/analysis'
 import { fileAccess,readChunks,saveImportedFile } from '../storage/importFiles'
 import { canPreviewFile } from '../../core/archives'
 import { open,writeFile } from 'node:fs/promises'
@@ -62,6 +63,7 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
                               router:import('../tools/router').ToolRouter) {
   const archives = new Archives(store)
   const participants=new Participants(store,connections,gateway)
+  const analysis=new MapAnalysis(store,connections)
   const promptFiles=new PromptFiles(store)
   const debates=new DebateCoordinator(participants,chat=>{
     if (!window.isDestroyed() && !window.webContents.isDestroyed() && window.webContents.getURL()===trustedURL)
@@ -196,6 +198,8 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
   handle('memoryPaths', input=>pathTips(store.library.db,input.project,input.chat,input.offset))
   handle('memoryRecords', input=>store.memory!.history.records(input))
   handle('memoryBrowse', input=>store.memory!.browse(input))
+  handle('memoryExplore', input=>store.memory!.explorer.explore(input))
+  handle('memoryAnalysis', input=>analysis.handle(input))
   handle('memoryAction', input=>store.memory!.action(input))
   handle('rebuild', () => store.library.rebuildOnline())
   function afterRemoval(ids:string[]) {
@@ -346,6 +350,7 @@ export function standalone(window: BrowserWindow, trustedURL: string, store: SQL
     router.disconnect()
     router.browser?.close()
     reviews.close()
+    analysis.close()
     archives.cancel()
     clear()
     promptFiles.clear()

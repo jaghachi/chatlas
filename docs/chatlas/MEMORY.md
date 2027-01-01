@@ -175,13 +175,13 @@ For a new import, use the [five setup steps](imports/README.md#optional-gbrain-t
 2. Choose **Preview locally**. **Include all completed branches** keeps each eligible question once and includes each completed reply when selected. The final reply can be unfinished without losing earlier completed exchanges. Archived or trashed chats, hidden messages, unsupported content and restricted sources stay out. For main-path-only messages or summaries, choose a completed path where needed.
 3. Check totals, excluded projects, destination addresses and outgoing records. Approve the listed destinations together and choose **Start transfer**. A selection change, a change in access or a preview older than one hour requires **Rebuild preview**. Each job checks the original source and content before writing. Repairing access to a skipped project requires a new review.
 
-Open **Memory map → Knowledge** and use **Hybrid search** or **Keyword search** for transferred chat pages. **Active facts** lists saved facts separately. An empty facts list can coexist with a completed transfer.
+Open **Settings → Data → Memories** or **Memory map → Knowledge** to [browse the transferred conversations](#browse-and-search-an-import). GBrain stores transferred messages as pages. An empty **Active facts** list can coexist with a completed transfer.
 
 Transferred alternatives remain quoted evidence. When automatic recall is enabled, Chatlas prefers relevant main-branch replies among returned alternatives. With no chosen main path, relevance determines the order. Explicit pins keep priority. Changing the main reply preserves other explicitly approved branches for manual search. Approval covers the reviewed messages only. Enabling recall and future capture are separate choices.
 
 ### Follow an approved transfer
 
-Open the **GBrain transfer** card in the sidebar, the GBrain indicator in the header when the sidebar is collapsed, or **Data → Transfers**. Closing Settings keeps transfers running while Chatlas is open. Approved work survives restart. Unlock the original connection if prompted. Older transfers with no saved batch identity appear separately.
+Click **GBrain transfer** at the bottom of the canvas or open **Data → Transfers**. Closing Settings keeps transfers running while Chatlas is open. Approved work survives restart. Unlock the original connection if prompted. Older transfers with no saved batch identity appear separately.
 
 - **Accepted** counts each committed, embedded or indexed record once. Only approved jobs contribute to the total. A batch containing summaries or saved memories shows a record breakdown. **Embedded** confirms embedding. **Indexed** requires an explicit indexing acknowledgment. **Indexing unconfirmed** means no such acknowledgment was received.
 - **Project details** shows progress and errors by destination. Pause, resume or retry failed work there. Cancelling stops remaining uploads. Already accepted and in-flight records can still exist at the destination. Lost responses are checked against the original request before retry, including after restart. If a manual write has no accessible receipt, check GBrain before re-entering the text. The job log does not retain the manual text.
@@ -194,6 +194,38 @@ Switching providers keeps both stores intact. Deliberately moving an accepted Na
 
 Removing, archiving or reassigning a source can also withdraw its owned projections. Chatlas suppresses known withdrawals immediately and tracks outstanding work at the old destination. A conflicting remote revision requires review. Chatlas never forces a replacement. A withdrawal leaves original conversations in Chatlas and cannot recall copies already sent to a model, another app, a backup or an independent derived store. Permanent conversation deletion still uses the normal Chatlas confirmation.
 
+## Browse and search an import
+
+On the standalone desktop, **Memories** and **Knowledge** start in the current project. Use the project picker to visit **Unassigned**, a named project, or **All my projects**. This is a browsing choice. It leaves the active chat, draft, sharing rules and write destination alone. Return to the active project to manage its records. The current Native project keeps its existing memory editor.
+
+If your import used **folders**, select the project that received the import and use **All folders** to choose a group. There may be many folders under **Unassigned** with no named projects. Folder views include nested folders. **Outside folders** shows chats filed directly under a project. Source-wide GBrain facts and Ask are unavailable inside a folder.
+
+1. Look for the conversation and message counts. Chatlas checks local transfer receipts against the current project, branch, content and visibility rules. It lists eligible accepted messages once, even with repeated imports. Shared conversations use anonymous labels. **Transfers** shows the wider transfer history, including work that can no longer be displayed.
+2. Use **Everything** to search titles and message text locally and request available GBrain page matches and saved facts. Press Enter or **Search** to submit. Typing alone sends nothing. A project can include permitted shared sources. **All my projects** can send the query to multiple servers. A specific folder restricts page matches to eligible messages there.
+3. Expand a conversation to read matching passages. **Map** and **Show message on map** take you to the selection. **Show all** clears a search. **Hybrid search**, **Keyword search** and **Active facts** remain available for a specific source. **Ask GBrain** uses GBrain's own answer model. Search works independently when that model is unavailable.
+4. Open the source count to see failures, capability checks and transfer receipts. GBrain can return up to eight pages and 100 facts per source. If a source is offline, local results remain usable. Opening Memories requests available saved facts. The map checks similarity support separately. **Refresh memories** rechecks the inventory after changes.
+
+Receipt counts describe the transfer. A queued embedding was pending at that time. The map reports current coverage only for messages checked against the selected GBrain embedding index. Neither a successful transfer nor a single search confirms full coverage.
+
+### Explore the map
+
+- One dot represents one conversation. Larger dots have more messages. Drag to pan, scroll over a dot to zoom, or select a title and choose **Explore messages**. Dense groups spread out as you zoom. Double-click a dot to open it directly. Use the arrow keys on the focused map, Enter to open, plus or minus to zoom, Home to fit and Backspace to return to the overview.
+- **By topic** opens with two independent reads. Dotted lines represent stored GBrain links. Solid lines represent similarity calculated from stored embeddings by the [optional GBrain operation](../../deploy/gbrain-neighbors/README.md). Chatlas sends authorized page identifiers and revisions to their own server. GBrain keeps the vectors and returns scores. Chatlas combines up to three strong, distinct passage matches per conversation pair within one source. It draws a limited set of strong matches and groups connected dots locally. The colors, example titles and approximate distances are visual aids.
+- **GBrain links** toggles stored relationships and shows the number of distinct directed message links. The overview draws one dotted line per connected conversation pair. Links within a single conversation appear when you explore its messages. Select a dot to see incoming and outgoing links, their relationship types and the target messages. **Find GBrain links** requests a fresh lookup for a single message.
+- Chatlas first checks whether a single-source grant has any visible links. When the count is zero it skips the entire scan. Otherwise it reads eligible links through the extension or walks the stock graph in small batches. Both endpoints must match the selected source, folder and current revisions. Page links to external documents and saved facts are outside the conversation map. The status reports unavailable and partial results separately. A stock walk reads up to 256 links per page, or up to 80 when only backlinks are available. The map stops at 100,000 links per source.
+- Larger projects load in batches. Chatlas requests one message per conversation before a second pass. The status first counts page checks, then messages scored. **Pause mapping** finishes the current batch. Browsing and search stay available. Resume within ten minutes or use **Refresh memories** to restart an expired session.
+- Conversations without visible connections remain **Ungrouped**. Newer conversations sit nearer the center, based on their latest dated visible message. Open the status at the bottom to check each source. Unconnected message dots remain in message order. Chatlas never fills missing vector matches with keyword guesses or agent output.
+- **By reply** follows the original parent links from left to right. Switching views preserves the selected message. Long conversations show 120 messages at a time. Use the inspector arrows and **Go to parent message** to cross page boundaries.
+- The **Project**, **Draft** and **Reply** tabs still explain context for the active chat. Change sharing in **Settings → Memory**.
+
+### Ask a saved agent about a selection
+
+Select dots with Ctrl-click, Command-click or **Add to selection**, or choose **Select topic**. Choose **Analyze selection**, an eligible saved agent and a question. In **All my projects**, the first selected conversation sets the project access boundary. A project-only agent cannot use Personal messages. An agent with memory off is excluded.
+
+**Preview request** checks access and page revisions with GBrain. Review the provider, destination, model, instructions, question, passages and omissions. A selection can include up to 512 items. The preview samples across conversations, using up to 16 passages of at most 1,800 characters each, subject to model context. Only **Send reviewed request** starts inference. The review expires after ten minutes, and Chatlas checks access and revisions again before sending.
+
+The model sees the reviewed request without tools, additional chat history, automatic recall or capture. A remote provider can receive the reviewed text. **Suggestions** toggles a temporary dashed layer. Suggested links must quote both selected passages. Verify the agent's interpretation yourself. Analysis leaves GBrain pages, stored links, facts and permissions unchanged.
+
 ## Provider and operation boundaries
 
 The workspace owner resolves memory separately from inference providers and custom tools. The small [provider contract](../../src/main/memory/provider.ts) covers retrieval, validation, listing, mutation, capabilities and optional relationships. [Native](../../src/main/memory/native.ts) reuses SQLite retrieval and the existing library. The [GBrain adapter](../../src/main/memory/gbrain.ts) calls a fixed set of supported MCP operations through a [source-restricted transport](../../src/main/memory/gbrainTransport.ts). [Context packing](../../src/core/memoryEvidence.ts) and display remain local.
@@ -201,6 +233,9 @@ The workspace owner resolves memory separately from inference providers and cust
 | GBrain operations | Use |
 | --- | --- |
 | `recall`, `get_page`, `query`, `search` | Automatic recall, current source checks, hybrid and keyword lookup |
+| `list_pages` | Capability discovery only. The transfer inventory uses local receipts. |
+| `list_link_sources` | Optional single-source check to skip scanning an empty graph. |
+| `chatlas_neighbors` | Optional, source-scoped read for the topic map. Returns revision-bound scores, coverage and batched graph links where authorized. |
 | `remember`, `forget` | Accepted facts, preferences, decision provenance, supersession and withdrawal |
 | `put_page`, `delete_page`, `get_write_request` | Stable source pages, revision checks, soft deletion and reconciliation |
 | `entity`, `traverse_graph`, `get_backlinks`, `find_conflicts`, `entity_timeline` | Authorized neighbors and relationship, conflict and supersession indicators |
@@ -215,7 +250,9 @@ For hub credentials, offline handoff and backup restrictions, read [Hub and reco
 
 `npm test` includes a controlled MCP peer, recovery checks and a synthetic 4,499-conversation archive. `npm run build` followed by `npm run test:desktop` exercises the Electron workflow with disposable profiles and simulated services.
 
-For a larger local check after building, run `npm run test:bench -- transfer-check 1 transfers`. Use a fresh label in place of `transfer-check` for each run. It measures setup, approval, progress and two scans of 4,500 synthetic chats across 49 destinations. It verifies that all 45,800 message IDs appear once in the queue, with the sender disabled and no GBrain page writes.
+For a larger local check after building, run `npm run test:bench -- transfer-check 1 transfers`. Use a fresh label for each run. It measures setup, approval, progress and two scans of 4,500 synthetic chats across 49 destinations. It verifies that all 45,800 message IDs appear once in the queue with the sender disabled. Synthetic receipts then exercise inventory, search, layout and branch navigation without any GBrain page writes.
+
+To include the Electron map, run `CHATLAS_TEST_EPHEMERAL_PORT=1 CHATLAS_BENCH_MAP=1 node --import tsx tests/bench/transfers.ts` after building. It measures first draw, simulated topic results, zoom, search and renderer memory. Set `MEMORY_MAP_SHOTS` to a temporary directory to capture the synthetic views. For a desktop suite sharing a machine with Ollama, use `CHATLAS_TEST_EPHEMERAL_PORT=1 npm run test:desktop`. The [isolated extension tests](../../deploy/gbrain-neighbors/README.md) verify actual GBrain scoring separately.
 
 The following **live checks write to a real test server**. Use fresh, disposable, non-federated sources named `orchard` and `harbor`, with distinct OAuth grants. Set `CHATLAS_GBRAIN_FIXTURE` to the private directory containing their `orchard.json` and `harbor.json` handoffs. The test accepts only numeric IPv4 loopback HTTP or HTTPS endpoints. Never use a production source.
 

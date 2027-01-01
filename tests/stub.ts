@@ -14,8 +14,14 @@ interface StubRequest {
 
 export let stubPort: number | undefined
 
+export function pointFixtureAtStub(db:import('node:sqlite').DatabaseSync){
+  if(process.env.CHATLAS_TEST_EPHEMERAL_PORT!=='1'||!stubPort||stubPort===11434)return
+  db.prepare("UPDATE profiles SET destination=? WHERE id='ollama' AND destination='http://127.0.0.1:11434'")
+    .run('http://127.0.0.1:'+stubPort)
+}
+
 // Only bind a free loopback port. Never stop or replace a user's Ollama service.
-export function stub(t: TestContext, port = 11434) {
+export function stub(t: TestContext, port = process.env.CHATLAS_TEST_EPHEMERAL_PORT==='1'?0:11434) {
   const sockets=new WeakSet<object>()
   const state = {
     tools:false,callBrowser:undefined as string|undefined,

@@ -17,7 +17,7 @@ export interface Meta {
   pages?:{slug:string;revision:string;localId:string}[]
   message?:{role:'assistant'|'user';parent:string|null;exchange:string;model?:string;provider?:string;at?:number}
   branchTips?:string[]; approvedTip?:string; dependencies?:string[]; citations?:Citation[]; transfer?:boolean; personal?:boolean
-  object?:'fact'|'page'; remoteId?:string; revision?:string; replaces?:string; index?:string
+  object?:'fact'|'page'; remoteId?:string; revision?:string; replaces?:string; index?:string;indexed?:boolean
   operation?:Mutation['op']; automatic?:boolean; cancelled?:boolean; outboundHash?:string; incoming?:boolean; uncertain?:boolean;intent?:string
 }
 export interface SourceKey { chat:string;localId:string;project:string;kind:SourceKind }
@@ -176,6 +176,14 @@ export function loadPayload(db:DatabaseSync,key:SourceKey,meta:Meta={},knownPath
     dependencies=refs.map(s=>s.id)
     text=String(row.text);role=String(row.kind);at=Number(row.effectiveAt);revision=Number(row.revision)
   }
+  return buildPayload(workspace,key,meta,text,at,role,dependencies,revision)
+}
+
+// The inventory can validate an imported batch without issuing the same
+// per-message queries again. Keep the exact projection hash in one place.
+export function buildPayload(workspace:string,key:SourceKey,meta:Meta,text:string,at:number|undefined,
+  role:string,dependencies:string[]=[],revision=0):Payload|undefined {
+  const {chat,localId,kind}=key
   if(!text.trim()||!text.isWellFormed()||text.includes('\0'))return
   text=cleanEvidence(text)
   if(!text.trim())return

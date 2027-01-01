@@ -7,7 +7,7 @@ import { checkGrant, GBrainCheckError } from './gbrainCheck'
 
 const operations=['whoami','sources_list','request_tools','recall','remember','forget','delta','entity','synthesize',
   'context_pack','search','query','get_page','put_page','delete_page','get_write_request','traverse_graph',
-  'get_backlinks','find_conflicts','entity_timeline','extract_facts'] as const
+  'get_backlinks','list_link_sources','find_conflicts','entity_timeline','extract_facts','list_pages','chatlas_neighbors'] as const
 export type Operation=typeof operations[number]
 const catalogue=z.array(z.object({name:z.string(),inputSchema:z.object({properties:z.record(z.string(),z.unknown()).optional()})})).max(1024)
 const strings=z.array(z.string()).max(2000)

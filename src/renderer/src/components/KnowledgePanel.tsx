@@ -1,15 +1,19 @@
-import { useState } from 'react'
-import { ArrowLeft, ArrowRight, BrainCircuit, FileText, Network, Pin, Search } from 'lucide-react'
+import { useState,type ReactNode } from 'react'
+import { ArrowLeft, ArrowRight, FileText, Folder, Network, Pin, RefreshCw, Search } from 'lucide-react'
 import { issues } from '../../../core/contracts'
 import { publicIssue } from '../../../core/errors'
-import type { ExternalPin } from '../../../core/library'
+import { unassigned,type ExternalPin } from '../../../core/library'
+import type { MemorySelection,SourceRead } from '../../../core/memoryExplore'
+import { MemoryCollection,SourceStatus,count } from './MemoryCollection'
+import { useMemoryCollection,readSource } from './useMemoryCollection'
+import { ConversationMap } from './ConversationMap'
 import type { Feature, Knowledge, KnowledgeItem, MemoryAction, MemoryBrowse, MemoryResult } from '../../../core/memory'
 import { unwrap } from '../workspace'
 import type { LibraryPanel } from './useLibrary'
 import './KnowledgePanel.css'
 
 export interface PinControl { pins:ExternalPin[];pin:(ref:ExternalPin)=>void }
-type Props=PinControl & {library:LibraryPanel;map?:boolean}
+type Props=PinControl & {library:LibraryPanel;map?:boolean;native?:ReactNode}
 type FactKind='preference'|'fact'|'decision'
 const asKind=(s?:string):FactKind=>s==='preference'||s==='decision'?s:'fact'
 const ref=({source:{id,revision}}:KnowledgeItem)=>({id,revision})
@@ -18,10 +22,10 @@ const outcomes:Record<MemoryResult['state'],string>={
   withdrawn:'Withdrawn. The original conversation remains in Chatlas.',pending:'Pending. See Settings → Memory → Transfer for progress.',
   skipped:'Skipped. No new record was written.',review:'Held for review by GBrain.'
 }
-const searchModes={list:'Active facts',hybrid:'Hybrid search',keyword:'Keyword search',pack:'Entity context',
+const searchModes={everything:'Everything',list:'Active facts',hybrid:'Hybrid search',keyword:'Keyword search',pack:'Entity context',
   changes:'Recent changes',synthesize:'Ask GBrain'}
 type SearchMode=keyof typeof searchModes
-const requirements:Record<SearchMode,Feature>={list:'facts',hybrid:'pages',keyword:'keyword',
+const requirements:Record<Exclude<SearchMode,'everything'>,Feature>={list:'facts',hybrid:'pages',keyword:'keyword',
   pack:'contextPack',changes:'changes',synthesize:'synthesis'}
 type SearchInput=Omit<MemoryBrowse,'conversationId'>
 interface View {input:SearchInput;data:Knowledge;center?:KnowledgeItem;selected?:string}
@@ -61,26 +65,61 @@ function NetworkView({view,pick}:{view:View;pick:(id:string)=>void}) {
 }
 
 export function KnowledgePanel(props:Props) {
+  const {library:l,map}=props
+  const initial=map?l.map?.browse:l.knowledge
+  const [project,choose]=useState(initial?.project??l.active)
+  const [folder,file]=useState(initial?.folder)
+  const w=l.workspace
+  const native=project===l.active&&l.info!.activeMemory?.provider==='native'&&!map
+  if(w.host?.mode!=='standalone')return native?props.native:<div className="work-body">Browse GBrain on the workspace owner.</div>
+  const folders=Object.entries(w.organizer.folders).filter(([,f])=>project==='all'||(f.projectId??unassigned)===project)
+    .sort((a,b)=>a[1].name.localeCompare(b[1].name))
+  const picker=<div className="mem-picker">
+    <Folder size={16}/>
+    <select aria-label="Memory project" value={project} onChange={e=>{choose(e.target.value);file(undefined)}}>
+      <option value="all">All my projects</option>
+      {l.info!.projects.map(p=><option key={p.id} value={p.id}>{p.name}{p.id===l.active?' · Current':''}</option>)}
+    </select>
+    {!native&&!!folders.length&&<select aria-label="Memory folder" value={folder??''} onChange={e=>file(e.target.value||undefined)}>
+      <option value="">All folders</option>
+      <option value="unfiled">Outside folders</option>
+      {folders.map(([id,f])=><option key={id} value={id}>
+        {project==='all'?(l.info!.projects.find(p=>p.id===(f.projectId??unassigned))?.name??'')+' / ':''}{f.name}</option>)}
+    </select>}
+  </div>
+  if(native)return <><div className="mem-bar">{picker}</div>{props.native}</>
+  return <Browser key={project+'/'+folder} {...props} picker={picker} selection={{project,folder}}/>
+}
+
+function Browser(props:Props&{picker:ReactNode;selection:MemorySelection}) {
   const {library:l,pin,pins,map}=props
   const active=l.info!.activeMemory!
   const chat=l.canvas.chat
-  const [mode,select]=useState<SearchMode>('list')
-  const sources=active.sources??[]
-  const [choice,scope]=useState(map&&sources.length>1?'all':sources.find(s=>s.own)?.id??sources[0]?.id)
+  const {project,folder}=props.selection
+  const initial=map&&l.map?.browse?.project===project&&l.map.browse.folder===folder?l.map.browse:undefined
+  const collection=useMemoryCollection(props.selection,!!map,initial?.query)
+  const here=active.provider==='gbrain'&&project===l.active&&!folder
+  const [mode,select]=useState<SearchMode>('everything')
+  const sources=here?active.sources??[]:collection.inventory?.sources.map(s=>({id:s.connection,name:s.name,own:false,personal:false}))??[]
+  const [chosen,scope]=useState<string>()
+  const choice=chosen??sources.find(s=>s.own)?.id??sources[0]?.id
   const current=sources.find(s=>s.id===choice)
-  const hasHistory=l.transfers.status?.hasImports||l.transfers.status?.headline
   const personal=!!current?.personal
   const capabilities=current?.own?active.capabilities:personal?active.personalCapabilities:undefined
-  const unsupported=(k:SearchMode)=>choice==='all'?!['list','hybrid','keyword'].includes(k):capabilities?.[requirements[k]]==='unavailable'
-  const readOnly=!active.writeDestination||active.capabilities?.writes==='unavailable'
-  const [query,ask]=useState('')
+  const unsupported=(k:SearchMode)=>k==='everything'?false:!!folder||!choice||
+    choice==='all'&&!['list','hybrid','keyword'].includes(k)||!here&&['pack','changes'].includes(k)||
+    k!=='synthesize'&&capabilities?.[requirements[k]]==='unavailable'
+  const readOnly=!here||!active.writeDestination||active.capabilities?.writes==='unavailable'
+  const [query,ask]=useState(initial?.query??'')
+  const [answer,answered]=useState<SourceRead>()
+  const [checks,checked]=useState<Record<string,SourceRead>>({})
   const [since,date]=useState('')
   const [view,show]=useState<View>()
   const [trail,trace]=useState<{input:SearchInput;label?:string}[]>([])
   const [error,fail]=useState(''),[notice,tell]=useState('')
   const [busy,working]=useState(false)
   const [confirm,approve]=useState<MemoryAction>()
-  const source=!map && l.source?.kind!=='memory'?l.source:undefined
+  const source=here&&!map && l.source?.kind!=='memory'?l.source:undefined
   const origin=source&&l.canvas.items.get(source.id)
   const [text,write]=useState(origin?('text' in origin?origin.text:origin.body).slice(0,8000):'')
   const [kind,category]=useState<FactKind>('fact')
@@ -104,7 +143,7 @@ export function KnowledgePanel(props:Props) {
       trace(back?trail.slice(0,-1):view && input.pin?[...trail.slice(-7),{input:view.input,
         label:view.center?.source.entity??view.center?.source.remoteId}]:[])
       show({input,center,data,selected:center?.source.id??data.items[0]?.source.id})
-    }catch(e){show(undefined);fail(issues[publicIssue(e)])}
+    }catch(e){fail(issues[publicIssue(e)])}
     finally{working(false)}
   }
   async function perform(action:MemoryAction){
@@ -113,12 +152,69 @@ export function KnowledgePanel(props:Props) {
     try{
       const result=unwrap(await window.chatlas.memoryAction(action))
       reset();show(undefined);trace([]);tell(outcomes[result.state])
+      collection.refresh()
       await l.refresh()
     }catch(e){fail(issues[publicIssue(e)])}
     finally{working(false)}
   }
-  function search(){
+  function transfers(){l.showMap(undefined);l.open('Transfers')}
+  function locate(id:string,message?:string){
+    l.close()
+    l.showMap({tab:'Knowledge',browse:{project,folder,chat:id,message,query:collection.search.query}})
+  }
+  function clear(){
+    ask('');select('everything');show(undefined);trace([]);answered(undefined);fail('');tell('')
+    collection.submit({mode:'everything'})
+  }
+  async function connectionCheck(){
+    const current=collection.view
+    if(!current||busy)return
+    working(true);fail('');tell('')
+    const results:Record<string,SourceRead>={}
+    let cursor=0
+    const queue=collection.inventory!.sources
+    async function worker(){
+      while(cursor<queue.length){
+        const s=queue[cursor++]!
+        try{results[s.connection]=await collection.checkSource(current!,s.connection)}
+        catch(e){
+          const issue=publicIssue(e)
+          if(issue==='changed'){collection.handle(issue);return}
+          fail(issues[issue])
+        }
+      }
+    }
+    try{
+      await Promise.all(Array.from({length:Math.min(3,queue.length)},worker))
+      checked(results)
+      const summary=Object.values(results)
+      if(queue.length>1)tell(summary.length+' of '+count(queue.length,'source')+' verified. Open source details for capabilities.')
+      else if(summary[0])tell('GBrain '+summary[0].version+' · '+(summary[0].askUnavailable||'Connection verified.'))
+    }finally{working(false)}
+  }
+  async function search(){
     const value=query.trim()||undefined
+    if(mode==='everything'){
+      show(undefined);trace([]);answered(undefined);fail('');tell('')
+      collection.submit({mode,query:value})
+      return
+    }
+    if(mode==='synthesize'&&collection.view&&choice){
+      working(true);fail('');tell('');answered(undefined)
+      try{
+        const status=checks[choice]??collection.sources[choice]?.result??collection.discovery[choice]?.result??
+          await collection.checkSource(collection.view,choice)
+        if(status.askUnavailable){fail(status.askUnavailable);return}
+        answered(await readSource(collection.view,choice,mode,value))
+      }catch(e){fail(issues[publicIssue(e)])}
+      finally{working(false)}
+      return
+    }
+    if(!here){
+      if(mode==='list'||mode==='keyword'||mode==='hybrid')
+        collection.submit({mode:mode==='list'?'facts':mode,connection:choice==='all'?undefined:choice,query:value})
+      return
+    }
     const target=choice==='all'?{all:true}:{source:choice}
     if(mode==='changes')return browse({op:'changes',...target,since:+new Date(since+'T00:00')})
     if(mode==='keyword'||mode==='hybrid')return browse({op:'search',mode,...target,query:value})
@@ -155,31 +251,69 @@ export function KnowledgePanel(props:Props) {
       </div>
     </div>
   }
-  if(!active.writeDestination || l.workspace.host?.mode==='hub')return <div className="work-body"><p>On the workspace owner, save sources in Settings → Connections → GBrain and select them in Memory.</p></div>
+  const available=collection.inventory?.sources.length
+  const health=choice?(checks[choice]??collection.sources[choice]?.result??collection.discovery[choice]?.result):undefined
+  const known=health?.capabilities??collection.inventory?.sources.find(s=>s.connection===choice)?.capabilities
+  const askReason=health?.askUnavailable??(known?.synthesis==='unavailable'?
+    'Ask GBrain is unavailable for this connection. Search is still available.':'')
+  function loadFacts(){
+    if(here&&choice){
+      select('list');ask('');void browse({op:'list',...(choice==='all'?{all:true}:{source:choice})})
+    }else{
+      select('list');ask('');collection.submit({mode:'facts',connection:choice==='all'?undefined:choice})
+    }
+  }
   return <div className={'knowledge-panel '+(map?'knowledge-map':'work-body')}>
+    <div className="mem-bar">
+      {props.picker}
+      {collection.inventory&&<>
+        <span className="mem-total">{count(collection.chats.length,'conversation')} · {count(collection.chats.reduce((n,c)=>n+c.count,0),'message')}</span>
+        {!!available&&<SourceStatus collection={collection} check={connectionCheck} checks={checks}/>}
+      </>}
+      <button title="Refresh memories" aria-label="Refresh memories" disabled={busy} onClick={()=>{clear();checked({});collection.refresh()}}><RefreshCw size={14}/></button>
+      {map&&<button onClick={()=>{l.showMap(undefined);l.searchKnowledge(project,folder)}}>Manage memory</button>}
+    </div>
     <div className="knowledge-header">
-      <p><BrainCircuit size={16}/>GBrain · {active.destinations.join(' · ')||'No sources selected for retrieval'} · {active.online}</p>
       <form className="knowledge-search" onSubmit={e=>{e.preventDefault();void search()}}>
-        {!!sources.length && <>
-        {sources.length>1 && <select aria-label="GBrain memory scope" value={choice} disabled={busy||!!edit||form}
-          onChange={e=>{scope(e.target.value);show(undefined);trace([]);approve(undefined);verify(false);select('list')}}>
-          <option value="all">All permitted sources</option>
-          {sources.map(c=><option key={c.id} value={c.id}>{c.own?c.personal?'Personal':'Own project':'Shared'} · {c.name}</option>)}</select>}
+        {mode!=='everything'&&sources.length>1 && <select aria-label="GBrain memory scope" value={choice} disabled={busy||!!edit||form}
+          onChange={e=>{scope(e.target.value);show(undefined);trace([]);approve(undefined);verify(false);answered(undefined);fail('')}}>
+          {['list','hybrid','keyword'].includes(mode)&&<option value="all">All permitted sources</option>}
+          {sources.map(c=><option key={c.id} value={c.id}>{here?(c.own?c.personal?'Personal · ':'Own project · ':'Shared · '):''}{c.name}</option>)}</select>}
         <select aria-label="GBrain search type" value={mode} disabled={busy}
-          onChange={e=>{select(e.target.value as SearchMode);show(undefined);trace([]);approve(undefined)}}>
+          onChange={e=>{
+            const k=e.target.value as SearchMode
+            if(!['list','hybrid','keyword'].includes(k)&&choice==='all')scope(undefined)
+            select(k);fail('');tell('');approve(undefined);answered(undefined)
+            if(k!=='synthesize'){show(undefined);trace([])}
+          }}>
           {Object.entries(searchModes).map(([k,v])=><option key={k} value={k} disabled={unsupported(k as SearchMode)}>
             {k==='hybrid' && capabilities?.embeddings==='unavailable'?'Page search · no vectors':v}</option>)}
         </select>
         {mode==='changes'?<input type="date" required aria-label="Changes since" value={since} onChange={e=>date(e.target.value)}/>:
-          <input type="search" aria-label="Search GBrain" required={mode!=='list'} maxLength={1600} placeholder={mode==='list'?'Optional text filter':mode==='pack'?'Entity slug':'Search this source'}
+          <input type="search" aria-label="Search GBrain" required={mode!=='list'} maxLength={1600}
+            placeholder={mode==='everything'?folder?'Search titles and messages':'Search titles, messages and saved facts':
+              mode==='list'?'Optional text filter':mode==='pack'?'Entity slug':mode==='synthesize'?'Ask a question':'Search this source'}
             value={query} onChange={e=>ask(e.target.value)}/>}
-        <button className="primary" disabled={busy||unsupported(mode)||mode!=='changes'&&mode!=='list'&&!query.trim()}><Search/>{mode==='list'?'Load facts':mode==='synthesize'?'Ask GBrain':'Search'}</button>
-        </>}
-        {!map && <button type="button" disabled={busy||!form&&readOnly} onClick={()=>{reset();add(!form)}}>{form?'Cancel edit':'New memory'}</button>}
+        <button className="primary" disabled={busy||!collection.view||unsupported(mode)||mode==='synthesize'&&!!askReason||
+          mode!=='changes'&&mode!=='list'&&!query.trim()}><Search/>{mode==='list'?'Load facts':mode==='synthesize'?'Ask GBrain':'Search'}</button>
+        {mode==='everything'&&!!sources.length&&!folder&&<button type="button" disabled={busy||!collection.view} onClick={loadFacts}>Load facts</button>}
+        {!map && here&&<button type="button" disabled={busy||!form&&readOnly} onClick={()=>{reset();add(!form)}}>{form?'Cancel edit':'New memory'}</button>}
       </form>
-      {mode==='synthesize' && <small>Asking GBrain sends your question and matching evidence to its configured language model. Verify the generated answer independently.</small>}
-      {!map && <small>{readOnly?'Writes unavailable':'New memories go to'} · {active.writeDestination}. Shared sources are read-only.</small>}
-      {map && <small>GBrain relationships are inferred or stored links. They do not change branches, canvas connections or access.</small>}
+      {mode==='synthesize' && <div className="mem-actions">
+        <small>{askReason||'Asking GBrain sends your question and matching evidence to its configured answer model.'}</small>
+        <button disabled={busy} onClick={connectionCheck}>Check connection</button>
+      </div>}
+      {answer&&<details open><summary>GBrain answer · verify against its sources</summary><pre>{answer.notice}</pre>
+        {answer.items.map(i=><p key={i.source.id}>{i.label} · {i.text}</p>)}</details>}
+      <div className="mem-actions mem-subhead">
+        {(view||collection.search.query||mode!=='everything')&&<button disabled={busy} onClick={clear}><ArrowLeft/>Show all</button>}
+        {collection.search.query&&<small>{count(collection.filtered.length,'conversation')} matching “{collection.search.query}” · GBrain returns limited results</small>}
+        {mode==='everything'&&!!available&&available>1&&<small>Search sends your query to {available} permitted GBrain sources.</small>}
+        {!here&&<small>Read-only view · Your active chat stays in its project.</small>}
+        {!map&&here&&active.writeDestination&&<small>{readOnly?'Writes unavailable':'New memories go to'} · {active.writeDestination}. Shared sources are read-only.</small>}
+        {map&&here&&!collection.search.query&&!view&&<small>Transferred chats are saved as pages. Facts are separate.</small>}
+        <button onClick={transfers}>View transfers</button>
+      </div>
       {view && !!trail.length && <div className="settings-actions">
         <button disabled={busy} onClick={()=>void browse(trail.at(-1)!.input,undefined,true)}><ArrowLeft/>Reload previous results</button>
         <span>{[...trail.map(v=>v.label),view.center?.source.entity??view.center?.source.remoteId].filter(Boolean).join(' → ')}</span>
@@ -209,22 +343,19 @@ export function KnowledgePanel(props:Props) {
       <div className="settings-actions"><button className="primary" disabled={busy} onClick={()=>void perform(confirm)}>Confirm change</button>
         <button onClick={()=>approve(undefined)}>Cancel</button></div>
     </div>}
-    {hasHistory&&sources.length>0&&!busy&&!form&&!confirm&&(!view||view.input.op==='list'&&!view.data.items.length&&!view.data.notice)?
-      <div className={map?'mm-empty':'knowledge-details'}>
-        <BrainCircuit/>
-        {view&&<strong>No matching facts</strong>}
-        <p>Transferred chats are saved as pages. Use {capabilities?.embeddings==='unavailable'?'Page search':'Hybrid search'} or Keyword search to find them.
-          Active facts lists saved facts separately. No query is sent while you type.</p>
-        <button onClick={()=>{l.showMap(undefined);l.open('Transfers')}}>View transfers</button>
-      </div>:view && map?<div className="mm-body">
+    {collection.error&&<p role="alert">{collection.error} <button onClick={collection.refresh}>Refresh</button></p>}
+    {view && map?<div className="mm-body">
       <NetworkView view={view} pick={selected=>show({...view,selected})}/>
       <section className="mm-inspector" aria-label="Knowledge details">{selected && inspect(selected)}</section>
     </div>:view?<>{view.center && inspect(view.center)}
       {view.data.links?.map((link,i)=><p key={i}>{link.from} → {link.kind} → {link.to}</p>)}
       {view.data.items.map(inspect)}
       {!view.data.items.length&&!view.data.notice && <p>No active records found.</p>}</>:
-      !busy && <div className={map?'mm-empty':''}><BrainCircuit/><p>{sources.length?'Load facts or search GBrain to inspect current records and follow their sources. No query is sent while you type.':'Choose retrieval sources in Settings → Memory → Preferences.'}</p></div>}
-    {!map && !!native.length && <details><summary>Transfer approved Native memories from this chat · {native.length}</summary>
+      !collection.inventory?!collection.error&&<div className="mem-loading" role="status">Checking transferred conversations…</div>:
+      map?<ConversationMap collection={collection} initial={initial} library={l} checks={checks}/>:
+      <MemoryCollection key={collection.search.mode+'/'+collection.search.query} collection={collection} folders={l.workspace.organizer.folders}
+        locate={locate} onFacts={loadFacts}/>}
+    {!map && here && !!native.length && <details><summary>Transfer approved Native memories from this chat · {native.length}</summary>
       {native.map(m=><div key={m.id} className="knowledge-details"><strong>{m.kind} · {m.scope}</strong><pre>{m.text}</pre>
         <button disabled={busy||(m.scope==='personal'?active.personalCapabilities:active.capabilities)?.writes==='unavailable'}
           onClick={()=>approve({...approval,op:'toExternal',id:m.id,revision:m.revision})}>Move to GBrain…</button></div>)}</details>}

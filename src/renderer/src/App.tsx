@@ -13,6 +13,7 @@ import { ancestry } from '../../core/conversations'
 import { useWorkspace } from './workspace'
 import type { ExternalPin, RecallOptions } from '../../core/library'
 import { refOf, type CardRevision } from '../../core/graph'
+import { usePendingImport } from './components/ImportReview'
 import { TransferIndicator } from './components/TransferCenter'
 import { useLibrary } from './components/useLibrary'
 import { ProjectRemoval } from './components/ProjectRemoval'
@@ -85,6 +86,7 @@ function App() {
   const library = useLibrary(workspace,canvas,model,!!section)
   const tools=useTools(library)
   const settingsPage = library.tab ? 'Data' : section ?? (tools.view && 'Tools')
+  const pendingImport = usePendingImport(workspace.host?.mode === 'standalone' && !settingsPage)
   function showSettings(page?: SettingsPage) {
     // Direct shortcuts and the Settings navigation share the same dialog.
     if (page !== 'Tools') tools.open(undefined)
@@ -252,12 +254,11 @@ function App() {
   return <RunContext value={runs}><DiscussionContext value={discussion.actions}><AgentContext value={agents}><ActivityContext value={tools}><div className="workspace" data-theme={theme} style={styles}>
     <div className="chat-area">
     {sidebar && <Sidebar org={org} library={library} conversations={workspace.allConversations} current={id}
-      settingsOpen={!!settingsPage} open={open} theme={theme} setTheme={setTheme}/>}
+      review={pendingImport} open={open} theme={theme} setTheme={setTheme}/>}
     <main>
       <header className="chat-header">
         <button className="icon" aria-label="Toggle conversations" title="Toggle conversations" aria-expanded={sidebar}
           onClick={toggleSidebar}><PanelLeft/></button>
-        {!sidebar && <TransferIndicator library={library} compact/>}
         {!sidebar && <button className="icon" title="New conversation" aria-label="New conversation" onClick={() => open()}><Plus/></button>}
         <div className="history">
           <button className="icon" aria-label="Back" disabled={history.id !== id || !history.back.length} onClick={() => travel('back')}><ArrowLeft/></button>
@@ -311,6 +312,7 @@ function App() {
           parentId={parent?.id ?? null} selection={canvas.selection} edit={edit} answer={answer} focusInput={focusInput}
           busy={!!snapshot.live || working || (mainRun.enabled?!mainRun.ready:!org.ready || !!budgetIssue)}/>
       </DraftContent></FloatingEnvironment>
+      <TransferIndicator library={library} review={pendingImport}/>
     </main>
     </div>
     {browser.open && <BrowserPanel chat={id} messages={snapshot.messages} selected={selectedId} run={mainRun} close={browser.close}/>}

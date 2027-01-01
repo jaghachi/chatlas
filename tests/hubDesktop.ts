@@ -11,7 +11,7 @@ import { HubClient } from '../src/hub/client'
 import { storagePlan } from './hubFixture'
 import { button,desktop,send,settled,temporaryProfile } from './harness'
 import { foreground,until } from './foreground'
-import { stub } from './stub'
+import { pointFixtureAtStub,stub } from './stub'
 import { peerReply,task } from './debateFixture'
 import { versionOf } from '../src/core/agents'
 import { issues } from '../src/core/contracts'
@@ -126,6 +126,7 @@ test('P6-02 abrupt foreground host termination during C3 requires review and res
   const initial=await Lease.acquire(root)
   const store=initial.open('standalone')
   store.setAvailability('ollama',true)
+  pointFixtureAtStub(store.library.db)
   const project=store.library.change({ op:'create',name:'Recover' })
   const chat=store.create(project)
   const note=store.graph.insert(chat,0,{ kind:'note',body:'Controlled field data',title:'Field',sources:[] },
