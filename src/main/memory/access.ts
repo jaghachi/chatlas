@@ -60,7 +60,7 @@ export class MemoryAccess {
     return {item:structuredClone(item),grant}
   }
   private origin(source:ExternalSource,project:string){
-    const origin=projectionOrigin(this.db,source)
+    const origin=projectionOrigin(this.db,source,project)
     if(origin && origin.kind==='message'){
       const meta:Meta=JSON.parse(origin.metadata)
       const row=this.db.prepare('SELECT parentId,role FROM messages WHERE id=?').get(origin.localId)
@@ -94,6 +94,12 @@ export class MemoryAccess {
       }
       if(meta.message?.model)source.model=meta.message.model
       if(meta.message?.provider)source.inference=meta.message.provider
+    }
+    if(origin && origin.project!==project){
+      // A shared fact's provenance contains private local chat and
+      // citation IDs. Its provider identity still supports revalidation.
+      delete source.origin
+      delete source.provenance
     }
     if(origin && origin.project===project){
       const id=origin.kind==='message'||origin.kind==='summary'?origin.localId:origin.dependencies[0]

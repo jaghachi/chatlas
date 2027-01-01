@@ -88,7 +88,7 @@ export function KnowledgePanel(props:Props) {
     </select>}
   </div>
   if(native)return <><div className="mem-bar">{picker}</div>{props.native}</>
-  return <Browser key={project+'/'+folder} {...props} picker={picker} selection={{project,folder}}/>
+  return <Browser key={project+'/'+folder+'/'+l.version} {...props} picker={picker} selection={{project,folder}}/>
 }
 
 function Browser(props:Props&{picker:ReactNode;selection:MemorySelection}) {

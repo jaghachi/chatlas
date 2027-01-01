@@ -1,11 +1,11 @@
 import { initializeOwner } from './hubSchema'
-import { memorySchema } from './memorySchema'
+import { memorySchema,moveSchema,completeMoveSchema } from './memorySchema'
 import { migrateHistory } from './historySchema'
 import { debateSchema } from './debateSchema'
 import { initializeAgents } from './agents'
 import { toolSchema } from './toolSchema'
 import type { DatabaseSync } from 'node:sqlite'
-import { initializeLibrary } from './librarySchema'
+import { initializeLibrary,releaseIndex } from './librarySchema'
 import { LOCAL } from '../../core/connections'
 import { schemaVersion, versionOf, visualSchema } from './migrations'
 
@@ -235,4 +235,9 @@ export function migrate(db: DatabaseSync, target = schemaVersion) {
     ) STRICT;
     PRAGMA user_version=18;
   `)
+  if (target >= 19 && version < 19) db.exec(moveSchema+releaseIndex)
+  if (target >= 20 && version < 20) {
+    if (version === 19) completeMoveSchema(db)
+    db.exec('PRAGMA user_version=20')
+  }
 }

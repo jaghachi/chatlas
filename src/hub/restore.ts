@@ -10,6 +10,10 @@ import { migrate } from '../main/storage/schema'
 import { schemaVersion,verifyDatabase,versionOf } from '../main/storage/migrations'
 import { Lease, archiveFile, canary, ownerRow, probeWorkspace, reservationFile } from '../main/workspace'
 import { Library } from '../main/storage/library'
+import { trackMove,trackExternal,refreshMoveLinks } from '../main/storage/moveLinks'
+import { pauseMoveJobs } from '../main/storage/memorySchema'
+import { inherited } from '../core/memory'
+import { unassigned } from '../core/library'
 import { prepareSearch } from '../main/storage/librarySchema'
 import { ownership, revokeMemory } from '../main/storage/policy'
 import { recall } from '../main/storage/recall'
@@ -26,7 +30,9 @@ export function reserve(lease:Lease) {
 export function deletionLedger(db:DatabaseSync) {
   return { workspace:ownerRow(db).workspace,rows:db.prepare('SELECT kind,id,at FROM deletion_log').all(),
     erased:db.prepare('SELECT * FROM erased_sources').all(),forgotten:db.prepare('SELECT id FROM forgotten').all(),
-    withdrawals:versionOf(db)>=15?db.prepare('SELECT * FROM memory_withdrawals').all():[] }
+    withdrawals:versionOf(db)>=15?db.prepare('SELECT * FROM memory_withdrawals').all():[],
+    moves:versionOf(db)>=19?db.prepare(`SELECT h.*,c.projectId,c.epoch currentEpoch FROM memory_moves h
+      JOIN conversations c ON c.id=h.chat ORDER BY h.epoch`).all():[] }
 }
 
 function reconcile(db:DatabaseSync,library:Library,ledger:ReturnType<typeof deletionLedger>) {
@@ -48,6 +54,35 @@ function reconcile(db:DatabaseSync,library:Library,ledger:ReturnType<typeof dele
       .run(r.connection!,r.object!,r.remoteId!,r.localId!,r.at!)
     if(r.object!=='evidence')db.prepare("UPDATE memory_projections SET state='withdrawn' WHERE connection=? AND localId=? AND remoteId=?")
       .run(r.connection!,r.localId!,r.remoteId!)
+  }
+  const moved=new Set<string>()
+  for(const row of ledger.moves){
+    const chat=String(row.chat),destination=String(row.projectId)
+    const original=db.prepare('SELECT epoch FROM conversations WHERE id=?').get(chat)
+    if(!original)continue
+    db.prepare('INSERT OR IGNORE INTO memory_moves(chat,epoch,batch,previous,destination,at,target,targetGrant) VALUES (?,?,?,?,?,?,?,?)')
+      .run(chat,row.epoch!,row.batch!,row.previous!,row.destination!,row.at!,row.target??null,row.targetGrant??null)
+    if(Number(original.epoch)>=Number(row.currentEpoch))continue
+    if(!db.prepare('SELECT 1 FROM projects WHERE id=?').get(destination)){
+      // A project created after the checkpoint has no verified settings in
+      // this copy. Keep its identity without inheriting broad sharing rules.
+      db.prepare('INSERT INTO projects(id,name,recall) VALUES (?,?,0)').run(destination,'Recovered '+destination)
+      db.prepare('INSERT INTO memory_bindings VALUES (?,?,1,0)').run(destination,JSON.stringify({...inherited,mode:'isolated'}))
+    }
+    moved.add(chat)
+    db.prepare('UPDATE conversations SET projectId=?,epoch=? WHERE id=?').run(destination,row.currentEpoch!,chat)
+    db.prepare(`UPDATE memory SET projectId=?,status=CASE WHEN ? AND status IN ('accepted','proposal') THEN 'review'
+      ELSE status END WHERE conversationId=?`).run(destination,+(destination===unassigned&&row.epoch!==row.currentEpoch),chat)
+  }
+  if(moved.size){
+    trackMove(db,[...moved])
+    const ids=JSON.stringify([...moved])
+    const inactive=db.prepare(`WITH targets AS (SELECT value FROM json_each(?))
+      UPDATE memory_projections SET state='moving' WHERE state='active' AND
+        (chat IN targets OR EXISTS(SELECT 1 FROM json_each(metadata,'$.citations') WHERE json_extract(value,'$.conversationId') IN targets))
+        RETURNING connection,kind,remoteId`).all(ids)
+    trackExternal(db,inactive.map(p=>({connection:String(p.connection),kind:String(p.kind),remoteId:String(p.remoteId)})))
+    db.exec('UPDATE projects SET revision=revision+1')
   }
 }
 
@@ -84,6 +119,8 @@ function rebuild(file:string,meta:Manifest,ledger?:ReturnType<typeof deletionLed
     UNION ALL SELECT 1 FROM memory_provisioner`).get(),'storage')
   const library=new Library(db,run=>run())
   if (ledger) reconcile(db,library,ledger)
+  refreshMoveLinks(db)
+  db.exec(pauseMoveJobs)
   // A backup has no current authority to replay an external write. Historical
   // runs require resume. Ambiguous deliveries and pending withdrawals wait for
   // the owner to retry them, even after a credential is supplied.

@@ -46,11 +46,18 @@ export class MemoryService extends MemoryAccess {
     this.settings.close()
   }
   changeProject(edit:ProjectEdit){
+    const before=this.db.prepare('SELECT generation FROM memory_move_repair').get()!.generation
     const id=this.store.library.change(edit)
+    if(this.db.prepare('SELECT generation FROM memory_move_repair').get()!.generation!==before)this.invalidate()
     // Creation is local even if the optional service is offline. Failures
     // remain visible beside the pending project and require explicit retry.
     if(edit.op==='create')void this.settings.provisioning.created(id).catch(()=>{})
     return id
+  }
+  private invalidate(){
+    this.clearHandles()
+    this.history.cancel()
+    this.explorer.invalidate()
   }
   async native(edit:MemoryEdit){
     const chat=edit.conversationId
@@ -104,15 +111,17 @@ export class MemoryService extends MemoryAccess {
       case 'retry':this.sync.retry(action.id);break
       case 'withdraw':{
         const item=projection(this.db,action.connection,action.id)
-        check(item && item.owned && item.state==='active','memoryScope')
+        check(item && item.owned && ['active','moving'].includes(item.state),'memoryScope')
         this.store.atomic(db=>{
-          withdrawProjection(db,item,true)
+          const copies=db.prepare("SELECT connection FROM memory_projections WHERE localId=? AND state IN ('active','moving')").all(item.localId)
+          for(const row of copies)withdrawProjection(db,projection(db,String(row.connection),item.localId)!,true)
           this.store.library.bump(item.project)
         })
         break
       }
     }
-    if(!['status','layout','test','testProvisioner','diagnose','analyze','stopAnalysis'].includes(action.op))this.clearHandles()
+    if(['bind','link','defaults','remove','lock'].includes(action.op))this.invalidate()
+    else if(!['status','layout','test','testProvisioner','diagnose','analyze','stopAnalysis'].includes(action.op))this.clearHandles()
     const activity=Object.fromEntries(this.db.prepare(`SELECT state,count(*) AS n FROM memory_sync_jobs
       WHERE state!='preview' GROUP BY state`).all().map(row=>[String(row.state),Number(row.n)]))
     const issues=this.db.prepare(`SELECT id,connection,chat,kind,state,issue FROM memory_sync_jobs

@@ -179,7 +179,7 @@ export default function Sidebar({ org, library, review, conversations, current, 
         onChange={e => chooseProject(e.target.value)}>
         {library.info?.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
       </select>
-      <button className="icon" title="Projects and data" aria-label="Projects and data" onClick={() => library.open('Projects')}><Database/></button>
+      {library.workspace.host?.mode==='standalone' && <button className="icon" title="Projects and data" aria-label="Projects and data" onClick={() => library.open('Projects')}><Database/></button>}
       <button className="icon" title="Search project text" aria-label="Search project text" onClick={() => library.open('Search')}><ScanSearch/></button>
     </div>
     <label className="search">

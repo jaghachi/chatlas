@@ -15,7 +15,7 @@ import { connectionFailure } from '../src/main/memory/gbrainCheck'
 import { validate } from '../src/main/ipc/validate'
 import { pathTips } from '../src/main/memory/migration'
 import { simulatedMemory } from './memoryFixture'
-import { pending, request, route, temporary } from './helpers'
+import { earlyMoves, pending, request, route, temporary } from './helpers'
 
 function setup(t:TestContext){
   const env=temporary(t)
@@ -347,8 +347,10 @@ test('A pending withdrawal is locally suppressed, including after reassignment a
   lib.change({op:'move',chats:[id],projectId:other})
   assert.equal((await status()).activity.pending,2)
   const target=service.settings.db.prepare('SELECT count(*) n FROM memory_withdrawals').get()!.n
-  assert.equal(target,2)
+  assert.equal(target,0)
+  assert.equal(db.prepare("SELECT count(*) n FROM memory_projections WHERE state='moving'").get()!.n,2)
   lib.remove(id,lib.previewRemoval(id).stamp,true)
+  assert.equal(db.prepare('SELECT count(*) n FROM memory_withdrawals').get()!.n,2)
   assert.equal(db.prepare('SELECT id FROM conversations WHERE id=?').get(id),undefined)
   await advance()
   assert.equal(server.pages.size,1)
@@ -523,7 +525,7 @@ test('Reviewed summary capture is opt-in, coalesces revisions and skips private 
   assert.equal(store.graph.load(id).materials.find(m=>m.id===card.id)?.body,'Private revision')
 })
 
-test('A moved source retracts a transferred fact in another conversation, including its correction',async t=>{
+test('A separated source hides a corrected remote-only fact until its original evidence returns',async t=>{
   const {id,project,store,lib,add,service,advance,pin,other}=setup(t)
   const remote=await simulatedMemory(t)
   const prompt=add('Preference from first chat')
@@ -544,8 +546,17 @@ test('A moved source retracts a transferred fact in another conversation, includ
   lib.change({op:'move',projectId:other,chats:[id]})
   assert.equal((await service.browse({op:'list',conversationId:destination})).items.length,0)
   await advance()
-  assert.equal(remote.facts.size,0)
+  assert.equal(remote.facts.size,1)
+  assert.equal(remote.calls.filter(c=>c.name==='forget').length,0)
   assert.equal(store.read(id).messages[0]?.text,'Preference from first chat')
+  lib.change({op:'move',projectId:project,chats:[id]})
+  await advance()
+  assert.equal((await service.browse({op:'list',conversationId:destination})).items[0]?.text,'Revised preference')
+  lib.change({op:'move',projectId:other,chats:[id]})
+  assert.equal((await service.browse({op:'list',conversationId:destination})).items.length,0)
+  lib.change({op:'move',projectId:project,chats:[id]})
+  await advance()
+  assert.equal((await service.browse({op:'list',conversationId:destination})).items[0]?.text,'Revised preference')
 })
 
 test('One manual approval cannot create two writes after a lost response and a temporary hub unlock leaves no secret reference',async t=>{
@@ -757,4 +768,461 @@ test('Explicit synthesis needs current source-qualified citations and a skipped 
   remote.state.foreignEdge=false
   remote.pages.clear()
   await assert.rejects(service.browse(query),{issue:'memoryScope'})
+})
+
+test('Move · two authorized servers receive the same page slug, with early safe removal and offline delivery',async t=>{
+  const {lib,id,project,other,service,advance,add,db}=setup(t)
+  const a=await simulatedMemory(t,'old'),b=await simulatedMemory(t,'new')
+  const earlier=add('Never approved for capture')
+  const source=await a.enable(service,project,true),target=await b.enable(service,other)
+  add('Transfer my project notes',id,earlier.answerId)
+  await advance()
+  const [slug]=a.pages.keys()
+  assert.ok(slug)
+  const requests=[a.state.requests,b.state.requests]
+  b.state.offline=true
+  lib.change({op:'move',projectId:other,chats:[id]})
+  assert.deepEqual([a.state.requests,b.state.requests],requests)
+  const status=service.transfers(true).moves!
+  assert.equal(status.removal.total,1)
+  assert.equal(status.delivery.total,1)
+  assert.equal(status.delivery.complete,0)
+  assert.deepEqual(service.transfers(false).moves!.groups,[])
+  assert.equal(status.groups[0]?.from,'Perceptile')
+  assert.equal(status.groups[0]?.to,'Academic OpenPI')
+  assert.equal(db.prepare("SELECT 1 FROM memory_projections WHERE state='active'").get(),undefined)
+  assert.equal(db.prepare('SELECT 1 FROM memory_withdrawals').get(),undefined)
+  await advance()
+  await advance()
+  assert.equal(a.pages.size,0)
+  assert.equal(b.pages.size,0)
+  assert.ok(db.prepare("SELECT 1 FROM memory_sync_jobs WHERE kind='moveDeliver' AND state='pending'").get())
+  b.state.offline=false
+  await advance()
+  assert.equal(b.pages.size,1)
+  assert.equal(service.transfers(true).moves!.removal.complete,1)
+  assert.equal(service.transfers(true).moves!.delivery.complete,1)
+  assert.match(b.pages.get(slug)!.content,new RegExp('Owner · '+other))
+  assert.match(b.pages.get(slug)!.content,/Transfer my project notes/)
+  assert.doesNotMatch(b.pages.get(slug)!.content,/Never approved/)
+  assert.equal(db.prepare("SELECT connection FROM memory_projections WHERE state='active'").get()?.connection,target)
+  assert.equal(db.prepare("SELECT connection FROM memory_projections WHERE state='relocated'").get()?.connection,source)
+  assert.equal((await service.browse({op:'list',conversationId:id})).items.length,0)
+  assert.equal((await service.browse({op:'search',conversationId:id,query:'notes',mode:'keyword'})).items.length,1)
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM memory_move_transfers').all()),/Transfer my project notes|synthetic-/)
+})
+
+test('Move · a corrected fact waits for the exact destination receipt across restart',async t=>{
+  const {id,project,other,service,lib,advance,pin,db,vault,reopen}=setup(t)
+  const a=await simulatedMemory(t,'A'),b=await simulatedMemory(t,'B')
+  const original=lib.memory({op:'remember',kind:'decision',conversationId:id,text:'Old local decision',scope:'project',accepted:true,sources:[]})!
+  await a.enable(service,project)
+  await b.enable(service,other)
+  const approval={conversationId:id,confirmed:true} as const
+  await service.action({...approval,op:'toExternal',id:original.id,revision:original.revision})
+  await advance()
+  const first=(await service.browse({op:'list',conversationId:id})).items[0]!
+  await service.action({...approval,op:'correct',pin:pin(first.source),text:'Current decision on A',kind:'decision'})
+  b.state.drop='remember'
+  service.changeProject({op:'move',projectId:other,chats:[id]})
+  await advance()
+  const pending=db.prepare("SELECT id,state FROM memory_sync_jobs WHERE kind='moveDeliver'").get()
+  assert.equal(pending?.state,'verify')
+  assert.deepEqual([...b.facts.values()].map(f=>f.fact),['Current decision on A'])
+  assert.equal(a.calls.filter(c=>c.name==='forget').length,0)
+  assert.equal(a.facts.size,1)
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM memory_sync_jobs').all()),/Current decision on A|Old local decision/)
+  service.close()
+  const next=reopen(),resumed=new MemoryService(next,vault,false)
+  t.after(()=>resumed.close())
+  const tick=async()=>{next.library.db.exec('UPDATE memory_sync_jobs SET nextAt=0');await resumed.sync.tick()}
+  await tick()
+  assert.equal(b.calls.find(c=>c.name==='get_write_request')?.args.request_id,pending?.id)
+  assert.equal(b.calls.filter(c=>c.name==='remember').length,1)
+  await tick()
+  assert.equal(a.calls.filter(c=>c.name==='forget').length,1)
+  assert.equal(a.facts.size,0)
+  assert.equal((await resumed.browse({op:'list',conversationId:id})).items[0]?.text,'Current decision on A')
+  resumed.changeProject({op:'move',projectId:project,chats:[id]})
+  await tick()
+  await tick()
+  assert.equal(b.facts.size,0)
+  assert.equal(a.facts.size,1)
+  assert.equal((await resumed.browse({op:'list',conversationId:id})).items[0]?.text,'Current decision on A')
+})
+
+for(const during of ['queued','removing','delivering','delivered'])test('Move · A → B → A while '+during+' keeps one current page',async t=>{
+  const {id,project,other,service,lib,advance,add,db}=setup(t)
+  const a=await simulatedMemory(t,'A'),b=await simulatedMemory(t,'B')
+  const source=await a.enable(service,project,true)
+  await b.enable(service,other)
+  const prompt=add('Round trip')
+  await advance()
+  const [slug]=a.pages.keys()
+  const back=()=>lib.change({op:'move',projectId:project,chats:[id]})
+  lib.change({op:'move',projectId:other,chats:[id]})
+  if(during==='queued')back()
+  if(during==='removing'){
+    const wait=Promise.withResolvers<void>()
+    a.state.delayOp='delete_page'
+    a.state.delay=wait.promise
+    const removal=advance()
+    await t.waitFor(()=>assert.ok(a.calls.find(c=>c.name==='delete_page')))
+    back()
+    wait.resolve()
+    await removal
+  }
+  if(during==='delivering'||during==='delivered'){
+    await advance()
+    if(during==='delivering'){
+      const wait=Promise.withResolvers<void>()
+      b.state.delayOp='put_page'
+      b.state.delay=wait.promise
+      const delivery=advance()
+      await t.waitFor(()=>assert.ok(b.calls.find(c=>c.name==='put_page')))
+      back()
+      wait.resolve()
+      await delivery
+    }else{
+      await advance()
+      back()
+    }
+  }
+  for(let n=0;n<6;n++)await advance()
+  assert.equal(a.pages.size,1)
+  assert.match(a.pages.get(slug!)!.content,/Round trip/)
+  assert.equal(b.pages.size,0)
+  assert.deepEqual(db.prepare("SELECT connection FROM memory_projections WHERE state='active' AND localId=?")
+    .all(prompt.promptId).map(r=>r.connection),[source])
+  assert.equal(a.calls.filter(c=>c.name==='put_page').length,during==='queued'?1:2)
+  assert.equal(a.calls.filter(c=>c.name==='delete_page').length,during==='queued'?0:1)
+  assert.equal(db.prepare("SELECT state FROM memory_sync_jobs WHERE kind LIKE 'move%' AND state IN ('verify','writing','pending','conflict')").get(),undefined)
+})
+
+test('Move · changed grants, conflicts and lock state do not redirect automatic writes',async t=>{
+  const {id,project,other,service,lib,advance,add,bind,db}=setup(t)
+  const a=await simulatedMemory(t,'A'),b=await simulatedMemory(t,'B'),c=await simulatedMemory(t,'C')
+  await a.enable(service,project,true)
+  const original=await b.enable(service,other)
+  const replacement=await c.connect(service,other)
+  add('Pinned source')
+  await advance()
+  const [slug]=a.pages.keys()
+  lib.change({op:'move',projectId:other,chats:[id]})
+  await bind(replacement,{},other)
+  await advance()
+  assert.equal(a.pages.size,1)
+  assert.equal(c.pages.size,0)
+  await bind(original,{},other)
+  a.who.grant_revision++
+  await advance()
+  await advance()
+  assert.equal(a.pages.size,1)
+  assert.equal(b.pages.size,0)
+  a.who.grant_revision--
+  a.pages.set(slug!,{revision:'different',content:'New work'})
+  await advance()
+  await advance()
+  assert.equal(a.pages.get(slug!)?.content,'New work')
+  assert.equal(b.pages.size,0)
+  assert.ok(db.prepare("SELECT 1 FROM memory_sync_jobs WHERE state='conflict'").get())
+  assert.equal(a.calls.filter(c=>c.name==='delete_page').length,0)
+})
+
+test('Move · a changed or incomplete source fact never authorizes transfer or cleanup',async t=>{
+  const {id,project,other,service,lib,advance,db}=setup(t)
+  const a=await simulatedMemory(t,'A'),b=await simulatedMemory(t,'B')
+  await a.enable(service,project)
+  await b.enable(service,other)
+  await service.action({op:'remember',conversationId:id,text:'Keep all of this fact intact',kind:'fact',confirmed:true,personal:false})
+  const [fact]=a.facts.values()
+  fact!.fact='Keep all of this'
+  lib.change({op:'move',projectId:other,chats:[id]})
+  await advance()
+  assert.equal(b.facts.size,0)
+  assert.equal(a.facts.size,1)
+  assert.equal(a.calls.filter(c=>c.name==='forget').length,0)
+  assert.equal(db.prepare("SELECT state FROM memory_sync_jobs WHERE kind='moveDeliver'").get()?.state,'conflict')
+})
+
+test('Move · a late correction stays on its authorized server until a verified copy of the new text arrives',async t=>{
+  const {service,id,lib,project,other,pin,advance,db}=setup(t)
+  const a=await simulatedMemory(t,'before'),b=await simulatedMemory(t,'after')
+  await a.enable(service,project)
+  await b.enable(service,other)
+  const base={conversationId:id,kind:'decision',confirmed:true} as const
+  await service.action({...base,op:'remember',personal:false,text:'Early answer'})
+  const first=(await service.browse({op:'list',conversationId:id})).items[0]!
+  a.state.drop='remember'
+  await assert.rejects(service.action({...base,op:'correct',text:'Most recent answer',pin:pin(first.source)}))
+  const sent=a.calls.filter(c=>c.name==='remember').at(-1)!.args.request_id
+  b.state.offline=true
+  lib.change({op:'move',projectId:other,chats:[id]})
+  for(let i=0;i<3;i++)await advance()
+  assert.ok(a.calls.some(c=>c.name==='get_write_request'&&c.args.request_id===sent))
+  assert.equal(a.calls.filter(c=>c.name==='forget').length,0)
+  assert.deepEqual([...a.facts.values()].map(f=>f.fact),['Most recent answer'])
+  assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM memory_move_transfers').all()),/Most recent answer/)
+  b.state.offline=false
+  for(let i=0;i<4;i++)await advance()
+  assert.equal(a.facts.size,0)
+  assert.deepEqual([...b.facts.values()].map(f=>f.fact),['Most recent answer'])
+  assert.equal(b.calls.filter(c=>c.name==='remember').length,1)
+})
+
+for(const reason of ['withdraw','delete','unowned'])test('Move · '+reason+' prevents unexpected delivery or recovery after a move',async t=>{
+  const {service,id,lib,project,other,advance,db}=setup(t)
+  const a=await simulatedMemory(t,'first'),b=await simulatedMemory(t,'last')
+  const connection=await a.enable(service,project)
+  await b.enable(service,other)
+  await service.action({op:'remember',conversationId:id,personal:false,text:'Disposable',kind:'fact',confirmed:true})
+  const localId=String(db.prepare("SELECT localId FROM memory_projections WHERE state='active'").get()!.localId)
+  if(reason==='unowned')db.exec('UPDATE memory_projections SET owned=0')
+  lib.change({op:'move',projectId:other,chats:[id]})
+  if(reason==='withdraw')await service.admin({op:'withdraw',connection,id:localId,confirmed:true})
+  if(reason==='delete')lib.remove(id,lib.previewRemoval(id).stamp,true)
+  for(let i=0;i<3;i++)await advance()
+  assert.equal(a.facts.size,reason==='unowned'?1:0)
+  assert.equal(b.calls.filter(c=>c.name==='remember').length,0)
+  assert.equal(db.prepare("SELECT 1 FROM memory_sync_jobs WHERE state IN ('pending','verify','waiting','writing')").get(),undefined)
+  if(reason!=='delete'){
+    lib.change({op:'move',projectId:project,chats:[id]})
+    await advance()
+    assert.equal((await service.browse({op:'list',conversationId:id})).items.length,0)
+  }
+})
+
+test('Move · an uncertain page removal never blocks an independent delivery from proven local content',async t=>{
+  const {service,id,lib,project,other,advance,add,db}=setup(t)
+  const a=await simulatedMemory(t,'sender'),b=await simulatedMemory(t,'recipient')
+  await a.enable(service,project,true)
+  await b.enable(service,other)
+  add('An archived delivery')
+  await advance()
+  a.state.drop='delete_page'
+  lib.change({op:'move',projectId:other,chats:[id]})
+  await advance()
+  a.state.offline=true
+  await advance()
+  await service.sync.tick()
+  assert.equal(b.pages.size,1)
+  assert.equal(db.prepare("SELECT state FROM memory_sync_jobs WHERE kind='moveRemove'").get()!.state,'verify')
+  a.state.offline=false
+  await advance()
+  assert.equal(a.calls.filter(c=>c.name==='delete_page').length,1)
+  assert.equal(b.calls.filter(c=>c.name==='put_page').length,1)
+  assert.equal(service.transfers(true).moves!.removal.complete,1)
+})
+
+for(const action of ['forget','correct'] as const)test('Move · '+action+' on B retires the outstanding copy on A without resurrection',async t=>{
+  const {service,id,lib,project,other,advance,pin}=setup(t)
+  const a=await simulatedMemory(t,'primary'),b=await simulatedMemory(t,'secondary')
+  await a.enable(service,project)
+  await b.enable(service,other)
+  const base={conversationId:id,confirmed:true} as const
+  await service.action({...base,op:'remember',text:'Previous value',kind:'decision',personal:false})
+  lib.change({op:'move',projectId:other,chats:[id]})
+  await advance()
+  assert.equal(a.facts.size,1)
+  assert.equal(b.facts.size,1)
+  const entry=(await service.browse({op:'list',conversationId:id})).items[0]!
+  const ref={...base,pin:pin(entry.source)}
+  if(action==='forget')await service.action({...ref,op:'forget'})
+  else await service.action({...ref,op:'correct',kind:'decision',text:'Replacement value'})
+  for(let i=0;i<3;i++)await advance()
+  assert.equal(a.facts.size,0)
+  assert.equal(b.facts.size,action==='forget'?0:1)
+  lib.change({op:'move',projectId:project,chats:[id]})
+  for(let i=0;i<3;i++)await advance()
+  assert.deepEqual([...a.facts.values()].map(f=>f.fact),action==='forget'?[]:['Replacement value'])
+  assert.equal(b.facts.size,0)
+})
+
+for(const late of [false,true])test('Move · Personal facts keep their Personal connection and follow the new reader permissions, late receipt '+late,async t=>{
+  const {id,project,other,lib,service,bind,db,advance}=setup(t)
+  const a=await simulatedMemory(t,'A'),b=await simulatedMemory(t,'B'),p=await simulatedMemory(t,'personal')
+  lib.change({op:'settings',projectId:project,recall:true,personal:true})
+  const memory=lib.memory({op:'remember',conversationId:id,text:'Personal preference',scope:'personal',
+    kind:'preference',accepted:true,sources:[]})!
+  const aId=await a.enable(service,project),bId=await b.enable(service,other),pId=await p.connect(service,'personal')
+  await bind(aId,{personal:pId})
+  await bind(bId,{personal:pId},other)
+  if(late)p.state.drop='remember'
+  await service.action({op:'toExternal',conversationId:id,id:memory.id,revision:memory.revision,confirmed:true})
+  await advance()
+  const facts=async()=>(await service.browse({op:'list',conversationId:id,personal:true})).items.map(i=>i.text)
+  if(!late)assert.deepEqual(await facts(),[memory.text])
+  service.changeProject({op:'move',projectId:other,chats:[id]})
+  await advance()
+  assert.deepEqual((await service.browse({op:'list',conversationId:id})).items,[])
+  await assert.rejects(facts(),{issue:'memoryScope'})
+  lib.change({op:'settings',projectId:other,recall:true,personal:true})
+  assert.deepEqual(await facts(),[memory.text])
+  lib.change({op:'settings',projectId:other,recall:true,personal:false})
+  await assert.rejects(facts(),{issue:'memoryScope'})
+  assert.deepEqual((await service.browse({op:'list',conversationId:id})).items,[])
+  assert.equal(db.prepare('SELECT 1 FROM memory_move_transfers').get(),undefined)
+  assert.equal(db.prepare('SELECT status FROM memory WHERE id=?').get(memory.id)?.status,'transferred')
+  assert.equal(a.facts.size+b.facts.size,0)
+  assert.equal(p.facts.size,1)
+  assert.equal(p.calls.filter(c=>c.name==='forget').length,0)
+})
+
+for(const lost of [false,true])test('Move · moving again before cleanup settles all owned copies, lost response '+lost,async t=>{
+  const {id,project,other,lib,service,db,advance}=setup(t)
+  const final=lib.change({op:'create',name:'Final'})
+  const a=await simulatedMemory(t,'A'),b=await simulatedMemory(t,'B'),c=await simulatedMemory(t,'C')
+  await a.enable(service,project)
+  await b.enable(service,other)
+  await c.enable(service,final)
+  await service.action({op:'remember',conversationId:id,text:'One current fact',kind:'fact',personal:false,confirmed:true})
+  if(lost)b.state.drop='remember'
+  service.changeProject({op:'move',projectId:other,chats:[id]})
+  await advance()
+  assert.deepEqual([a.facts.size,b.facts.size,c.facts.size],[1,1,0])
+  service.changeProject({op:'move',projectId:final,chats:[id]})
+  for(let i=0;i<8;i++)await advance()
+  assert.deepEqual([a.facts.size,b.facts.size,c.facts.size],[0,0,1])
+  assert.equal(c.calls.filter(c=>c.name==='remember').length,1)
+  assert.equal(db.prepare("SELECT count(*) n FROM memory_projections WHERE state='active'").get()!.n,1)
+  assert.equal((await service.browse({op:'list',conversationId:id})).items[0]?.text,'One current fact')
+})
+
+for(const lost of [false,true])test('Move · return to A before its fact is removed reuses the original, lost response '+lost,async t=>{
+  const {id,project,other,service,advance,db}=setup(t)
+  const a=await simulatedMemory(t,'A'),b=await simulatedMemory(t,'B')
+  await a.enable(service,project)
+  await b.enable(service,other)
+  await service.action({op:'remember',conversationId:id,kind:'fact',text:'Reversible',confirmed:true,personal:false})
+  const first=[...a.facts.keys()]
+  if(lost)b.state.drop='remember'
+  service.changeProject({op:'move',projectId:other,chats:[id]})
+  await advance()
+  assert.deepEqual([a.facts.size,b.facts.size],[1,1])
+  service.changeProject({op:'move',projectId:project,chats:[id]})
+  for(let i=0;i<7;i++)await advance()
+  assert.deepEqual([...a.facts.keys()],first)
+  assert.equal(a.calls.filter(c=>c.name==='remember').length,1)
+  assert.equal(a.calls.filter(c=>c.name==='forget').length,0)
+  assert.equal(b.facts.size,0)
+  assert.equal((await service.browse({op:'list',conversationId:id})).items[0]?.text,'Reversible')
+  assert.deepEqual(db.prepare("SELECT kind,state,issue FROM memory_sync_jobs WHERE kind LIKE 'move%' AND state NOT IN ('skipped','committed','withdrawn')").all(),[])
+})
+
+test('Move · an approved summary follows the chat without enabling capture on B',async t=>{
+  const {id,project,other,add,store,service,advance,bind,db}=setup(t)
+  const a=await simulatedMemory(t,'A'),b=await simulatedMemory(t,'B')
+  const key=await a.enable(service,project)
+  const destination=await b.enable(service,other)
+  const prompt=add('Research evidence')
+  await bind(key,{captureSummaries:true})
+  const input={conversationId:id,sources:[{id:prompt.promptId,revision:0}],operation:'Summarize into new node' as const,
+    profileId:'local',model:'model',method:'extract' as const}
+  store.graph.save({input,result:'Approved summary',originals:[],stamp:'test',instructions:'',batches:[],expires:Date.now()+1000},
+    'Summary','Approved summary',{x:0,y:0,width:400,height:200},'test')
+  await advance()
+  const [slug]=a.pages.keys()
+  assert.ok(slug)
+  service.changeProject({op:'move',chats:[id],projectId:other})
+  for(let i=0;i<3;i++)await advance()
+  assert.equal(a.pages.size,0)
+  assert.match(b.pages.get(slug)?.content??'',/Approved summary/)
+  assert.equal(db.prepare("SELECT connection FROM memory_projections WHERE kind='summary' AND state='active'").get()?.connection,destination)
+  add('Private follow-up',id,prompt.answerId)
+  await advance()
+  assert.equal(b.pages.size,1)
+  assert.equal(b.calls.filter(c=>c.name==='put_page').length,1)
+})
+
+test('Move · a shared read never publishes a sourced fact until the research moves too',async t=>{
+  const {id,project,other,service,advance,bind,lib,store,add,db}=setup(t)
+  const a=await simulatedMemory(t,'A'),b=await simulatedMemory(t,'B')
+  const research=store.create(project),evidence=add('Origin record',research)
+  const source={conversationId:research,id:evidence.promptId,kind:'message' as const,revision:0,start:0,end:6}
+  const fact=lib.memory({op:'remember',conversationId:id,kind:'fact',scope:'project',accepted:true,
+    text:'Contains evidence',sources:[source]})!
+  const sender=await a.enable(service,project),receiver=await b.enable(service,other)
+  await bind(receiver,{shared:[sender]},other)
+  await service.action({op:'toExternal',conversationId:id,id:fact.id,revision:fact.revision,confirmed:true})
+  await advance()
+  assert.equal(a.facts.size,1)
+  service.changeProject({op:'move',projectId:other,chats:[id]})
+  await advance()
+  await advance()
+  assert.equal(b.calls.filter(c=>c.name==='remember').length,0)
+  assert.equal(a.calls.filter(c=>c.name==='forget').length,0)
+  assert.equal((await service.browse({op:'list',conversationId:id,all:true})).items.length,0)
+  service.changeProject({op:'move',projectId:other,chats:[research]})
+  for(let i=0;i<4;i++)await advance()
+  assert.equal(a.facts.size,0)
+  assert.equal(b.facts.size,1)
+  assert.equal(b.calls.filter(c=>c.name==='remember').length,1)
+  assert.equal(db.prepare("SELECT count(*) n FROM memory_projections WHERE state='active'").get()?.n,1)
+  assert.equal((await service.browse({op:'list',conversationId:id})).items[0]?.text,fact.text)
+})
+
+test('Move · returning after a missing receipt retires the scheduled retry on the old target',async t=>{
+  const {id,project,other,service,advance,db}=setup(t)
+  const a=await simulatedMemory(t,'A'),b=await simulatedMemory(t,'B')
+  await a.enable(service,project)
+  await b.enable(service,other)
+  await service.action({op:'remember',conversationId:id,personal:false,confirmed:true,kind:'fact',text:'Return before retry'})
+  service.changeProject({op:'move',projectId:other,chats:[id]})
+  b.state.beforeWrite=true
+  await advance()
+  await advance()
+  const pending=db.prepare("SELECT id FROM memory_sync_jobs WHERE kind='moveDeliver' AND state='pending' AND issue='memoryReceiptMissing'").get()
+  assert.ok(pending)
+  service.changeProject({op:'move',projectId:project,chats:[id]})
+  for(let i=0;i<4;i++)await advance()
+  assert.equal(b.calls.filter(c=>c.name==='remember').length,1)
+  assert.deepEqual([a.facts.size,b.facts.size],[1,0])
+  assert.equal(db.prepare('SELECT state FROM memory_sync_jobs WHERE id=?').get(pending.id!)?.state,'skipped')
+  assert.equal((await service.browse({op:'list',conversationId:id})).items[0]?.text,'Return before retry')
+})
+
+for(const early of [true,false])test('Schema 19 · preserve completed transfers through upgrade and restart, early build '+early,async t=>{
+  const {id,project,other,store,lib,service,db,add,advance,vault,reopen}=setup(t)
+  const a=await simulatedMemory(t,'original'),b=await simulatedMemory(t,'receiver')
+  const source=await a.enable(service,project,true)
+  const target=await b.enable(service,other)
+  const entry=add('Retain this previously synced message')
+  await advance()
+  const second=store.create(project)
+  lib.change({op:'move',projectId:other,chats:[second]})
+  const before=db.prepare('SELECT * FROM memory_sync_jobs').all()
+  const projections=db.prepare('SELECT * FROM memory_projections').all()
+  assert.equal(projections.length,1)
+  const counts=[a.state.requests,b.state.requests]
+  service.close()
+  db.exec("UPDATE memory_move_repair SET cursor='checked',restored=3,skipped=7,generation=23")
+  if(early)earlyMoves(db)
+  else db.exec('PRAGMA user_version=19')
+  const upgraded=reopen()
+  assert.ok(upgraded.migrationBackup)
+  const data=upgraded.library.db
+  const row=data.prepare('SELECT * FROM memory_move_repair').get()!
+  assert.deepEqual([row.cursor,row.restored,row.skipped,row.generation],['checked',3,7,early?0:23])
+  const moved=data.prepare('SELECT target,targetGrant FROM memory_moves WHERE chat=?').get(second)!
+  assert.equal(moved.target,early?null:target)
+  assert.equal(!!moved.targetGrant,!early)
+  assert.equal(upgraded.library.info(id).active,project)
+  assert.equal(upgraded.library.search({projectId:project,query:'previously synced'}).matches[0]?.source.id,entry.promptId)
+  const again=reopen()
+  assert.equal(again.migrationBackup,undefined)
+  const resumed=new MemoryService(again,vault,false)
+  t.after(()=>resumed.close())
+  await resumed.sync.tick()
+  const current=again.library.db
+  assert.deepEqual(current.prepare('SELECT * FROM memory_sync_jobs').all(),before)
+  assert.deepEqual(current.prepare('SELECT * FROM memory_projections').all(),projections)
+  assert.deepEqual([a.state.requests,b.state.requests],counts)
+  const version=again.library.info(id).version
+  resumed.changeProject({op:'settings',projectId:project,recall:false,personal:false})
+  assert.notEqual(again.library.info(id).version,version)
+  resumed.changeProject({op:'move',projectId:other,chats:[id]})
+  assert.equal(current.prepare('SELECT source FROM memory_move_transfers').get()?.source,source)
+  for(let i=0;i<3;i++)await resumed.sync.tick()
+  assert.equal(a.pages.size,0)
+  assert.equal(b.pages.size,1)
 })

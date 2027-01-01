@@ -68,7 +68,7 @@ export interface CardRevision {
   debate?:string
   identity?:import('./agents').VersionRef
   id: string; kind: MaterialKind; revision: number; previous?: number
-  origin?:TransferInput; unavailable?:true
+  origin?:TransferInput; shared?:true; unavailable?:true
   title: string; body: string; createdAt: number; updatedAt: number; author: string
   sources: SourceRef[]; anchor?: Anchor; original?: string; recipe?: SynthesisInput
   route?: Route; template?: number; digest?: string; resource?: string; trusted?: true

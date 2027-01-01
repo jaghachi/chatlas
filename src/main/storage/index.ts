@@ -25,6 +25,8 @@ import { migrate } from './schema'
 import { upgradeHistory } from './historySchema'
 import { captureCompleted,revokeProjections } from './memorySync'
 import { bindings } from './memoryScope'
+import { repairMoveBatch } from './moveRepair'
+import { refreshMoveLinks,trackExternalUse } from './moveLinks'
 import { lineageAllowed } from './memoryLineage'
 
 const summary = 'id, title, selectedId, createdAt, updatedAt, importedArchive, importedProject, projectId, mainId'
@@ -229,13 +231,28 @@ export class SQLiteStore implements Repository {
   graphState(id: string) { return this.graph.load(id) }
   materials(id: string, refs: MaterialRef[]) { return this.graph.materials(id,refs) }
 
+  // Start only after the workspace has an active lease. Detached restores
+  // reconcile the deletion ledger and rebuild their index before this point.
+  startMoveRepair(){
+    const advance=()=>{
+      if(!this.db.isOpen || !this.db.prepare("SELECT 1 FROM owner_state WHERE mode IN ('standalone','hub')").get())return
+      if(this.atomic(db=>repairMoveBatch(db)))setImmediate(advance).unref()
+    }
+    if(this.db.prepare('SELECT 1 FROM memory_move_repair WHERE done=0').get())advance()
+  }
   close() { this.db.close() }
 
+  onMemoryChange?:()=>void
   private transaction<T>(run: () => T): T {
+    const version=this.onMemoryChange?this.db.prepare('SELECT generation FROM memory_move_repair'):undefined
+    const previous=version?.get()?.generation
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const result = run()
+      refreshMoveLinks(this.db)
+      const changed=version && previous!==version.get()?.generation
       this.db.exec('COMMIT')
+      if(changed)queueMicrotask(()=>this.onMemoryChange?.())
       return result
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -378,12 +395,14 @@ export class SQLiteStore implements Repository {
     if (this.client) conversation.selectedId=saved?.selectedId as string|null ?? null
     const rows = this.db.prepare(messagesQuery).all(id) as unknown as Row[]
     const hidden = new Set(this.db.prepare('SELECT id FROM restricted_items WHERE conversationId=?').all(id).map(r => r.id))
+    const derived=!!this.client&&new Set(this.db.prepare('SELECT DISTINCT id FROM dependent_sources WHERE conversationId=?').all(id).map(r=>r.id))
     const results=this.client?undefined:resultMetadata(this.db,id)
     const attachments=this.client?undefined:importedFiles(this.db,id)
     const messages:Message[]=[]
     const skipped=new Map<string,string|null>()
     for(const row of rows) {
       const message = toMessage(row)
+      if(derived&&derived.has(message.id) && !this.contextAccess(id,[message.id],false))hidden.add(message.id)
       if(message.parentId&&skipped.has(message.parentId))message.parentId=skipped.get(message.parentId)??null
       if(message.contentKind==='omitted'){skipped.set(message.id,message.parentId);continue}
       if(results?.has(message.id) && !hidden.has(message.id))message.results=results.get(message.id)
@@ -644,6 +663,7 @@ export class SQLiteStore implements Repository {
           const recipient = this.recipient(a.route.profile)
           recordSources(this.db,a.conversationId,a.answerId,sent.recall.included.flatMap<{id:string;conversationId?:string}>(({source})=>
             source.kind==='external'?[{id:source.id},...(source.origin?[source.origin]:[])]:[source]))
+          trackExternalUse(this.db,a.conversationId,a.answerId,sent.recall.included)
           if (recipient) for (const entry of sent.recall.included) {
             this.db.prepare('INSERT OR REPLACE INTO disclosures VALUES (?,?,?)').run(projectId,recipientKey(recipient,entry),revision)
           }

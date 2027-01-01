@@ -293,7 +293,7 @@ test('Empty Trash leaves every chat intact if one is generating or a delete fail
   assert.equal(store.read(second).messages.at(-1)?.text,'Reply')
 })
 
-test('P2-05 moving a source restricts direct IDs, transfers and derived summaries, even after undo, rebuild and restart', t => {
+test('P2-05 moving a source pauses transfers and derivatives through undo, reconnects on return and respects deletion', t => {
   const { id,store,lib,a,b,move,reopen,filename } = setup(t)
   move(id,a)
   const note = store.graph.insert(id,0,{ kind:'note',title:'Reviewed note',body:'SOURCE_MARKER',sources:[] },box).materials[0]!
@@ -310,7 +310,9 @@ test('P2-05 moving a source restricts direct IDs, transfers and derived summarie
   store.graph.edit({ conversationId:chat,expected:2,edit:{ op:'undo' } })
   store.graph.edit({ conversationId:chat,expected:3,edit:{ op:'redo' } })
   move(id,a)
-  assert.doesNotMatch(JSON.stringify(store.graphState(chat)),/DERIVED_MARKER|SOURCE_MARKER/)
+  assert.match(JSON.stringify(store.graphState(chat)),/DERIVED_MARKER/)
+  assert.match(JSON.stringify(store.graphState(chat)),/SOURCE_MARKER/)
+  assert.equal(lib.search({ projectId:a,query:'DERIVED' }).matches.length,1)
   lib.remove(id,lib.previewRemoval(id).stamp,true)
   const next = reopen()
   next.library.rebuild()
@@ -511,4 +513,94 @@ test('P2-05 moving an attached source while streaming redacts the active reply a
   assert.throws(()=>store.graph.sent(chat,ref.answerId),{issue:'restricted'})
   await assert.rejects(turns.start(start),{issue:'restricted'})
   assert.equal(lib.db.prepare('SELECT 1 FROM search_items WHERE id=?').get(ref.answerId),undefined)
+})
+
+for(const order of ['together','sources first','decision first'])test('Move · '+order+' preserves the same verified links after rebuild and restart',async t=>{
+  const {store,lib,a,b,move,add,reopen}=setup(t)
+  const research=[store.create(a),store.create(a)],chat=store.create(a)
+  const refs=research.map(id=>cite(id,add(id,'Reference').answerId,'message','Reference'))
+  const fact=lib.memory({op:'remember',conversationId:chat,scope:'project',accepted:true,kind:'decision',
+    text:'Verified juniper',sources:refs})!
+  const derivative=lib.memory({op:'remember',conversationId:chat,scope:'project',accepted:true,kind:'fact',
+    text:'Derivative juniper',sources:[cite(chat,fact.id,'memory',fact.text,1)]})!
+  const visible=(projectId:string)=>lib.search({projectId,query:'juniper'}).matches.length
+  const rebuild=lib.rebuildOnline()
+  if(order==='together')lib.change({op:'move',chats:[...research,chat],projectId:b})
+  else{
+    if(order==='decision first')move(chat,b)
+    else for(const id of research)move(id,b)
+    assert.equal(visible(a)+visible(b),0)
+    const count=()=>lib.db.prepare('SELECT count(*) n FROM memory_move_blocks WHERE id=?').get(fact.id)!.n
+    assert.equal(count(),2)
+    if(order==='decision first'){
+      move(research[0]!,b)
+      assert.equal(count(),1)
+      assert.equal(visible(b),0)
+      move(research[1]!,b)
+    }else move(chat,b)
+  }
+  await rebuild
+  assert.equal(visible(a),0)
+  assert.equal(visible(b),2)
+  assert.equal(search(lib.db,{projectId:b},{projectId:b,query:'juniper'},true).matches.length,2)
+  const [source]=refs,origin=research[0]!
+  const hide=(hidden:boolean)=>store.graph.edit({conversationId:origin,expected:store.graph.revisionAt(origin),
+    edit:{op:'messageVisibility',id:source!.id,hidden}})
+  hide(true)
+  assert.equal(visible(b),0)
+  hide(false)
+  assert.equal(visible(b),2)
+  const next=reopen()
+  const memories=next.library.info(chat).memories
+  assert.deepEqual(memories.find(m=>m.id===fact.id),{...fact,projectId:b})
+  assert.deepEqual(memories.find(m=>m.id===derivative.id),{...derivative,projectId:b})
+  next.library.remove(origin,next.library.previewRemoval(origin).stamp,true)
+  next.library.change({op:'move',projectId:a,chats:[chat,research[1]!]})
+  next.library.rebuild()
+  assert.equal(next.library.search({projectId:a,query:'juniper'}).matches.length,0)
+})
+
+test('Move · validates the entire list before clearing folders and rolls back a failed batch',t=>{
+  const {store,lib,a,b}=setup(t)
+  const chat=store.create(a),second=store.create(a),existing=store.create(b),folder=randomUUID()
+  const org={folders:{[folder]:{name:'Old',projectId:a,parent:'',color:'#6986ba',icon:'',instructions:'',notes:'',isolated:false}},chats:{[chat]:{folder}}}
+  store.organize(org)
+  const move=(...chats:string[])=>lib.change({op:'move',projectId:b,chats})
+  const pendingMove=pending(second)
+  store.commit({attempt:pendingMove,newPrompt:{text:'Wait',parentId:null},selectionAtStart:null})
+  assert.throws(()=>move(chat,randomUUID()),{issue:'restricted'})
+  assert.throws(()=>move(chat,second),{issue:'busy'})
+  store.save({...pendingMove,status:'completed',text:'Ready'})
+  lib.db.exec(`CREATE TEMP TRIGGER failing_move AFTER UPDATE OF projectId ON conversations
+    BEGIN SELECT raise(ABORT,'rollback'); END`)
+  assert.throws(()=>move(chat,second),{issue:'storage'})
+  assert.deepEqual(store.organizer(),org)
+  assert.equal(lib.scope(chat).projectId,a)
+  assert.equal(lib.db.prepare('SELECT 1 FROM memory_moves').get(),undefined)
+  lib.db.exec('DROP TRIGGER failing_move')
+  assert.equal(move(chat,existing,second,chat),b)
+  assert.equal(store.organizer().chats[chat]?.folder,undefined)
+  assert.equal(lib.db.prepare('SELECT count(*) n FROM memory_moves').get()!.n,2)
+  assert.equal(lib.db.prepare('SELECT count(DISTINCT batch) n FROM memory_moves').get()!.n,1)
+})
+
+test('Move · the 10,000 chat boundary is atomic, deduplicated and idempotent',t=>{
+  const {store,lib,a,b}=setup(t)
+  const chats=Array.from({length:10000},()=>randomUUID())
+  store.atomic(db=>{
+    const add=db.prepare("INSERT INTO conversations (id,title,createdAt,updatedAt,projectId) VALUES (?,'Batch',1,1,?)")
+    for(const chat of chats)add.run(chat,a)
+  })
+  const move=(ids:string[])=>lib.change({op:'move',projectId:b,chats:ids})
+  assert.throws(()=>move([...chats,chats[0]!]))
+  assert.equal(lib.db.prepare('SELECT count(*) n FROM memory_moves').get()!.n,0)
+  assert.equal(move(chats),b)
+  const version=lib.version(chats[0]!)
+  assert.equal(move(chats),b)
+  assert.equal(lib.version(chats[0]!),version)
+  assert.equal(lib.db.prepare('SELECT count(*) n FROM conversations WHERE projectId=? AND epoch=2').get(b)!.n,chats.length)
+  const result=lib.db.prepare('SELECT count(*) n,count(DISTINCT batch) total FROM memory_moves').get()!
+  assert.equal(result.total,1)
+  assert.equal(result.n,chats.length)
+  assert.equal(lib.db.prepare('SELECT 1 FROM memory_sync_jobs').get(),undefined)
 })

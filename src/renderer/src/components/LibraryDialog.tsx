@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Search, Trash2, X } from 'lucide-react'
 import { issues } from '../../../core/contracts'
-import { unassigned, memoryKinds, type SearchResult, type Memory, type ProjectEdit } from '../../../core/library'
+import { unassigned, maxMoveChats, memoryKinds, type SearchResult, type Memory, type ProjectEdit } from '../../../core/library'
 import { ConversationTrash, RemovalReview } from './ConversationTrash'
 import type { Unsupported,RecoveryPage } from '../../../core/archives'
 import { unwrap } from '../workspace'
@@ -18,11 +18,13 @@ function Projects({ library:l }:Props) {
   const [name,write] = useState('')
   const [next,pick] = useState('')
   const [chosen,select] = useState([w.snapshot!.conversation.id])
+  const selected=new Set(chosen)
   const [notice,tell] = useState('')
   const [busy,setBusy] = useState(false)
   const chat = w.snapshot!.conversation
   const current = info!.projects.find(p => p.id===active)!
   const [newName,rename]=useState(current.name)
+  useEffect(()=>rename(current.name),[current.id,current.name])
   const memory=info?.activeMemory
   const tip = w.snapshot!.messages.find(m => m.id===chat.selectedId && m.role==='assistant' && m.status==='completed')
   async function change(edit:ProjectEdit) {
@@ -30,7 +32,7 @@ function Projects({ library:l }:Props) {
     try {
       const id = unwrap(await window.chatlas.project(edit))
       if (edit.op==='create') { write(''); pick(id); tell('Project created. Select conversations to move or open it from the sidebar.') }
-      if (edit.op==='move') { select([]); pick(''); tell('Moved. Review linked memories before reuse.') }
+      if (edit.op==='move') { select([]); pick(''); tell('Moved. Valid memory links reconnect automatically.') }
       await l.reload()
     } catch (e) { w.report(e) }
     finally { setBusy(false) }
@@ -64,11 +66,13 @@ function Projects({ library:l }:Props) {
       <button disabled={!chosen.length || !next || busy} className="primary" onClick={() => void change({ op:'move',projectId:next,chats:chosen })}>
         Move {chosen.length} selected</button>
     </div>
-    <p>Moving revokes linked access and pending previews. Folders still control organization and model defaults.</p>
+    <p>The destination’s permissions apply immediately. Approved memories stay approved.
+      Eligible GBrain records transfer automatically, including between servers. Follow progress in Transfers.</p>
     {notice && <p role="status">{notice}</p>}
+    {selected.size===maxMoveChats && <p role="status">You can move up to {maxMoveChats.toLocaleString()} conversations at a time.</p>}
     {w.conversations.filter(c => c.projectId===active).map(c => <label key={c.id}>
-      <input type="checkbox" checked={chosen.includes(c.id)}
-        onChange={() => select(chosen.includes(c.id) ? chosen.filter(id => id!==c.id) : [...chosen,c.id])}/>{c.title}</label>)}
+      <input type="checkbox" checked={selected.has(c.id)} disabled={busy || selected.size===maxMoveChats && !selected.has(c.id)}
+        onChange={() => select(selected.has(c.id) ? chosen.filter(id => id!==c.id) : [...chosen,c.id])}/>{c.title}</label>)}
   </div>
 }
 
@@ -82,17 +86,20 @@ function Find({ library:l }:Props) {
   const [results,show] = useState<SearchResult>()
   const [notice,tell] = useState('')
   const w = l.workspace
+  const lookup=useRef(0)
   async function search(offset=0) {
     if (!query.trim()) return
+    const token=++lookup.current
     try {
       const end = new Date(until+'T00:00')
       end.setDate(end.getDate()+1)
       const response = unwrap(await window.chatlas.search({ projectId:l.active,query,offset,...(chat && { conversationId:chat }),
         ...(author && { author }),...(model && { model }),...(since && { since:+new Date(since+'T00:00') }),...(until && { until:+end }) }))
+      if(token!==lookup.current)return
       show(offset && results ? { ...response,matches:[...results.matches,...response.matches] } : response)
     } catch (e) { w.report(e) }
   }
-  return <><form className="work-bar" onSubmit={e => { e.preventDefault(); void search() }} onChange={() => show(undefined)}>
+  return <><form className="work-bar" onSubmit={e => { e.preventDefault(); void search() }} onChange={() => {lookup.current++;show(undefined)}}>
     <input autoFocus type="search" value={query} aria-label="Search project content" placeholder="Phrase or exact text" maxLength={256} onChange={e => write(e.target.value)}/>
     <select aria-label="Filter by conversation" value={chat} onChange={e => choose(e.target.value)}><option value="">All conversations</option>
       {w.conversations.filter(c => c.projectId===l.active).map(c => <option key={c.id} value={c.id}>{c.title}</option>)}</select>
@@ -255,12 +262,12 @@ export function DataSettings({ library:l, ...control }:Props & PinControl) {
   const { info,tab,workspace:w } = l
   return <div className="work-dialog materials data-dialog">
     <nav aria-label="Data pages">
-      {(Object.keys(pages) as DataTab[]).map(t => (t !== 'Transfers' || w.host?.mode === 'standalone') &&
+      {(Object.keys(pages) as DataTab[]).map(t => (!['Transfers','Projects'].includes(t) || w.host?.mode === 'standalone') &&
         <button key={t} aria-pressed={tab === t} onClick={() => { if (tab !== t) l.open(t) }}>{pages[t]}</button>)}
     </nav>
     {w.issue && <button role="alert" onClick={() => w.setIssue(null)}>{issues[w.issue]}<X/></button>}
-    {info && info.active===l.active && (tab==='Projects' ? <Projects library={l}/> : tab==='Search' ? <Find library={l}/> :
-      tab==='Memory' ? <KnowledgePanel library={l} {...control} key={l.canvas.chat+'/'+l.active} native={<Memories library={l}/>}/> :
+    {info && info.active===l.active && (tab==='Projects' && w.host?.mode==='standalone' ? <Projects library={l}/> : tab==='Search' ? <Find key={l.version} library={l}/> :
+      tab==='Memory' ? <KnowledgePanel library={l} {...control} key={l.canvas.chat+'/'+l.active+'/'+l.version} native={<Memories library={l}/>}/> :
       tab==='Archive' ? <Archive library={l}/> :
       tab==='Trash' ? <ConversationTrash key={l.active} library={l}/> :
       tab==='Delete' ? <RemovalReview key={l.canvas.chat} library={l} target={l.canvas.chat} back={l.close}/> :

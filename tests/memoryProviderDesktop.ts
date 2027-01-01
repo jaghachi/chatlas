@@ -176,3 +176,42 @@ test('Memory settings, a local transfer preview, GBrain map, verified dispatch a
   }catch(e){await shot('memory-failure');throw e}
   finally{await close()}
 })
+
+test('Move · Transfers distinguishes delivery and removal and resumes a locked remote fact after restart',async t=>{
+  const dir=temporaryProfile(t)
+  await stub(t,0)
+  const {MemoryService}=await import('../src/main/memory/service')
+  const {Vault}=await import('../src/main/credentials/vault')
+  const store=new SQLiteStore(join(dir,'chatvas.sqlite'))
+  const service=new MemoryService(store,Vault.sessionOnly(''),false)
+  const first=store.library.change({op:'create',name:'Notebook'})
+  const last=store.library.change({op:'create',name:'Handbook'})
+  const chat=store.create(first)
+  const a=await simulatedMemory(t,'notebook'),b=await simulatedMemory(t,'handbook')
+  const source=await a.enable(service,first),target=await b.enable(service,last)
+  await service.action({op:'remember',personal:false,conversationId:chat,text:'Workshop rules',kind:'fact',confirmed:true})
+  service.changeProject({op:'move',projectId:last,chats:[chat]})
+  service.close()
+  store.close()
+  const {page,close}=await desktop(dir)
+  try{
+    await page.getByRole('button',{name:/GBrain move/}).click()
+    const moves=page.getByRole('region',{name:'Project moves'})
+    await moves.getByText('Notebook → Handbook').waitFor()
+    await moves.getByText(/Delivery · 0 of 1 complete · 1 blocked/).waitFor()
+    await moves.getByText(/Old copy removal · 0 of 1 complete/).waitFor()
+    assert.equal(a.facts.size,1)
+    assert.equal(b.facts.size,0)
+    assert.doesNotMatch(await moves.innerText(),/Workshop rules/)
+    await page.evaluate(async grants=>{
+      for(const data of grants){
+        const result=await window.chatlas.memoryAdmin({op:'unlock',confirmed:true,...data})
+        if(!result.ok)throw Error(result.issue)
+      }
+    },[{id:source,secret:a.secret},{id:target,secret:b.secret}])
+    await moves.getByText(/Delivery · 1 of 1 complete/).waitFor({timeout:18000})
+    await moves.getByText(/Old copy removal · 1 of 1 complete/).waitFor({timeout:18000})
+    assert.equal(a.facts.size,0)
+    assert.deepEqual([...b.facts.values()].map(f=>f.fact),['Workshop rules'])
+  }finally{await close()}
+})

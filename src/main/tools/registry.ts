@@ -7,6 +7,7 @@ import { authorize,builtins,toolAdmin,type ToolAdmin,type Caller,type ClientReco
   type Grant,type Share,type Access,type Data,type Tool,type Candidate } from '../../core/tools'
 import type { SQLiteStore } from '../storage'
 import { dependents,ownership,requireAccess } from '../storage/policy'
+import { shareable } from '../storage/memoryLineage'
 import { resolveSource,search } from '../storage/search'
 import { bounded,constrain,digest,fingerprint,LocalServers,scrub } from './target'
 
@@ -124,7 +125,7 @@ export class Registry {
     const selected=ancestry(indexMessages(messages,chat),path.at(-1)!)
     check(selected.length===path.length,'toolAccess')
     const rows = selected.map((m,i) => {
-      check(m.id===path[i] && m.status==='completed' && !m.restricted &&
+      check(m.id===path[i] && m.status==='completed' && !m.restricted && shareable(this.db,m.id,projectId) &&
         !this.db.prepare('SELECT 1 FROM forgotten WHERE id=?').get(m.id),'toolAccess')
       return { id:m.id,revision:0 as const,role:m.role,text:m.text }
     })
@@ -269,7 +270,7 @@ export class Registry {
     const rows=this.db.prepare('SELECT cardId,conversationId FROM tool_cards WHERE invocation IN (SELECT value FROM json_each(?))')
       .all(json).map(r=>({ id:String(r.cardId),chat:String(r.conversationId) }))
     for (const { id,chat } of [...rows,...dependents(this.db,rows.map(r=>r.id))]) {
-      this.db.prepare("INSERT OR IGNORE INTO restricted_items VALUES (?,?,'revoked')").run(id,chat)
+      this.db.prepare("INSERT OR REPLACE INTO restricted_items VALUES (?,?,'revoked')").run(id,chat)
     }
   }
 }

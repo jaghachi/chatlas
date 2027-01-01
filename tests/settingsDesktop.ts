@@ -8,7 +8,7 @@ import { button, desktop, send, settled, temporaryProfile } from './harness'
 import { fixtureKey, studioStub } from './studioStub'
 import { stub, stubPort } from './stub'
 import { SQLiteStore } from '../src/main/storage'
-import { pending } from './helpers'
+import { earlyMoves,pending } from './helpers'
 
 test('reasoning follows model and scope, falling back to provider default when a saved effort disappears', async t => {
   const service = await stub(t)
@@ -811,4 +811,76 @@ test('Connections saves hosted MCP and Ollama web independently of tool choices'
     assert.equal(await dialog.locator('input').count(), 0)
     await button(page, 'Cancel').click()
   } finally { await close() }
+})
+
+test('Move · Projects refiles a background chat, a selection and the open draft without losing approval',async t=>{
+  const dir=temporaryProfile(t)
+  const service=await stub(t)
+  const store=new SQLiteStore(join(dir,'chatvas.sqlite'))
+  const lib=store.library
+  const original=lib.change({op:'create',name:'Reference'})
+  const destination=lib.change({op:'create',name:'Delivery'})
+  const seed=(name:string)=>{
+    const id=store.create(original)
+    lib.db.prepare('UPDATE conversations SET title=? WHERE id=?').run(name,id)
+    return id
+  }
+  const background=seed('Background'),two=seed('Second'),three=seed('Third'),active=seed('Current draft')
+  lib.memory({op:'remember',conversationId:active,scope:'project',kind:'decision',text:'Keep cedar',accepted:true,sources:[]})
+  store.close()
+  const {page,close,db}=await desktop(dir)
+  try{
+    await page.fill('.composer textarea','Keep my draft through all three moves')
+    await button(page,'Projects and data').click()
+    const dialog=page.getByRole('dialog',{name:'Settings',exact:true})
+    const select=(name:string)=>dialog.getByRole('checkbox',{name,exact:true})
+    const move=async(ids:string[])=>{
+      await dialog.getByLabel('Move to project').selectOption(destination)
+      await button(page,'Move '+ids.length+' selected').click()
+      await t.waitFor(()=>assert.ok(ids.every(id=>db.prepare('SELECT projectId FROM conversations WHERE id=?').get(id)!.projectId===destination)))
+      await dialog.getByLabel('Rename project').waitFor()
+    }
+    assert.ok(await select('Current draft').isChecked())
+    await select('Current draft').uncheck()
+    await select('Background').check()
+    await move([background])
+    await select('Background').waitFor({state:'detached'})
+    await select('Second').check()
+    await select('Third').check()
+    await move([two,three])
+    await select('Third').waitFor({state:'detached'})
+    await select('Current draft').check()
+    await move([active])
+    await page.waitForFunction(()=>document.querySelector<HTMLInputElement>('[aria-label="Rename project"]')?.value==='Delivery')
+    await dialog.getByRole('button',{name:'Memories',exact:true}).click()
+    await dialog.getByText('Keep cedar',{exact:true}).first().waitFor()
+    assert.equal(db.prepare("SELECT count(*) n FROM memory WHERE status='accepted' AND projectId=?").get(destination)!.n,1)
+    assert.equal(db.prepare('SELECT count(DISTINCT batch) n FROM memory_moves').get()!.n,3)
+    await button(page,'Close settings').click()
+    assert.equal(await page.inputValue('.composer textarea'),'Keep my draft through all three moves')
+    assert.equal(service.requests.length,0)
+  }finally{await close()}
+})
+
+test('Early schema 19 · Data Search loads after upgrade and finds the existing chat',async t=>{
+  const dir=temporaryProfile(t)
+  await stub(t)
+  const store=new SQLiteStore(join(dir,'chatvas.sqlite'))
+  const id=store.create()
+  const attempt=pending(id)
+  store.commit({attempt,selectionAtStart:null,newPrompt:{parentId:null,text:'Searchable archive marker'}})
+  store.save({...attempt,status:'completed',text:'Existing response'})
+  earlyMoves(store.library.db)
+  assert.throws(()=>store.library.info(id),/no such column: generation/)
+  store.close()
+  const {page,close}=await desktop(dir)
+  try{
+    await button(page,'Projects and data').click()
+    const settings=page.getByRole('dialog',{name:'Settings',exact:true})
+    await settings.getByRole('button',{name:'Search',exact:true}).click()
+    await settings.getByLabel('Search project content').fill('Searchable archive marker')
+    await button(page,'Find').click()
+    await settings.getByText('1 matches · fts5').waitFor()
+    assert.equal(await settings.getByRole('alert').count(),0)
+  }finally{await close()}
 })

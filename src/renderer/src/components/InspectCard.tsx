@@ -207,9 +207,9 @@ export function InspectCard({ canvas:c, workspace:w, request, root,library }: Pr
       {item.status === 'completed' && <button onClick={() => c.synthesize(
         ancestry(new Map(w.snapshot?.messages.map(m => [m.id,m])),item.id).map(m => m.id),'Compress branch')}>Compress branch</button>}<Frozen key={item.id} canvas={c} message={item} current={request}/></>}
     {card?.origin && !card.unavailable && <button onClick={() => void w.open(card.origin!.conversationId)}>Open original conversation</button>}
-    {usable(item) && !card?.origin && <button onClick={() => library.open('Memory',
+    {usable(item) && !card?.origin && !card?.shared && <button onClick={() => library.open('Memory',
       cite(c.chat,item.id,card ? 'material':'message','body' in item ? item.body:item.text,card?.revision))}>Remember</button>}
-    {usable(item) && !card?.origin && <Transfer key={item.id} item={item} canvas={c} workspace={w}/>}
+    {usable(item) && !card?.origin && !card?.shared && <Transfer key={item.id} item={item} canvas={c} workspace={w}/>}
     {links.map(link => <div key={link.id} className="time-buttons">
       <button onClick={() => c.editEdge(link.id)}>{nameOf(c.items.get(link.source))} → {nameOf(c.items.get(link.target))}
         · {link.kind} · {link.enabled ? 'Enabled' : 'Disabled'}</button>
@@ -221,7 +221,7 @@ export function InspectCard({ canvas:c, workspace:w, request, root,library }: Pr
   </div>
   <footer>
     {card && <button onClick={() => void c.deleteNode(item.id).then(c.close)}>{card.kind==='frame'?'Ungroup':'Archive card'}</button>}
-    {card && !card.origin && ['note','text','link','instruction','summary','frame','reviewer'].includes(card.kind) &&
+    {card && !card.origin && !card.shared && ['note','text','link','instruction','summary','frame','reviewer'].includes(card.kind) &&
       <button onClick={() => edit(!editing)}>{editing ? 'Cancel edit' : 'Edit card'}</button>}
     <button onClick={() => c.connect({ source:item.id })}>Connect</button>
     <button className="primary" onClick={() => c.locate(item.id)}>Locate card</button>

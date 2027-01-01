@@ -99,11 +99,16 @@ function App() {
     }
   }
   const discussion=useDiscussion(library)
-  const [recalls,setRecalls] = useState<Record<string,RecallOptions>>({})
+  const [recalls,setRecalls] = useState<Record<string,{options:RecallOptions;version?:string}>>({})
   const project = library.info?.projects.find(p => p.id===library.active)
   const memory=library.info?.activeMemory
   const automatic=memory?.automatic??project?.recall
-  const recall = recalls[scope]
+  // A draft survives refiling. Pins and selections belong to the exact
+  // permission snapshot in which they were chosen, including a round trip.
+  const selectionForDraft=recalls[scope]
+  const recall=selectionForDraft?.version===library.version?selectionForDraft?.options:
+    selectionForDraft?.options.disabled||selectionForDraft?.options.skipExternal||selectionForDraft?.options.exclude?.length?
+      {disabled:true}:undefined
   const pins=recall?.external??[]
   function pin(ref:ExternalPin){
     const filtered=pins.filter(p=>p.id!==ref.id)
@@ -113,7 +118,7 @@ function App() {
   function setRecall(options?:RecallOptions) {
     setRecalls(previous => {
       const next = { ...previous }
-      if (options) next[scope]=options
+      if (options) next[scope]={options,version:library.version}
       else delete next[scope]
       return next
     })
@@ -346,7 +351,7 @@ function App() {
       }}
       close={closePreview} update={workspace.updatePreview}
       disabled={!!snapshot.live || working} send={() => void send(preview.request, 'send', preview.data)}/>}
-    {library.map && <MemoryMap key={id + '/' + library.active + '/' + (project?.revision ?? '')}
+    {library.map && <MemoryMap key={id + '/' + library.active + '/' + library.version}
       library={library} view={library.map} snapshot={snapshot} preview={preview?.data} pins={pins} pin={pin}
       request={mainRun.request ?? agents.estimate} projectOnly={!mainRun.enabled && agents.active?.identity.memory==='project'}
       budget={mainRun.enabled ? (mainRun.ready ? mainRun.budget : undefined) : inspection?.ok ? inspection.value : undefined}/>}

@@ -395,3 +395,34 @@ test('A shared source omits local titles and folders. Switching the browser scop
   await service.admin({op:'bind',project,confirmed:true,binding:{...inherited,mode:'disabled'}})
   assert.equal((await inventory.read({project:'all'})).view.chats.length,0)
 })
+
+test('Move · late results are discarded, old folders and topic sessions stay behind and queries are never replayed',async t=>{
+  const {chat,project,empty,service,scope,remote,inventory,explorer,connection,snapshot,store}=await setup(t)
+  const target=await simulatedMemory(t,'destination')
+  const next=await target.enable(service,empty)
+  const current=await inventory.read({project})
+  const fresh={project,stamp:current.view.stamp}
+  const folder=snapshot.view.chats.find(c=>c.id===chat)!.folder!
+  const hold=Promise.withResolvers<void>()
+  remote.state.delay=hold.promise
+  const waiting=explorer.explore({...fresh,op:'source',mode:'everything',query:'blackout',connection})
+  try{
+    await t.waitFor(()=>assert.ok(remote.calls.some(c=>c.name==='recall')))
+    service.changeProject({op:'move',projectId:empty,chats:[chat]})
+  }finally{hold.resolve()}
+  await assert.rejects(waiting,{issue:'changed'})
+  await assert.rejects(explorer.explore({...scope,op:'mapLinks',connection,offset:0}),{issue:'changed'})
+  await assert.rejects(explorer.explore({...fresh,op:'neighbors',connection,offset:0}),{issue:'changed'})
+  assert.equal(store.organizer().chats[chat]?.folder,undefined)
+  assert.equal((await inventory.read({project,folder})).view.chats.length,0)
+  assert.equal((await inventory.read({project:empty})).view.chats.length,0)
+  for(let i=0;i<8&&target.pages.size<3;i++)await service.sync.tick()
+  const after=await inventory.read({project:empty,folder:'unfiled'})
+  assert.equal(after.view.chats.length,1)
+  assert.equal(after.view.chats[0]!.count,3)
+  assert.equal(after.view.chats[0]!.folder,undefined)
+  assert.deepEqual([...after.sources.keys()],[next])
+  assert.equal([...after.messages.values()].filter(p=>p.chat===chat&&p.connection===next).length,3)
+  assert.equal((await inventory.read({project:'all'})).view.chats.filter(c=>c.id===chat).length,1)
+  assert.ok(!target.calls.some(c=>JSON.stringify(c.args).includes('blackout')&&c.name!=='put_page'))
+})

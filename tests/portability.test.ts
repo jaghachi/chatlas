@@ -313,3 +313,30 @@ test('P7-02 a failed batch rolls back all mappings, index entries and receipt pr
   assert.equal(db.prepare('PRAGMA synchronous').get()!.synchronous,2)
   assert.equal(db.prepare('PRAGMA journal_mode').get()!.journal_mode,'wal')
 })
+
+test('Move · sharing authorizes an excerpt locally without making its derivatives exportable',async t=>{
+  const {store}=temporary(t)
+  const {defaults,initialPolicy}=await import('../src/core/memory')
+  const {Vault}=await import('../src/main/credentials/vault')
+  const {MemoryService}=await import('../src/main/memory/service')
+  const {projectExport}=await import('../src/main/storage/portable')
+  const service=new MemoryService(store,Vault.sessionOnly(''),false)
+  t.after(()=>service.close())
+  const library=store.library
+  const a=library.change({op:'create',name:'Sources'})
+  const b=library.change({op:'create',name:'Readers'})
+  const config=await service.admin({op:'defaults',settings:{...defaults,provider:'native',policy:initialPolicy},confirmed:true})
+  await service.admin({op:'link',from:b,to:a,enabled:true,both:false,stamp:config.stamp,confirmed:true})
+  const chat=store.create(a),attempt=pending(chat)
+  store.commit({attempt,selectionAtStart:null,newPrompt:{parentId:null,text:'Research'}})
+  store.save({...attempt,status:'completed',text:'Source marker'})
+  const copy=store.graph.transfer({conversationId:chat,source:{id:attempt.answerId,revision:0},start:0,end:6,confirmed:true})
+  const id=copy.conversationId
+  store.graph.insert(id,1,{kind:'summary',title:'Project only',body:'Secret derivative',sources:[copy.source]},box)
+  store.graph.insert(id,2,{kind:'note',title:'Free',body:'Independent note',sources:[]},box)
+  library.change({op:'move',projectId:b,chats:[id]})
+  assert.ok(store.graph.load(id).materials.some(m=>m.body==='Secret derivative'))
+  const data=projectExport(store,{projectId:b,chats:[id],materials:true,memory:true}).json
+  assert.match(data,/Independent note/)
+  assert.doesNotMatch(data,new RegExp([chat,attempt.answerId,'Source marker','Secret derivative'].join('|')))
+})

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { check } from '../../core/errors'
 import type { ReadScope } from '../../core/library'
+import { trackDescendant } from './moveLinks'
 import { allowedSources,bindings } from './memoryScope'
 
 export function ownership(db:DatabaseSync,chat:string) {
@@ -59,6 +60,7 @@ export function recordSources(db:DatabaseSync,chat:string,id:string,refs:{ id:st
   if (!refs.length) return
   const put = db.prepare('INSERT OR IGNORE INTO dependent_sources VALUES (?,?,?,?)')
   for (const ref of refs) if (ref.id !== id) put.run(chat,id,ref.conversationId ?? chat,ref.id)
+  trackDescendant(db,chat,id)
 }
 
 export function dependents(db:DatabaseSync,ids:string[]) {
@@ -69,8 +71,7 @@ export function dependents(db:DatabaseSync,ids:string[]) {
     .all(JSON.stringify(ids)).map(r => ({ id:String(r.id),chat:String(r.conversationId) }))
 }
 
-// All derivatives of a cross-project evidence link become unavailable in
-// the receiving scope. They cannot be restored by undo or moving the chat back.
+// Permanent deletion is independent of explicit, reversible project moves.
 export function revokeLinks(db:DatabaseSync,chats:string[],reason:'moved'|'deleted') {
   const list = JSON.stringify(chats)
   const seeds = db.prepare(`SELECT DISTINCT id FROM dependent_sources WHERE sourceChat!=conversationId AND
@@ -80,7 +81,8 @@ export function revokeLinks(db:DatabaseSync,chats:string[],reason:'moved'|'delet
   const hide = db.prepare('INSERT OR REPLACE INTO restricted_items VALUES (?,?,?)')
   const review = db.prepare("UPDATE memory SET status='review' WHERE id=? AND status IN ('accepted','proposal')")
   for (const { id,chat } of rows) {
-    hide.run(id,chat,reason)
+    if(reason==='deleted'||!db.prepare("SELECT 1 FROM restricted_items WHERE id=? AND reason!='movePending'").get(id))
+      hide.run(id,chat,reason==='moved'?'projectDeleted':reason)
     review.run(id)
   }
   return rows

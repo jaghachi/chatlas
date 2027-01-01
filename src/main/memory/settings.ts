@@ -212,10 +212,10 @@ export class MemorySettingsStore {
     const conn:MemoryConnection={name:value.name,owner:value.owner,sourceId:value.sourceId,auth:value.auth,clientId:value.clientId,
       id:previous?.id??randomUUID(),endpoint:url.href}
     if(!previous)check(!this.db.prepare('SELECT 1 FROM memory_connections WHERE endpoint=? AND sourceId=?').get(url.href,value.sourceId),'duplicate')
-    const {principal,readSources}=await this.session(conn,secret,assign??(()=>{}),async brain=>{
+    const {principal,readSources,grant}=await this.session(conn,secret,assign??(()=>{}),async brain=>{
       if(assign)check(brain.session.who.write_source===conn.sourceId &&
         brain.capabilities().synchronization==='enabled','memoryScope')
-      return {principal:brain.session.principal,readSources:JSON.stringify(brain.session.who.read_sources)}
+      return {principal:brain.session.principal,grant:brain.session.grant,readSources:JSON.stringify(brain.session.who.read_sources)}
     },undefined,
       previous?grantSources(previous):multi?true:[conn.sourceId])
     check(!previous || principal===previous.principal,'memoryScope')
@@ -247,6 +247,7 @@ export class MemorySettingsStore {
               bindProjectSource(old,conn.id))
           }
         }
+        this.db.prepare('INSERT OR REPLACE INTO memory_move_grants VALUES (?,?)').run(conn.id,grant)
         this.bump()
       })
     }catch(error){this.vault.remove(ref);throw error}
@@ -356,6 +357,9 @@ export class MemorySettingsStore {
       const allowed=(object:string,id:string)=>{
         if(this.db.prepare('SELECT 1 FROM memory_withdrawals WHERE connection=? AND object=? AND remoteId=?')
           .get(conn.id,object,id))return false
+        if(this.db.prepare(`SELECT 1 FROM memory_projections WHERE connection=? AND remoteId=?
+          AND (kind IN ('message','summary'))=? AND state IN ('moving','relocated')`)
+          .get(conn.id,id,+(object==='page')))return false
         if(object==='page'){
           const row=this.db.prepare(`SELECT localId,metadata FROM memory_projections WHERE connection=? AND remoteId=?
             AND kind IN ('summary','message')`).get(conn.id,id)

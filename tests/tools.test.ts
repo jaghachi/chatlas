@@ -575,3 +575,16 @@ test('Codex fallback performs one approved read on the same plan without repeati
   assert.deepEqual(rows.filter(m=>m.method==='turn/start').map(m=>m.params.input[0].text),['PRIVATE history','apple'])
   assert.deepEqual(router.settings.read(id).global.search,choice)
 })
+
+test('Move · a round trip cannot resurrect an earlier tool grant or cached read',async t=>{
+  const {store,gateway,c,grant,id,projectId,source}=await toolFixture(t)
+  const destination=store.library.change({op:'create',name:'New location'})
+  await grant('chatlas_read_source',c.caller.subject,[source])
+  const call={name:'chatlas_read_source',args:{id:source.id,revision:0},operation:randomUUID()}
+  assert.match((await gateway.invoke(c.caller,call)).text!,/FIELD approved/)
+  store.library.change({op:'move',projectId:destination,chats:[id]})
+  store.library.change({op:'move',projectId,chats:[id]})
+  gateway.revalidate()
+  await assert.rejects(gateway.invoke(c.caller,call))
+  assert.equal(gateway.db.prepare('SELECT 1 FROM tool_results').get(),undefined)
+})

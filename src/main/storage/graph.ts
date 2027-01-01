@@ -105,12 +105,20 @@ export class GraphStore {
     if (card.origin) {
       const { conversationId,source,start,end } = card.origin
       try {
-        check(this.allowed(conversationId,chat),'denied')
+        const shared=!this.allowed(conversationId,chat)
+        if(shared)check(!source.revision&&!card.origin.archive&&this.db.prepare(`SELECT 1 FROM dependent_sources d
+          JOIN memory_move_items i ON i.id=d.id WHERE d.id=? AND d.conversationId=? AND d.sourceChat=? AND d.sourceId=?`)
+          .get(id,chat,conversationId,source.id),'denied')
         const original = card.origin.archive ? this.archived(conversationId,source.id) : this.source(conversationId,{ ...source,fixed:true })
         card.body = original.text.slice(start,end)
-        card.title = ('From ' + original.label).slice(0,160).toWellFormed()
+        card.title = shared?'Shared excerpt':('From ' + original.label).slice(0,160).toWellFormed()
+        if(shared){
+          delete card.origin
+          card.shared=true
+        }
       } catch {
         card.body = ''
+        delete card.origin
         card.title = 'Source unavailable'
         card.unavailable = true
       }
@@ -132,7 +140,7 @@ export class GraphStore {
     return this.transaction(() => {
       const { conversationId,source,start,end } = input
       const original = source.revision ? this.revision(conversationId,source) : undefined
-      check(!original?.origin && !source.fixed,'denied')
+      check(!original?.origin && !original?.shared && !source.fixed,'denied')
       const { text } = input.archive ? this.archived(conversationId,source.id) : this.source(conversationId,source)
       const quote = text.slice(start,end)
       check(start < end && end <= text.length && quote.trim() && quote.length <= 200000 && quote.isWellFormed(),'draft')
@@ -416,7 +424,7 @@ export class GraphStore {
           check(view, 'history')
           const old = this.readCard(chat, edit.id, view.revision)
           if (old.kind === 'reviewer') check(edit.body.length <= 4000,'draft')
-          check(!old.unavailable && !old.origin && ['note','text','link','instruction','reviewer','summary','frame'].includes(old.kind), 'denied')
+          check(!old.unavailable && !old.origin && !old.shared && ['note','text','link','instruction','reviewer','summary','frame'].includes(old.kind), 'denied')
           this.put(chat,data,{ ...old, title: edit.title, body: edit.body },view.box,old)
           affected.push(edit.id)
           break
@@ -463,7 +471,7 @@ export class GraphStore {
             else if (edit.action==='restore') delete view.archived
             else {
               const old=this.readCard(chat,id,view.revision)
-              check(!old.unavailable && !old.origin && ['note','text','link','instruction','summary','excerpt'].includes(old.kind),'denied')
+              check(!old.unavailable && !old.origin && !old.shared && ['note','text','link','instruction','summary','excerpt'].includes(old.kind),'denied')
               // Copy only the visible content. No trust, runnable recipe or linked permissions.
               const kind=old.kind==='note' || old.kind==='link' ? old.kind : 'text'
               const copy=this.put(chat,data,{kind,title:(old.title+' · Copy').slice(0,160).toWellFormed(),body:old.body,

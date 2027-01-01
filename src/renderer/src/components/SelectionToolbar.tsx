@@ -21,7 +21,7 @@ export function SelectionToolbar({work:w,align,group}:{work:Canvas;align:()=>voi
   const editable=picked.filter(id=>w.graph?.cards[id] || w.drafts.prompt(id))
   const copies=editable.filter(id=>{
     const item=w.items.get(id)
-    return !item || 'kind' in item && !item.origin && !item.unavailable &&
+    return !item || 'kind' in item && !item.origin && !item.shared && !item.unavailable &&
       ['note','text','link','instruction','summary','excerpt'].includes(item.kind)
   })
   const skip=picked.length-editable.length

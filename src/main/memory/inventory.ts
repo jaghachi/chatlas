@@ -55,15 +55,21 @@ function selectSources(db:DatabaseSync,settings:MemorySettingsStore,{project,fol
   return {sources,selected,model}
 }
 
-function inFolder(org:Organizer,chat:string,filter?:string){
+function currentFolder(org:Organizer,chat:string,project:string){
+  const id=org.chats[chat]?.folder
+  return id&&org.folders[id]&&(org.folders[id].projectId??unassigned)===project?id:undefined
+}
+function inFolder(org:Organizer,chat:string,project:string,filter?:string){
   if(!filter)return true
-  let id=org.chats[chat]?.folder
+  let id=currentFolder(org,chat,project)
   if(filter==='unfiled')return !id
   const visited=new Set<string>()
   while(id&&!visited.has(id)){
+    const entry:Organizer['folders'][string]|undefined=org.folders[id]
+    if(!entry||(entry.projectId??unassigned)!==project)break
     if(id===filter)return true
     visited.add(id)
-    id=org.folders[id]?.parent
+    id=entry.parent
   }
   return false
 }
@@ -148,7 +154,7 @@ export class MemoryInventoryStore {
         ORDER BY m.effectiveAt DESC`)
       for(const r of records.iterate(JSON.stringify(native))){
         const chat=String(r.chat),project=String(r.projectId),id=String(r.id)
-        if(eligible(org,chat,!!r.importedArchive)&&inFolder(org,chat,scope.folder)&&lineageAllowed(db,project,[id]))
+        if(eligible(org,chat,!!r.importedArchive)&&inFolder(org,chat,project,scope.folder)&&lineageAllowed(db,project,[id]))
           view.nativeFacts.push({id,project,text:String(r.text),kind:String(r.kind)})
       }
     }
@@ -182,7 +188,7 @@ export class MemoryInventoryStore {
       }
       const chat=String(row.chat),project=String(row.project),connection=String(row.connection)
       const source=sources.get(connection)!
-      if(source.project!==project||!eligible(org,chat,!!row.importedArchive)||!inFolder(org,chat,scope.folder))continue
+      if(source.project!==project||!eligible(org,chat,!!row.importedArchive)||!inFolder(org,chat,project,scope.folder))continue
       const prior=reusable.find(s=>s.conversations.get(chat)?.[0]?.connection===connection)
       const existing=prior?.conversations.get(chat)
       function include(page:VisiblePage){
@@ -198,7 +204,7 @@ export class MemoryInventoryStore {
           // message eligibility was already checked in an owner view.
           chats.set(chat,{id:chat,project,connection,count:0,at:page.at??0,
             title:source.shared?'Shared conversation · '+(chats.size+1):clip(cleanEvidence(String(row.title)),200)||'Untitled conversation',
-            folder:source.shared?undefined:org.chats[chat]?.folder})
+            folder:source.shared?undefined:currentFolder(org,chat,project)})
           conversations.set(chat,[])
         }
         conversations.get(chat)!.push(page)

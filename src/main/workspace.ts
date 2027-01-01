@@ -173,6 +173,7 @@ export class Lease {
       store.atomic(db=>db.exec("UPDATE owner_state SET mode='standalone',generation=1"))
       this.write({ ...next,phase:'active' })
     }
+    store.startMoveRepair()
     return store
   }
   // Only the offline handoff commands may change a mode. Recheck the entire

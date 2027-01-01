@@ -149,11 +149,11 @@ export class GBrainMemory implements ExternalProvider {
     return {kind:'external',object,provider:'GBrain',connection:this.id,sourceId:this.source,
       id:externalId(this.id,object,remoteId),remoteId,revision}
   }
-  private factItem(data:unknown):KnowledgeItem|undefined {
+  private factItem(data:unknown,relocating=false):KnowledgeItem|undefined {
     const f=fact.safeParse(data).data
     if(!f || f.source_id!==this.source || f.visibility!=='world' || f.expired_at || f.superseded_by!=null ||
       f.consolidated_into!=null || f.contested || f.unconfirmed || invalidTrust(f.trust_tier) ||
-      !active(f.valid_until,true) || !active(f.valid_from,false) || !this.allowed('fact',f.fact_id))return
+      !active(f.valid_until,true) || !active(f.valid_from,false) || !relocating&&!this.allowed('fact',f.fact_id))return
     const text=clean(unfence(f.fact))
     if(!text)return
     const source=this.ref('fact',f.fact_id,fingerprint([f.fact,f.kind,f.visibility,f.entity_slug,f.valid_from,
@@ -331,6 +331,31 @@ export class GBrainMemory implements ExternalProvider {
         ...(data.has_more && {cursor:data.next_cursor?.cursor})}
     }
     throw new Fault('memoryCapability')
+  }
+  // A display item may be truncated or scrubbed. Only the mover receives
+  // the full active row, and must match it to the original write fingerprint.
+  async moveFact(id:string,signal:AbortSignal){
+    const r=await this.read('recall',this.args('recall',{limit:100}),signal)
+    const data=recalled.safeParse(r.data).data
+    check(data&&!data.facts_degraded,'memoryUnavailable')
+    const matches=data.facts.flatMap(row=>{
+      const value=fact.safeParse(row).data
+      return value?.fact_id===id?[value]:[]
+    })
+    const value=matches[0]
+    check(value && matches.length===1 && this.factItem(value,true) && value.provenance &&
+      !value.valid_until && value.fact.isWellFormed(),'memoryConflict')
+    return {...value,provenance:value.provenance,text:unfence(value.fact)}
+  }
+  async verifyMovePage(slug:string,revision:string,body:string,signal:AbortSignal){
+    const large=Buffer.byteLength(body)>240*1024 && this.session.has('get_page','body')
+    const data=(await this.read('get_page',large?{slug,body:'none'}:{slug,include_content:true},signal)).data
+    const row=pageMetadata.safeParse(data).data
+    check(row && currentPage(row,slug,this.source) && row.revision===revision,'memoryConflict')
+    if(!large){
+      const saved=page.safeParse(data).data
+      check(saved && unfence(saved.content)===body.trim(),'memoryConflict')
+    }
   }
   async matchesPage(slug:string,revision:string,signal:AbortSignal){
     check(this.allowed('page',slug),'memoryScope')

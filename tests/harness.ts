@@ -33,6 +33,9 @@ export async function desktop(dir: string, options: { startupNetLog?: string; fi
     try{pointFixtureAtStub(seed)}finally{seed.close()}
   }
   const args = exe ? [] : [resolve('.')]
+  // Keep normal window geometry on narrow Linux CI displays.
+  if (process.env.CHATLAS_TEST_HEADLESS==='1' && process.platform==='linux')
+    args.push('--ozone-platform=headless','--ozone-override-screen-size=1680,1050')
   if (options.startupNetLog) args.push('--log-net-log=' + options.startupNetLog)
   const errors: string[] = []
   const external: string[] = []

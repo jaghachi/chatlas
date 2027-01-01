@@ -19,8 +19,8 @@ export function useTransfers(enabled:boolean,view:string|undefined,settingsOpen:
         const next=unwrap(await window.chatlas.transferStatus({details:view==='Transfers'}))
         if(!live)return
         set(next);fail('')
-        if(next.headline?.active||view==='Transfers'||view==='Import'||settingsOpen)delay=1800
-        else if(next.headline?.blocked)delay=6000
+        if(next.moves?.delivery.pending||next.moves?.removal.pending||next.repair?.done===false||next.headline?.active||view==='Transfers'||view==='Import'||settingsOpen)delay=1800
+        else if(next.headline?.blocked||next.moves?.delivery.blocked||next.moves?.removal.blocked)delay=6000
       }catch(e){
         if(live){fail(issues[publicIssue(e)]);delay=5000}
       }

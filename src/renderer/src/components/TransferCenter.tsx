@@ -6,7 +6,7 @@ import {BrainCircuit,ChevronRight} from 'lucide-react'
 import {issues} from '../../../core/contracts'
 import {publicIssue} from '../../../core/errors'
 import {checkedSources,type ImportReview} from '../../../core/importMemory'
-import {accepted,acceptedLabel,transferProgress,type TransferAction,type TransferBatch,type TransferProgress,type TransferRun} from '../../../core/transfers'
+import {accepted,acceptedLabel,transferProgress,type MoveLeg,type TransferAction,type TransferBatch,type TransferProgress,type TransferRun} from '../../../core/transfers'
 import {unwrap} from '../workspace'
 import type {LibraryPanel} from './useLibrary'
 import {MemorySettings,type MemoryTarget} from './MemorySettings'
@@ -37,6 +37,14 @@ function indicatorContent(library:LibraryPanel,review:ImportReview|null){
     (review.draft&&review.runs.every(r=>r.state==='preview')))){
     const saved=review.runs.reduce((n,r)=>n+accepted(r.counts),0)
     return {kind:'import',label:importDetail(review),counts:number(saved)+' accepted',open:()=>library.openReview(review)}
+  }
+  const moves=status?.moves
+  if(moves&&!p?.unresolved){
+    const {delivery:d,removal:r}=moves
+    const issue=d.conflicts+r.conflicts+d.blocked+r.blocked
+    if(d.pending||r.pending||issue)return {kind:'move',label:issue?'Check access or version':'Moving records',
+      counts:number(d.complete)+' of '+number(d.total)+' delivered · '+number(r.complete)+' of '+number(r.total)+' removed',
+      open:()=>library.open('Transfers')}
   }
   if(!p&&!status?.reviews.length&&!error)return
   const open=()=>library.open('Transfers')
@@ -136,6 +144,15 @@ function TransferRow(props:Parameters<typeof BatchDetails>[0]){
   </details>
 }
 
+function MoveStep({label,step}:{label:string;step:MoveLeg}){
+  if(!step.total)return null
+  const parts=[number(step.complete)+' of '+number(step.total)+' complete']
+  if(step.pending)parts.push(number(step.pending)+' pending')
+  if(step.blocked)parts.push(number(step.blocked)+' blocked')
+  if(step.conflicts)parts.push(number(step.conflicts)+(step.conflicts===1?' conflict':' conflicts'))
+  return <p><strong>{label}</strong> · {parts.join(' · ')}</p>
+}
+
 export function TransferCenter({library:l}:Props){
   const {status,error,refresh}=l.transfers
   const [busy,wait]=useState(false),[message,tell]=useState('')
@@ -167,9 +184,29 @@ export function TransferCenter({library:l}:Props){
     <div className="import-heading"><h2><BrainCircuit/>GBrain transfers</h2><button onClick={refresh}>Refresh</button></div>
     {(message||error)&&<p role="alert">{message||error}</p>}
     {status&&<>
+      {status.moves&&<section className="import-section" aria-label="Project moves">
+        <h3>Project moves</h3>
+        {status.moves.groups.map((group,i)=><div className="transfer-project" key={i}>
+          <div><strong>{group.from} → {group.to}</strong>
+            <MoveStep label="Delivery" step={group.delivery}/>
+            <MoveStep label="Old copy removal" step={group.removal}/>
+            {!group.delivery.total&&<p>No eligible destination was connected for these records.</p>}
+            {group.issue&&<small>{issues[group.issue]}</small>}
+          </div>
+          {group.retry&&<button disabled={busy} onClick={()=>void perform(async()=>{
+            unwrap(await window.chatlas.memoryAdmin({op:'retry',id:group.retry!}))
+          })}>Retry record</button>}
+        </div>)}
+        {status.moves.removal.total>status.moves.removal.complete&&<p>
+          Chatlas hides old copies immediately. Other apps may still see them until the old server confirms removal.
+        </p>}
+      </section>}
+      {status.repair&&<section className="import-section"><h3>Earlier project moves</h3>
+        <p>{status.repair.done?'Check complete':'Checking saved evidence'} · {number(status.repair.restored)} restored · {number(status.repair.skipped)} left inactive</p>
+      </section>}
       {status.headline&&multiple&&<section className="import-section">
         <h3>All ongoing transfers ({number(active.length)})</h3><TransferTotals progress={status.headline}/></section>}
-      {!status.headline&&<p>Nothing approved for transfer yet. Linking a source keeps your messages local until you approve a preview.</p>}
+      {!status.moves&&!status.headline&&<p>Nothing approved for transfer yet. Linking a source keeps your messages local until you approve a preview.</p>}
       {!multiple&&batches[0]&&<BatchDetails key={batches[0].id} batch={batches[0]} change={change} busy={busy} configure={configure}/>}
       {missing}
       {status.reviews.filter(r=>r.errors>0).map(r=><div key={r.operation} className="import-next">

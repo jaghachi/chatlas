@@ -3,8 +3,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { CardRevision } from '../../core/graph'
 import type { Citation, ExternalSource } from '../../core/library'
 import { check } from '../../core/errors'
-import { bindings } from './memoryScope'
-import { completedBranches,hiddenMessage,onPath,replyPages,shareable,visibleInputs } from './memoryLineage'
+import { bindings,liveBinding } from './memoryScope'
+import { citationText,completedBranches,hiddenMessage,onPath,replyPages,shareable,visibleInputs } from './memoryLineage'
 import { scrub } from '../tools/target'
 import { fingerprint } from './library'
 import { dependents, ownership, revokeMemory } from './policy'
@@ -18,6 +18,8 @@ export interface Meta {
   message?:{role:'assistant'|'user';parent:string|null;exchange:string;model?:string;provider?:string;at?:number}
   branchTips?:string[]; approvedTip?:string; dependencies?:string[]; citations?:Citation[]; transfer?:boolean; personal?:boolean
   object?:'fact'|'page'; remoteId?:string; revision?:string; replaces?:string; index?:string;indexed?:boolean
+  move?:string; grant?:string; restored?:boolean
+  moved?:boolean
   operation?:Mutation['op']; automatic?:boolean; cancelled?:boolean; outboundHash?:string; incoming?:boolean; uncertain?:boolean;intent?:string
 }
 export interface SourceKey { chat:string;localId:string;project:string;kind:SourceKind }
@@ -62,17 +64,23 @@ export function onApprovedPath(db:DatabaseSync,key:SourceKey,approvedTip?:string
   if(fromImport&&tip&&(unavailable(db,String(tip))||hiddenMessage(db,key.chat,String(tip))))return false
   return !!tip && onPath(db,key.chat,String(tip),key.localId)
 }
-export function projectionOrigin(db:DatabaseSync,s:ExternalSource){
+export function projectionOrigin(db:DatabaseSync,s:ExternalSource,reader?:string){
   check(!db.prepare('SELECT 1 FROM memory_withdrawals WHERE connection=? AND object=? AND remoteId=?')
     .get(s.connection,s.object,s.remoteId),'memoryConflict')
   const origin=db.prepare(`SELECT * FROM memory_projections WHERE connection=? AND remoteId=? AND
     (kind IN ('summary','message'))=? ORDER BY owned DESC LIMIT 1`).get(s.connection,s.remoteId,+(s.object==='page')) as unknown as Projection|undefined
   if(!origin){
-    check(!s.remoteId.startsWith('chatlas/'+workspaceId(db)+'/'),'memoryConflict')
+    check(!s.remoteId.startsWith('chatlas/'+workspaceId(db)+'/') &&
+      !s.provenance?.includes(' · '+workspaceId(db)+'/'),'memoryConflict')
     return
   }
   const meta:Meta=JSON.parse(origin.metadata)
   const dependencies=meta.dependencies??[]
+  if(meta.personal){
+    check(liveBinding(db,origin.project,origin.connection),'memoryConflict')
+    if(dependencies.length && reader && reader!=='all' && reader!==origin.project)
+      check(bindings(db,reader).allowed.some(d=>d.to===origin.project && !d.approvedOnly),'memoryConflict')
+  }
   if(s.object==='page')check(s.pageRevision===origin.revision &&
     !hiddenEvidence(db,origin.connection,origin.localId,dependencies),'memoryConflict')
   check(origin.state==='active' && activeChat(db,origin.chat,origin.project) && !unavailable(db,origin.localId)
@@ -82,12 +90,12 @@ export function projectionOrigin(db:DatabaseSync,s:ExternalSource){
     const payload=loadPayload(db,{...origin,kind:origin.kind},meta)
     check(payload && payload.hash===origin.hash,'memoryConflict')
   }
-  return {...origin,dependencies,citations:meta.citations}
+  return {...origin,dependencies,citations:meta.citations,personal:!!meta.personal}
 }
 
 export function validSources(db:DatabaseSync,refs:Citation[],project:string) {
   return refs.every(s=>!unavailable(db,s.id)&&activeChat(db,s.conversationId,project) &&
-    shareable(db,s.id,project) && !hiddenMessage(db,s.conversationId,s.id) &&
+    shareable(db,s.id,project) && !hiddenMessage(db,s.conversationId,s.id) && citationText(db,s)!==undefined &&
     !!db.prepare('SELECT 1 FROM search_items WHERE id=? AND conversationId=? AND revision=? AND kind=?')
       .get(s.id,s.conversationId,s.revision,s.kind))
 }
@@ -113,7 +121,7 @@ export function cleanEvidence(body:string){
     .replace(/\b(?:github_pat_|gh[opusr]_|AKIA|AIza)[\w-]{12,}\b/g,'[redacted]'))
 }
 
-export function loadPayload(db:DatabaseSync,key:SourceKey,meta:Meta={},knownPath?:Set<string>):Payload|undefined {
+export function loadPayload(db:DatabaseSync,key:SourceKey,meta:Meta={},knownPath?:Set<string>,relocate?:{owner:string}):Payload|undefined {
   const {chat,localId,project,kind}=key
   if(unavailable(db,localId) || !activeChat(db,chat,project))return
   const workspace=workspaceId(db)
@@ -167,8 +175,8 @@ export function loadPayload(db:DatabaseSync,key:SourceKey,meta:Meta={},knownPath
     dependencies=card.sources.map(ref=>ref.id)
     text=card.body;role='summary';at=card.updatedAt;revision=card.revision
   }else{
-    const row=db.prepare(`SELECT * FROM memory WHERE id=? AND conversationId=? AND projectId=? AND status='accepted'
-      AND kind IN ('decision','fact','preference') AND scope=?`).get(localId,chat,project,meta.personal?'personal':'project')
+    const row=db.prepare(`SELECT * FROM memory WHERE id=? AND conversationId=? AND projectId=?
+      AND (status='accepted' OR ? AND status='transferred') AND kind IN ('decision','fact','preference') AND scope=?`).get(localId,chat,project,+!!relocate,meta.personal?'personal':'project')
     if(!row)return
     const refs:Citation[]=JSON.parse(String(row.sources))
     if(!validSources(db,refs,project))return
@@ -176,7 +184,7 @@ export function loadPayload(db:DatabaseSync,key:SourceKey,meta:Meta={},knownPath
     dependencies=refs.map(s=>s.id)
     text=String(row.text);role=String(row.kind);at=Number(row.effectiveAt);revision=Number(row.revision)
   }
-  return buildPayload(workspace,key,meta,text,at,role,dependencies,revision)
+  return buildPayload(workspace,relocate?{...key,project:relocate.owner}:key,meta,text,at,role,dependencies,revision)
 }
 
 // The inventory can validate an imported batch without issuing the same
@@ -197,6 +205,8 @@ export function buildPayload(workspace:string,key:SourceKey,meta:Meta,text:strin
 
 export function enqueue(db:DatabaseSync,connection:string,payload:Payload,run?:string) {
   const {key,meta,hash}=payload
+  if(db.prepare(`SELECT 1 FROM memory_sync_jobs WHERE localId=? AND kind IN ('moveDeliver','moveRemove')
+    AND state IN ('pending','writing','verify','waiting','conflict','failed')`).get(key.localId))return false
   if(wasWithdrawn(db,connection,key.localId) || key.kind==='summary' &&
     hiddenEvidence(db,connection,key.localId,meta.dependencies))return false
   const previous=projection(db,connection,key.localId)
@@ -249,7 +259,18 @@ export function replacingSummary(db:DatabaseSync,p:Projection,payload?:Payload) 
 }
 
 export function wasWithdrawn(db:DatabaseSync,connection:string,local:string){
-  return !!db.prepare('SELECT 1 FROM memory_withdrawals WHERE connection=? AND localId=?').get(connection,local)
+  return withdrawalCheck(db)(connection,local)
+}
+export function withdrawalCheck(db:DatabaseSync){
+  // A correction records suppression of the old fact against both local
+  // handles. That is independent of a withdrawal of the verified replacement.
+  const query=db.prepare(`SELECT 1 FROM memory_withdrawals w WHERE w.localId=? AND (w.connection=? OR ? IS NULL)
+    AND NOT EXISTS(SELECT 1 FROM memory_move_transfers t WHERE t.source=w.connection AND t.localId=w.localId
+      AND t.kind='manual' AND t.remoteId!=w.remoteId AND w.object='fact' AND json_extract(t.metadata,'$.replaces')=w.remoteId)
+    AND NOT EXISTS(SELECT 1 FROM memory_projections p WHERE p.connection=w.connection AND p.localId=w.localId
+      AND p.kind='manual' AND p.owned AND w.object='fact' AND p.remoteId!=w.remoteId
+      AND json_extract(p.metadata,'$.replaces')=w.remoteId)`)
+  return (connection:string|null,local:string)=>!!query.get(local,connection,connection)
 }
 // Never use a change of destination or a re-review to evade a withdrawal,
 // a prior successful write, or the reconciliation of an uncertain request.
@@ -293,13 +314,31 @@ export function suppress(db:DatabaseSync,connection:string,object:'page'|'fact',
 export function withdrawProjection(db:DatabaseSync,p:Projection,privacy=false) {
   if(p.state==='withdrawn')return
   const object=objectOf(p.kind)
-  if(!db.prepare("UPDATE memory_projections SET state='withdrawn' WHERE connection=? AND localId=? AND state='active'")
+  if(!db.prepare("UPDATE memory_projections SET state='withdrawn' WHERE connection=? AND localId=? AND state IN ('active','moving')")
     .run(p.connection,p.localId).changes)return
+  // Explicit withdrawal preempts a move. Sent requests still need receipts
+  // on the original server so a late write can be withdrawn as well.
+  db.prepare(`UPDATE memory_sync_jobs SET state=CASE WHEN state IN ('writing','verify') THEN state
+        WHEN json_extract(metadata,'$.uncertain') AND NOT coalesce(json_extract(metadata,'$.restored'),0) THEN 'verify'
+        ELSE 'skipped' END,metadata=json_set(metadata,'$.cancelled',json('true'))
+    WHERE localId=? AND kind IN ('moveDeliver','moveRemove') AND state IN ('pending','waiting','writing','verify','failed','conflict')`)
+    .run(p.localId)
   suppress(db,p.connection,object,p.remoteId,p.localId)
   if(!p.owned)return
   const meta:Meta={object,remoteId:p.remoteId,revision:p.revision,operation:object==='fact'?'forget':'delete',privacy}
   queueWithdrawal(db,p,meta)
 }
+// A user who forgets or supersedes the just-delivered fact may do so
+// before the old server has confirmed cleanup. Retire every owned copy of
+// that exact local identity, without touching independent source evidence.
+export function retireMovedCopies(db:DatabaseSync,connection:string,remoteId:string){
+  const previous=db.prepare(`SELECT other.* FROM memory_projections p JOIN memory_projections other
+    ON other.localId=p.localId AND other.connection!=p.connection
+    WHERE p.connection=? AND p.remoteId=? AND p.kind IN ('manual','memory') AND p.owned
+    AND other.owned AND other.state IN ('moving','active')`).all(connection,remoteId) as unknown as Projection[]
+  for(const p of previous)withdrawProjection(db,p,true)
+}
+
 export function queueWithdrawal(db:DatabaseSync,p:Pick<Projection,'connection'|'project'|'chat'|'localId'|'hash'>,meta:Meta){
   const id=randomUUID()
   db.prepare(`INSERT INTO memory_sync_jobs(id,connection,project,chat,localId,kind,hash,metadata,state,createdAt)
@@ -307,16 +346,16 @@ export function queueWithdrawal(db:DatabaseSync,p:Pick<Projection,'connection'|'
       p.hash,JSON.stringify(meta),Date.now())
   return id
 }
-export function revokeProjections(db:DatabaseSync,chat:string|string[],mode:'all'|'path'|'stale'='all'){
+export function revokeProjections(db:DatabaseSync,chat:string|string[],mode:'all'|'path'|'stale'|'delete'='all'){
   // Scan citations once even when a whole project moves at once.
   const ids=JSON.stringify(Array.isArray(chat)?chat:[chat])
   const rows=db.prepare(`WITH targets AS (SELECT value FROM json_each(?))
-    SELECT * FROM memory_projections WHERE state='active'
+    SELECT * FROM memory_projections WHERE (state='active' OR ?='delete' AND state='moving')
     AND (?!='stale' OR kind!='message') AND (chat IN targets OR kind IN ('manual','memory') AND EXISTS
       (SELECT 1 FROM json_each(metadata,'$.citations') WHERE json_extract(value,'$.conversationId') IN targets))`)
-    .all(ids,mode) as unknown as Projection[]
+    .all(ids,mode,mode) as unknown as Projection[]
   for(const p of rows){
-    if(mode!=='all'){
+    if(mode!=='all'&&mode!=='delete'){
       if(p.kind==='manual'||p.transferred){
         const meta:Meta=JSON.parse(p.metadata)
         if(meta.citations && !validSources(db,meta.citations,p.project))withdrawProjection(db,p)
@@ -328,9 +367,9 @@ export function revokeProjections(db:DatabaseSync,chat:string|string[],mode:'all
     }
     withdrawProjection(db,p)
   }
-  if(mode==='all'){
+  if(mode==='all'||mode==='delete'){
     db.prepare(`UPDATE memory_sync_jobs SET state='skipped' WHERE chat IN (SELECT value FROM json_each(?))
-      AND kind!='withdraw' AND state IN ('pending','preview','failed','conflict')`).run(ids)
+      AND kind!='withdraw' AND state IN ('pending','waiting','preview','failed','conflict')`).run(ids)
     db.prepare(`UPDATE memory_sync_jobs SET metadata=json_set(metadata,'$.cancelled',json('true'))
       WHERE chat IN (SELECT value FROM json_each(?)) AND kind!='withdraw' AND state IN ('writing','verify')`).run(ids)
   }
@@ -338,7 +377,7 @@ export function revokeProjections(db:DatabaseSync,chat:string|string[],mode:'all
 export function revokeSources(db:DatabaseSync,ids:string[]){
   if(!ids.length)return
   const keys=JSON.stringify(ids)
-  const rows=db.prepare(`SELECT * FROM memory_projections p WHERE state='active' AND (localId IN (SELECT value FROM json_each(?))
+  const rows=db.prepare(`SELECT * FROM memory_projections p WHERE state IN ('active','moving') AND (localId IN (SELECT value FROM json_each(?))
     OR EXISTS (SELECT 1 FROM json_each(p.metadata,'$.dependencies') WHERE value IN (SELECT value FROM json_each(?))))`)
     .all(keys,keys) as unknown as Projection[]
   for(const p of rows)withdrawProjection(db,p)

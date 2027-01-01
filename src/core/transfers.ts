@@ -26,7 +26,16 @@ export interface TransferBatch {
   omissions:(TransferOmission&{name:string})[]
   exclusions:Record<string,number>;unchanged:number;unmatched:number
 }
+export interface MoveLeg {
+  total:number;complete:number;pending:number;blocked:number;conflicts:number
+}
+export interface MoveProgress {
+  delivery:MoveLeg;removal:MoveLeg
+  groups:{from:string;to:string;delivery:MoveLeg;removal:MoveLeg;retry?:string;issue?:Issue}[]
+}
 export interface TransferStatus {
+  moves?:MoveProgress
+  repair?:{done:boolean;restored:number;skipped:number}
   headline?:TransferProgress
   projects:Record<string,TransferProgress>
   batches:TransferBatch[]

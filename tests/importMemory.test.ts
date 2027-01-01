@@ -1206,3 +1206,33 @@ test('Optional search checks a single accepted message, requires a semantic firs
   await assert.rejects(service.searchTransfer(input),{issue:'changed'})
   assert.equal(server.state.requests,count)
 })
+
+test('Move · a partially delivered import moves exactly its committed pages without redirecting the backlog',async t=>{
+  const {api,db,service,store,server,preview,start,tick}=await connected(t)
+  const a=store.library.change({op:'create',name:'Initial destination'})
+  const b=store.library.change({op:'create',name:'New destination'})
+  const source=await simulatedMemory(t,'initial'),target=await simulatedMemory(t,'new')
+  const from=await source.enable(service,a),to=await target.enable(service,b)
+  const input=conversation('mid-transfer')
+  Object.assign(input.mapping,{next:message('a','user','Second question'),reply:message('next','assistant','Second reply')})
+  const {operation}=api.apply((await preview([input],{...options,projectId:a})).stamp,true,8,prefs)
+  const run=await start(operation)
+  await tick()
+  const committed=[...source.pages.keys()].sort()
+  assert.equal(committed.length,2)
+  const chat=store.list().conversations.find(c=>c.title===input.title)!.id
+  const pending=db.prepare("SELECT id,connection FROM memory_sync_jobs WHERE run=? AND state='pending'").all(run.id)
+  assert.equal(pending.length,2)
+  service.changeProject({op:'move',projectId:b,chats:[chat]})
+  for(let n=0;n<6;n++)await tick()
+  assert.deepEqual([...target.pages.keys()].sort(),committed)
+  assert.equal(source.pages.size,0)
+  assert.equal(server.pages.size,0)
+  assert.equal(target.calls.filter(c=>c.name==='put_page').length,2)
+  assert.equal(db.prepare("SELECT count(*) n FROM memory_projections WHERE connection=? AND state='active'").get(to)?.n,2)
+  for(const {id} of pending){
+    const job=db.prepare('SELECT connection,state FROM memory_sync_jobs WHERE id=?').get(id!)
+    assert.equal(job?.state,'skipped')
+    assert.equal(job?.connection,from)
+  }
+})

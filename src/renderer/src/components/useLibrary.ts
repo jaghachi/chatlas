@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { unassigned, type Citation, type LibraryInfo, type Project } from '../../../core/library'
 import type { ImportReview } from '../../../core/importMemory'
 import { useTransfers } from './useTransfers'
@@ -25,12 +25,32 @@ export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false)
   const trash = useMemo(() => w.allConversations.filter(c =>
     c.projectId === active && w.organizer.chats[c.id]?.state === 'trash'), [w.allConversations, w.organizer, active])
   useEffect(() => { showMap(undefined) },[chat,active])
+  const generation=useRef(0)
+  const version=info?.version
+  const delivery=transfers.status?.moves?.delivery.complete
+  const recovered=transfers.status?.repair?.restored
   const refresh = useCallback(async () => {
     if (!chat) return
-    try { setInfo(unwrap(await window.chatlas.library(chat))) }
-    catch (e) { w.report(e) }
+    const token=++generation.current
+    try {
+      const next=unwrap(await window.chatlas.library(chat))
+      if(token===generation.current)setInfo(next)
+    }catch(e){if(token===generation.current)w.report(e)}
   },[chat,w.report])
-  useEffect(() => { void refresh() },[refresh,active])
+  useEffect(() => {
+    void refresh()
+    return ()=>{generation.current++}
+  },[refresh,active,delivery,recovered,w.libraryRevision])
+  const last=useRef<{chat?:string;version?:string}>({})
+  useEffect(()=>{
+    const prior=last.current
+    last.current={chat,version}
+    if(!prior.version || prior.version===version || chat!==prior.chat)return
+    target(undefined);navigate(undefined);requestKnowledge(undefined)
+    showMap(current=>current?.tab==='Preview'?undefined:current&&{tab:current.tab})
+    w.setMemoryFailure(undefined)
+    if(w.preview)w.closePreview()
+  },[version,chat])
   useEffect(()=>{
     if(!info?.activeMemory?.provisioning)return
     const timer=setTimeout(()=>void refresh(),1200)
@@ -44,7 +64,12 @@ export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false)
     } else c.locate(pending.id)
     navigate(undefined)
   },[pending,chat])
-  async function reload() { await w.reload(); await refresh() }
+  async function reload() {
+    generation.current++
+    transfers.refresh()
+    await w.reload()
+    await refresh()
+  }
   function open(next:DataTab,ref?:Citation) {
     w.setIssue(null)
     c.close()
@@ -74,6 +99,6 @@ export function useLibrary(w:Workspace,c:Canvas,model:string,settingsOpen=false)
     close()
     await w.open(selected?.id, id)
   }
-  return { active,info,model,transfers,knowledge,searchKnowledge,refresh,reload,open,review,openReview,deleting,reviewDelete,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
+  return { active,info,version,model,transfers,knowledge,searchKnowledge,refresh,reload,open,review,openReview,deleting,reviewDelete,source,locate,close,tab,switchProject,workspace:w,canvas:c,map,showMap,trash }
 }
 export type LibraryPanel = ReturnType<typeof useLibrary>

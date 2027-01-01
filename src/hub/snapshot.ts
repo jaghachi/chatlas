@@ -11,7 +11,7 @@ import { check } from '../core/errors'
 import { discardShadow } from '../main/storage/librarySchema'
 import { probeWorkspace, localDirectory, ownerRow, archiveFile } from '../main/workspace'
 import { schemaVersion, verifyDatabase } from '../main/storage/migrations'
-import { memoryTables } from '../main/storage/memorySchema'
+import { memoryTables,moveTables,pauseMoveJobs } from '../main/storage/memorySchema'
 import { interruptDebates } from '../main/storage/debateSchema'
 
 export const sha=(s:string)=>createHash('sha256').update(s).digest('hex')
@@ -25,6 +25,7 @@ export const counts=(db:DatabaseSync,version=schemaVersion)=>{
   if(version>=15)current.push(...memoryTables)
   if(version>=16)current.push('memory_layout','memory_provisioner')
   if(version>=17)current.push('import_operations')
+  if(version>=19)current.push(...moveTables,'dependent_sources','restricted_items','forgotten')
   return Object.fromEntries(current.map(table=>[table,Number(db.prepare('SELECT count(*) AS n FROM '+table).get()!.n)]))
 }
 
@@ -103,6 +104,7 @@ const cleanup=`
     UPDATE import_operations SET state='closed',memoryOptions=NULL;
     DELETE FROM memory_sync_runs WHERE state IN ('preview','building');
     UPDATE memory_sync_runs SET state='paused' WHERE state='running';
+    ${pauseMoveJobs}
     UPDATE memory_sync_jobs SET state='verify' WHERE state='writing';
     UPDATE memory_bindings SET data=json_set(data,'$.capture',json('false'),'$.captureSummaries',json('false'),
       '$.captureMode','off','$.summaries','off','$.hubEditors',json('false'))

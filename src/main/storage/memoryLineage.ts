@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { unassigned,type Evidence,type ExternalSource } from '../../core/library'
+import { unassigned,type Evidence,type ExternalSource,type Citation } from '../../core/library'
 import { bindings } from './memoryScope'
 
 export function onPath(db:DatabaseSync,chat:string,tip:string,id:string){
@@ -56,13 +56,14 @@ export function onMainPath(db:DatabaseSync,chat:string,id:string){
 // Traverse evidence dependencies only. Sharing edges are never traversed.
 // A previously retrieved excerpt can be present in later replies, summaries,
 // approved facts or attached cards even when it is absent from today's hits.
-export function dependencies(db:DatabaseSync,roots:string[],includeEvidence=false){
+export function dependencies(db:DatabaseSync,roots:string[],includeEvidence=false,refresh=false){
   if(!roots.length)return []
   return db.prepare(`WITH RECURSIVE lineage(id) AS (
       SELECT value FROM json_each(?) UNION SELECT d.sourceId FROM dependent_sources d JOIN lineage l ON d.id=l.id
-    ) SELECT DISTINCT d.sourceId id,d.sourceChat chat,c.projectId project,
+    ) SELECT DISTINCT d.id parent,d.conversationId parentChat,d.sourceId id,d.sourceChat chat,c.projectId project,
       coalesce(json_extract(w.organizer,'$.chats."'||c.id||'".state'),CASE WHEN c.importedArchive THEN 'archive' ELSE '' END) state,
-      EXISTS(SELECT 1 FROM restricted_items WHERE id=d.sourceId UNION ALL SELECT 1 FROM forgotten WHERE id=d.sourceId
+      EXISTS(SELECT 1 FROM restricted_items WHERE id=d.sourceId AND (?=0 OR reason!='movePending')
+        UNION ALL SELECT 1 FROM forgotten WHERE id=d.sourceId
         UNION ALL SELECT 1 FROM graph_states g,json_each(g.data,'$.hiddenMessages') h WHERE g.conversationId=d.sourceChat AND h.value=d.sourceId) hidden,
       EXISTS(SELECT 1 FROM memory WHERE id=d.sourceId AND scope='personal' AND status='accepted') personal,
       json_extract(e.value,'$.source.kind') recalled,json_extract(e.value,'$.source.connection') connection,
@@ -73,7 +74,7 @@ export function dependencies(db:DatabaseSync,roots:string[],includeEvidence=fals
     LEFT JOIN conversations c ON c.id=d.sourceChat
     LEFT JOIN attempts a ON a.answerId=d.id LEFT JOIN effective_inputs i ON i.attemptId=a.attemptId
     LEFT JOIN json_each(i.data,'$.recall.included') e ON json_extract(e.value,'$.source.id')=d.sourceId`)
-    .all(JSON.stringify(roots),+includeEvidence)
+    .all(JSON.stringify(roots),+refresh,+includeEvidence)
 }
 
 // Read the exact reviewed references only for messages that will actually
@@ -93,10 +94,15 @@ export function previousEvidence(db:DatabaseSync,ids:string[]){
 // another audience local. In particular, granting A -> B cannot publish C
 // evidence from an earlier B -> C lookup as a B page or a B fact.
 export function shareable(db:DatabaseSync,id:string,project:string){
+  return canQuote(db,id,project,false)
+}
+// Local readers may combine directly permitted evidence. A GBrain page or
+// a tool share can only carry derivatives from the publishing project.
+export function canQuote(db:DatabaseSync,id:string,project:string,localReader=true){
   const attempt=db.prepare('SELECT conversationId FROM attempts WHERE answerId=?').get(id)
   if(attempt && !visibleInputs(db,String(attempt.conversationId),[id],id,false))return false
   if(!db.prepare('SELECT 1 FROM dependent_sources WHERE id=?').get(id))return true
-  return dependencies(db,[id]).every(d=>!d.hidden && !d.state && d.project===project &&
+  return dependencies(db,[id]).every(d=>!d.hidden && !d.state && (localReader||d.project===project) &&
     (!d.personal||project===unassigned) && !d.connection)
 }
 
@@ -164,21 +170,48 @@ export function lineageAllowed(db:DatabaseSync,project:string,ids:string[],proje
   const deps=dependencies(db,ids)
   if(!deps.length)return true
   const config=bindings(db,project,projectOnly,editor)
+  return deps.every(authorizedDependency(db,config,memoryOff,usable))
+}
+
+type Dependency=ReturnType<typeof dependencies>[number]
+export function authorizedDependency(db:DatabaseSync,config:ReturnType<typeof bindings>,memoryOff=false,usable?:(connection:string)=>boolean){
+  const project=config.node.project.id
   const owners=new Set(config.allowed.filter(d=>!d.approvedOnly).map(d=>d.to))
-  return deps.every(d=>{
+  return (d:Dependency)=>{
     if(d.hidden||!d.project||d.state==='trash'||(memoryOff||config.provider==='disabled')&&d.recalled)return false
     if(d.connection)return config.ids.includes(String(d.connection)) && (!usable||config.node.automatic&&usable(String(d.connection))) && !db.prepare(
-      'SELECT 1 FROM memory_withdrawals WHERE connection=? AND object=? AND remoteId=?').get(d.connection,d.object??null,d.remote??null)
-    if(d.recalled==='memory'&&!db.prepare("SELECT 1 FROM memory WHERE id=? AND revision=? AND status='accepted'")
-      .get(d.id!,d.revision??null))return false
+      `SELECT 1 FROM memory_withdrawals WHERE connection=? AND object=? AND remoteId=?
+        UNION ALL SELECT 1 FROM memory_projections WHERE connection=? AND remoteId=?
+          AND (kind IN ('summary','message'))=? AND (state!='active' OR kind IN ('summary','message') AND revision IS NOT ?)`)
+      .get(d.connection,d.object??null,d.remote??null,d.connection,d.remote??null,+(d.object==='page'),d.pageRevision??null)
+    if(d.recalled==='memory'&&!db.prepare("SELECT 1 FROM memory WHERE id=? AND revision=? AND conversationId=? AND status='accepted'")
+      .get(d.id!,d.revision??null,d.chat!))return false
     if(d.recalled==='message'&&d.project!==project&&!onMainPath(db,String(d.chat),String(d.id)))return false
     if(d.personal){
       const owner=config.nodes.get(String(d.project))
       return config.personal && !d.state && owner?.provider==='native' && owner.mode!=='isolated'
     }
-    if(d.recalled && d.project!==project && (config.provider!=='native'||!owners.has(String(d.project))||d.state))return false
-    return d.project===project || config.provider==='native' && owners.has(String(d.project)) && !d.state
-  })
+    if(d.project===project)return true
+    if(config.provider!=='native'||!owners.has(String(d.project))||d.state)return false
+    // A grant to read another project's main path never covers a private fork,
+    // an arbitrary material, or an unapproved memory referenced through a link.
+    return onMainPath(db,String(d.chat),String(d.id)) || !!db.prepare(`SELECT 1 FROM memory
+      WHERE id=? AND conversationId=? AND projectId=? AND status='accepted' AND scope='project'`).get(d.id!,d.chat!,d.project)
+  }
+}
+
+// Source text is immutable at a given revision. Resolve it from canonical
+// tables even while a temporary move restriction has removed its search row.
+export function citationText(db:DatabaseSync,s:Citation){
+  if(s.start<0 || s.start>=s.end || s.end-s.start>200000)return
+  const row=s.kind==='message' && s.revision===0?
+    db.prepare("SELECT text FROM messages WHERE id=? AND conversationId=? AND status='completed'").get(s.id,s.conversationId):
+    s.kind==='memory'?db.prepare(`SELECT m.text FROM memory m JOIN conversations c ON c.id=m.conversationId AND m.projectId=c.projectId
+      WHERE m.id=? AND m.conversationId=? AND m.revision=? AND m.status='accepted'`).get(s.id,s.conversationId,s.revision):
+    s.kind==='material'?db.prepare(`SELECT body text FROM active_materials WHERE id=? AND conversationId=? AND revision=?`)
+      .get(s.id,s.conversationId,s.revision):
+    s.kind==='archive' && s.revision===0?db.prepare('SELECT text FROM import_archive WHERE id=? AND conversationId=?').get(s.id,s.conversationId):undefined
+  if(typeof row?.text==='string' && s.end<=row.text.length)return row.text.slice(s.start,s.end).toWellFormed()
 }
 
 export function hiddenMessage(db:DatabaseSync,chat:string,id:string) {

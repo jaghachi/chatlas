@@ -32,6 +32,25 @@ export function indexLookups(name:IndexName,prefix:''|'next_') {
   ]
 }
 
+// Recreate only the current version on release. This trigger also runs on
+// upgraded databases whose existing FTS5 index needs no rebuild.
+export const releaseIndex = `
+  CREATE TRIGGER reindex_released AFTER DELETE ON restricted_items
+    WHEN OLD.reason IN ('movePending','moved') BEGIN
+    INSERT OR IGNORE INTO search_items(id,conversationId,kind,revision,body,at,author,model)
+      SELECT * FROM completed_messages WHERE id=OLD.id
+      UNION ALL SELECT id,conversationId,'material',revision,body,at,author,model
+        FROM active_materials WHERE conversationId=OLD.conversationId AND id=OLD.id
+      UNION ALL SELECT id,conversationId,'memory',revision,text,effectiveAt,kind,''
+        FROM memory WHERE id=OLD.id AND status='accepted';
+  END;
+  CREATE TRIGGER reindex_approved AFTER UPDATE OF status ON memory
+    WHEN NEW.status='accepted' AND OLD.status!='accepted' AND NOT EXISTS(SELECT 1 FROM restricted_items WHERE id=NEW.id) BEGIN
+    INSERT OR IGNORE INTO search_items(id,conversationId,kind,revision,body,at,author,model)
+      VALUES (NEW.id,NEW.conversationId,'memory',NEW.revision,NEW.text,NEW.effectiveAt,NEW.kind,'');
+  END;
+`
+
 export const indexChanges = `
   CREATE TRIGGER index_new_msg AFTER INSERT ON messages WHEN NEW.status='completed' BEGIN
     INSERT INTO search_items(id,conversationId,kind,revision,body,at,author,model) SELECT * FROM completed_messages WHERE id=NEW.id;

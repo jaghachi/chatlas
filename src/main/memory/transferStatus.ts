@@ -3,10 +3,47 @@ import type { TransferOmission } from '../../core/memory'
 import type { Issue } from '../../core/contracts'
 import { unassigned } from '../../core/library'
 import { policyModel } from '../../core/memoryPolicy'
-import { transferProgress,type TransferBatch,type TransferRun,type TransferStatus } from '../../core/transfers'
+import { transferProgress,type MoveLeg,type MoveProgress,type TransferBatch,type TransferRun,type TransferStatus } from '../../core/transfers'
 import { memoryConfig } from '../storage/memoryScope'
 import { hasAcceptedMessage } from '../storage/memorySync'
 import type { MemorySettingsStore } from './settings'
+
+const leg=():MoveLeg=>({total:0,complete:0,pending:0,blocked:0,conflicts:0})
+function moveStatus(db:DatabaseSync,settings:MemorySettingsStore,details:boolean,model:ReturnType<typeof policyModel>){
+  const rows=db.prepare(`SELECT t.previous,t.destination,t.source,t.target,j.connection,j.kind,j.state,j.issue,
+      min(j.id) request,count(*) n
+    FROM memory_sync_jobs j JOIN memory_move_transfers t ON t.id=json_extract(j.metadata,'$.move')
+    WHERE j.kind IN ('moveDeliver','moveRemove') AND j.state NOT IN ('skipped','cancelled')
+    GROUP BY t.previous,t.destination,t.source,t.target,j.kind,j.state,j.issue ORDER BY max(j.createdAt) DESC`).all()
+  if(!rows.length)return
+  const groups=new Map<string,MoveProgress['groups'][number]>()
+  const result:MoveProgress={delivery:leg(),removal:leg(),groups:[]}
+  const name=(id:string)=>id===unassigned?'Unassigned':model.nodes.get(id)?.project.name??'Unavailable project'
+  for(const row of rows){
+    const key=[row.previous,row.destination,row.source,row.target].join('/')
+    let group=groups.get(key)
+    if(!group){
+      group={from:name(String(row.previous)),to:name(String(row.destination)),delivery:leg(),removal:leg()}
+      groups.set(key,group)
+    }
+    const which=row.kind==='moveDeliver'?'delivery':'removal'
+    const owner=model.nodes.get(String(row.previous)),destination=model.nodes.get(String(row.destination))
+    const denied=!owner || owner.primary!==row.source || owner.provider!=='gbrain' || owner.pending ||
+      row.target && (destination?.primary!==row.target || destination.provider!=='gbrain' || destination.pending)
+    const complete=['committed','withdrawn'].includes(String(row.state))
+    const state=complete?'complete':row.state==='conflict'?'conflicts':
+      row.state==='failed'||denied||row.state==='waiting'&&!row.target||
+        !settings.usable(String(row.connection))||row.issue==='memoryScope'||row.issue==='changed'?'blocked':'pending'
+    for(const item of [group[which],result[which]]){
+      item.total+=Number(row.n)
+      item[state]+=Number(row.n)
+    }
+    if(row.issue && !complete)group.issue=row.issue as Issue
+    if(row.state==='failed'||row.state==='conflict')group.retry=String(row.request)
+  }
+  if(details)result.groups=[...groups.values()]
+  return result
+}
 
 // No network or credential reads. Do not derive membership from timestamps,
 // the currently selected conversation or the Settings history window.
@@ -27,6 +64,10 @@ export function transferStatus(db:DatabaseSync,settings:MemorySettingsStore,deta
     })
   const result:TransferStatus={projects:{},batches:[],reviews,
     hasImports:!!db.prepare("SELECT 1 FROM import_history LIMIT 1").get()}
+  const moves=moveStatus(db,settings,details,model)
+  if(moves)result.moves=moves
+  const repair=db.prepare('SELECT done,restored,skipped FROM memory_move_repair').get()!
+  if(!repair.done||repair.restored||repair.skipped)result.repair={done:!!repair.done,restored:Number(repair.restored),skipped:Number(repair.skipped)}
   const rows=db.prepare(`SELECT id,project,connection,state,createdAt,
     json_extract(summary,'$.batchId') batchId,json_extract(summary,'$.approvedAt') approvedAt,
     json_extract(summary,'$.review') review,json_extract(summary,'$.importId') operation,

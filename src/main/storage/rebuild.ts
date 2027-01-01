@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
 import { check } from '../../core/errors'
-import { completedMessages,createFTS,discardShadow,indexChanges,indexLookups,indexTable,triggerSQL,validateFTS } from './librarySchema'
+import { completedMessages,createFTS,discardShadow,indexChanges,indexLookups,indexTable,releaseIndex,triggerSQL,validateFTS } from './librarySchema'
 import type { Transaction } from './library'
 
 // The same connection owns the build and the live triggers. Only identifiers
@@ -16,6 +16,8 @@ const watches = [
   ['archive','INSERT','import_archive','NEW.id'],
   ['resolved','DELETE','import_archive','OLD.id'],
   ['restrict','INSERT','restricted_items','NEW.id'],
+  ['release','DELETE','restricted_items','OLD.id'],
+  ['released_card','DELETE','restricted_items','OLD.conversationId','cards'],
   ['cards','INSERT','graph_states','NEW.conversationId','cards'],
   ['remove','DELETE','conversations','OLD.id','removed']
 ] as const
@@ -47,7 +49,7 @@ const reconcile = `
 
 // Keep the published index and its triggers intact until the final commit.
 // Derive the drop list exclusively from the constant schema in this checkout.
-const dropChanges = [...indexChanges.matchAll(/CREATE TRIGGER (\w+)/g)].map(m=>'DROP TRIGGER IF EXISTS '+m[1]+';').join('')
+const dropChanges = [...(indexChanges+releaseIndex).matchAll(/CREATE TRIGGER (\w+)/g)].map(m=>'DROP TRIGGER IF EXISTS '+m[1]+';').join('')
 const mirror = `
   CREATE TEMP TRIGGER shadow_add AFTER INSERT ON main.replacement_items BEGIN
     INSERT INTO replacement_fts(rowid,body) VALUES (NEW.seq,NEW.body);
@@ -102,7 +104,7 @@ export async function rebuildOnline(db:DatabaseSync,transaction:Transaction) {
       db.exec(reconcile+unwatch+unmirror+dropChanges+`
         DROP TABLE search_items;
         ALTER TABLE replacement_items RENAME TO search_items;
-        ${indexChanges}`)
+        ${indexChanges}${releaseIndex}`)
       if (fts) db.exec(validateFTS+`
         DROP TABLE IF EXISTS search_fts;
         ALTER TABLE replacement_fts RENAME TO search_fts;`+triggerSQL)

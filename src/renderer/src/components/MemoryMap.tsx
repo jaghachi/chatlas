@@ -207,7 +207,7 @@ export function MemoryMap(props:Props) {
       if(active)setInfo(result.ok && result.value.project.id===l.active ? {...result.value,current:id}:null)
     },()=>{if(active)setInfo(null)})
     return ()=>{active=false}
-  },[id,l.active,connected,live,localView])
+  },[id,l.active,l.version,connected,live,localView])
   const replies=useMemo(()=>snapshot.messages.filter(m=>m.role==='assistant' && m.status==='completed' && !m.restricted).reverse(),[snapshot.messages])
   const answer=replies.find(m=>m.id===(view.answer ?? selectedId)) ?? replies[0]
   const close=()=>l.showMap(undefined)
@@ -245,7 +245,7 @@ export function MemoryMap(props:Props) {
           </select> : tab==='Knowledge'?<span>GBrain</span>:tab==='Project' ? <span>Automatic recall {(active?.automatic??project.recall)?'on':'off'}</span> :
             <span>{exact?'Planned inputs':tab==='Reply'?'Recorded inputs':'Main branch draft'}</span>}
           {!exact && <div><button onClick={()=>{close();l.open('Memory')}}>Manage memory</button>
-            <button onClick={()=>{close();l.open('Projects')}}>Project settings</button></div>}
+            {l.workspace.host?.mode==='standalone' && <button onClick={()=>{close();l.open('Projects')}}>Project settings</button>}</div>}
         </div>
         {tab==='Project' ? <Board info={{...info,project:{...info.project,recall:!external&&(active?.automatic??project.recall)},
             memories:external||active?.provider==='disabled'?[]:info.memories}} locate={locate} title={project.name} target="Project" description={projectDescription}/> :

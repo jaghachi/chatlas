@@ -1,3 +1,4 @@
+import { downgradeMoves,earlyMoves } from './helpers'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
@@ -366,11 +367,13 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
   const header=JSON.parse(clear.subarray(0,split).toString())
   const source=join(temporaryRoot(t),archiveFile)
   writeFileSync(source,clear.subarray(split+1))
-  for(const schema of [17,16,15,14,13,12,11,10]){
+  for(const schema of [19,18,17,16,15,14,13,12,11,10]){
     let before
     {
       using legacy=new DatabaseSync(source)
-      legacy.exec(schema===17?'DROP TABLE codex_projects; PRAGMA user_version=17':schema===16?
+      if(schema===19)earlyMoves(legacy)
+      else if(schema===18)downgradeMoves(legacy)
+      else legacy.exec(schema===17?'DROP TABLE codex_projects; PRAGMA user_version=17':schema===16?
         `DROP INDEX import_text; ALTER TABLE import_history DROP COLUMN textImportId;
         ALTER TABLE import_history DROP COLUMN transferBlock; DROP TABLE import_operations; PRAGMA user_version=16`:schema===15?
         'DROP TABLE memory_provisioner; DROP TABLE memory_layout; ALTER TABLE memory_connections DROP COLUMN readSources; PRAGMA user_version=15':schema===14?
@@ -412,4 +415,108 @@ test('Recovery preserves version 12 media and citations, excludes browser state 
     assert.match(recovered.read(id).messages.at(-1)!.text,/LOCAL_BRANCH/)
     assert.equal(recovered.library.db.prepare('SELECT count(*) AS n FROM attempts').get()!.n,1)
   }
+})
+
+test('A restored checkpoint applies later moves before rebuilding the index and keeps external work paused',async t=>{
+  const {db,store,id,projectId,root,workspace,memory}=await sample(t)
+  const {plan,identity}=await storagePlan(t)
+  const a=await simulatedMemory(t,'original'),b=await simulatedMemory(t,'destination')
+  const service=new MemoryService(store,Vault.sessionOnly(''),false)
+  t.after(()=>service.close())
+  const other=store.library.change({op:'create',name:'Destination'})
+  const from=await a.enable(service,projectId,true)
+  const to=await b.enable(service,other)
+  const fresh=store.create(projectId)
+  const input=pending(fresh)
+  store.commit({attempt:input,selectionAtStart:null,newPrompt:{parentId:null,text:'Authorized page'}})
+  store.save({...input,status:'completed',text:'Finished'})
+  await service.sync.tick()
+  const before=await snapshot(db,root,plan)
+  store.library.change({op:'move',chats:[id,fresh],projectId:other})
+  const after=await snapshot(db,root,plan)
+  await service.sync.tick()
+  b.state.drop='put_page'
+  await service.sync.tick()
+  const sent=db.prepare("SELECT id FROM memory_sync_jobs WHERE kind='moveDeliver' AND state='verify'").get()!
+  assert.ok(sent)
+  const uncertain=await snapshot(db,root,plan)
+  for(const checkpoint of [before,after,uncertain]){
+    const calls=[a.state.requests,b.state.requests]
+    const target=await localLease(t)
+    const report=await restore(target,join(plan.destination,checkpoint.file),checkpoint.digest,identity,deletionLedger(db))
+    assert.equal(report.counts.memory_moves,2)
+    activate(target,'standalone',workspace,true,{isolated:'I isolated the missing owner '+workspace})
+    const next=target.open('standalone'),restored=new MemoryService(next,Vault.sessionOnly(''),false)
+    t.after(()=>restored.close())
+    assert.equal(next.library.scope(id).projectId,other)
+    assert.equal(next.library.info(id).memories.find(m=>m.id===memory.id)?.status,'accepted')
+    assert.equal(next.library.search({projectId,query:'Orchard storage'}).matches.length,0)
+    assert.equal(next.library.search({projectId:other,query:'Orchard storage'}).matches.length,1)
+    assert.ok(!next.library.db.prepare("SELECT 1 FROM memory_projections WHERE state='active'").get())
+    if(checkpoint===after)assert.equal(next.library.db.prepare("SELECT count(*) n FROM memory_sync_jobs WHERE kind LIKE 'move%' AND state='failed'").get()?.n,2)
+    await restored.sync.tick()
+    assert.deepEqual([a.state.requests,b.state.requests],calls)
+    await restored.admin({op:'unlock',id:from,secret:a.secret,confirmed:true})
+    await restored.admin({op:'unlock',id:to,secret:b.secret,confirmed:true})
+    const unlocked=[a.state.requests,b.state.requests]
+    await restored.sync.tick()
+    assert.deepEqual([a.state.requests,b.state.requests],unlocked)
+    if(checkpoint===uncertain){
+      await restored.admin({op:'retry',id:String(sent.id)})
+      await restored.sync.tick()
+      assert.equal(b.calls.find(c=>c.name==='get_write_request')?.args.request_id,sent.id)
+      assert.equal(b.calls.filter(c=>c.name==='put_page').length,1)
+      assert.equal(next.library.db.prepare("SELECT connection FROM memory_projections WHERE state='active'").get()?.connection,to)
+    }
+  }
+})
+
+test('Move · an interrupted v18 upgrade preserves approval, evidence and the verified recovery copy',async t=>{
+  const root=temporaryRoot(t)
+  const path=join(root,archiveFile)
+  const chat=randomUUID(),id=randomUUID(),source=randomUUID()
+  {
+    using db=new DatabaseSync(path)
+    migrate(db,18)
+    db.prepare("INSERT INTO conversations(id,title,createdAt,updatedAt) VALUES (?,'Pre-move archive',1,1)").run(chat)
+    db.prepare(`INSERT INTO memory SELECT ?,1,projectId,id,'Owner','project','fact','Preserved','[]',1,'accepted',NULL
+      FROM conversations WHERE id=?`).run(id,chat)
+    db.prepare('INSERT INTO dependent_sources VALUES (?,?,?,?)').run(chat,id,chat,source)
+    // Force a DDL failure after the first new tables and indexes are created.
+    db.exec('CREATE TABLE memory_move_transfers(dummy TEXT)')
+  }
+  const failed=await localLease(t,root)
+  assert.throws(()=>failed.open('standalone'))
+  const dir=join(root,'migration-recovery')
+  assert.equal(readdirSync(dir).length,1)
+  for(const file of [path,join(dir,readdirSync(dir)[0]!)]){
+    using db=new DatabaseSync(file,{readOnly:true})
+    verifyDatabase(db,18)
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[])
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_moves'").get(),undefined)
+    assert.equal(db.prepare('SELECT status FROM memory WHERE id=?').get(id)!.status,'accepted')
+    assert.equal(db.prepare('SELECT sourceId FROM dependent_sources WHERE id=?').get(id)!.sourceId,source)
+  }
+})
+
+test('Move repair · an active owner automatically resumes a v18 scan across batches with no provider',async t=>{
+  const {root,lease,db,id,projectId}=await sample(t)
+  downgradeMoves(db)
+  db.prepare('UPDATE conversations SET epoch=epoch+1 WHERE id=?').run(id)
+  const insert=db.prepare("INSERT INTO memory VALUES (?,1,?,?,'Owner','project','fact','Unconfirmed','[]',1,'review',NULL)")
+  for(let i=0;i<131;i++)insert.run(randomUUID(),projectId,id)
+  lease.close()
+  const upgraded=await localOwner(t,root)
+  const progress=()=>upgraded.db.prepare('SELECT done,skipped,restored FROM memory_move_repair').get()!
+  await t.waitFor(()=>assert.equal(progress().done,1))
+  assert.equal(progress().skipped,131)
+  assert.equal(progress().restored,0)
+  assert.equal(upgraded.db.prepare("SELECT count(*) n FROM memory WHERE status='review'").get()!.n,131)
+  assert.equal(upgraded.db.prepare('SELECT 1 FROM memory_sync_jobs').get(),undefined)
+  verifyDatabase(upgraded.db)
+  assert.deepEqual(upgraded.db.prepare('PRAGMA foreign_key_check').all(),[])
+  upgraded.lease.close()
+  const again=await localOwner(t,root)
+  assert.equal(again.db.prepare('SELECT skipped FROM memory_move_repair').get()?.skipped,131)
+  assert.equal(readdirSync(join(root,'migration-recovery')).length,1)
 })

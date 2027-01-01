@@ -37,7 +37,7 @@ For a return on the same device stop the hub. Repeat prepare with `--to standalo
 - Use `approvals PROJECT_ID` only on a private foreground console. It shows the pending destinations, operation IDs, exact untrusted arguments and expiry for that project. Avoid terminal logging. Verify the intended change independently before entering `tool {"op":"approve","id":"INVOCATION_ID","stamp":"APPROVAL_STAMP","allow":true}`. Use false to decline. The one-use stamp expires with the request. The health command reports only pending counts, subscribers and event buffer usage.
 - Open the discussion to review interrupted slots. Accepted contributions remain intact. Reconcile any unknown external effect with the destination before using its audit controls. Never infer success from an absent response. Local tool approvals expire if the operator is absent.
 
-## Desktop boundaries and schema 18
+## Desktop boundaries and schema 20
 
 The standalone owner controls Codex, external service choices, permission prompts, generated file access and browser sessions. Hub clients cannot set node overrides, answer desktop reviews, launch a browser or use the desktop to open a file or link. Pairing a client never grants these controls. Existing project grants and role checks still govern the hub.
 
@@ -55,9 +55,17 @@ Schema 17 records [import progress and message membership](imports/README.md#opt
 
 Schema 18 remembers the local Codex project folder for each conversation. Only the standalone desktop can read or change this choice. Encrypted snapshots and portable conversation exports omit these paths.
 
+Schema 19 records [project moves](MEMORY.md#moving-conversations-between-projects), original memory references, temporary access restrictions, repair progress and separate GBrain delivery and removal requests. The owner moves chats on the standalone desktop. Hub clients cannot change project membership. A change invalidates earlier event cursors and affected previews. Clients reload current data under their own permissions, even if the chat returns to its original project.
+
+Schema 20 reconciles the two local schema 19 layouts. It adds missing library refresh and destination fields, updates change tracking, and creates missing transfer queue indexes. Existing records, approvals, transfer receipts and repair progress are preserved. Unknown historical destinations stay unset. This upgrade requires no GBrain server changes.
+
+Before upgrading, Chatlas verifies a local recovery copy including memory and citation counts. If migration fails, keep the original and recovery copy together and investigate before retrying. Never overwrite a workspace containing newer edits. After activation, the owner checks earlier move associations in local batches. This check cannot authorize an external write.
+
+Supply the latest deletion ledger when restoring. Chatlas applies known later moves, deletions, forgotten IDs and withdrawals before rebuilding search. A missing destination is recovered in isolation. Backup copies retain request identifiers and fingerprints for checking uncertain outcomes. Restored transfers remain paused even after unlock. Review the original server, grant and pending work in **Data → Transfers** before retrying. Keep the workspace offline if permissions, source revisions or the last safe copy are uncertain.
+
 Configure memory as the standalone owner before handoff. The hub has its own session-only vault. Its owner command `memory` lists connection IDs and state. A supervisor can send `memory-unlock {"id":"CONNECTION_UUID","secret":"GRANT_SECRET"}` on a private, unlogged stdin pipe. Interactive terminals are rejected. The hub checks the same source and principal and discards the secret on shutdown. Never pass credentials as command arguments. Authorizing external recall and capture for editors is a separate project setting. Remote editors cannot administer connections, initiate transfers or grant themselves provider access.
 
-Recovery verifies the original manifest and ciphertext before migrating a detached older database. Tests cover schema 10 through 16 snapshots and current restores with imported attachments, summaries and memory grants. Keep the old recovery material until you verify the new workspace.
+Recovery verifies the original manifest and ciphertext before migrating a detached older database. Tests cover schema 10 through 19 snapshots and current restores with imported attachments, summaries and memory grants. Keep the old recovery material until you verify the new workspace.
 
 ## Encrypted backups
 

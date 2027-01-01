@@ -180,6 +180,8 @@ test('P6-05 independent AI summary reviews, edits, client-bound consent, protect
   // different access scopes. Leave automatic project recall enabled.
   const projectId=f.store.library.change({ op:'create',name:'Separate reviewer' })
   f.store.library.change({ op:'move',projectId,chats:[alt] })
+  const refresh=await viewer.events(f.watch.cursor)
+  assert.deepEqual(refresh,{cursor:f.watch.cursor+1,gap:true,events:[]})
   const prepareReview=async(client:HubClient,conversationId:string,answerId:string,edit:string)=>{
     await client.invoke('saveView',{ conversationId,view:{ summaryMode:'model',collapsed:[],positions:{},viewport:null } })
     const input={ ...request(conversationId,answerId,'Final '+edit),summaryIds:[answerId] }
@@ -220,8 +222,8 @@ test('P6-05 independent AI summary reviews, edits, client-bound consent, protect
   assert.equal(calls.length,3)
   assert.match(JSON.stringify(calls[2]),/BOB_EDIT/)
   assert.doesNotMatch(JSON.stringify(calls[2]),/ALICE_EDIT|LOCAL_BRANCH|ONLY_SECOND_SUBJECT/)
-  const feed=await f.owner.handle(publicId(f.c),{ ...f.watch.session,op:'events',after:0 },AbortSignal.abort())
-  assert.deepEqual(feed,{ ok:true,value:{ cursor:0,gap:false,events:[] } })
+  const feed=await f.owner.handle(publicId(f.c),{ ...f.watch.session,op:'events',after:refresh.cursor },AbortSignal.abort())
+  assert.deepEqual(feed,{ ok:true,value:{ cursor:refresh.cursor,gap:false,events:[] } })
 })
 
 test('P6-05 exact restored graph, orphaned anchor, approved summary, protected sources and interrupted round three',async t=>{
@@ -284,4 +286,26 @@ test('P6-02 resuming an event cursor cannot recover answer text after a source i
   assert.doesNotMatch(JSON.stringify(after),/Generated 1/)
   assert.ok(after.gap)
   assert.equal((await left.invoke('open',id)).messages.at(-1)?.restricted,true)
+})
+
+test('Move · Hub invalidates pending and replayed events without sending content or delegating project controls',async t=>{
+  const {store,left,viewer,owner,first,watch,alt,projectId,a}=await fixture(t)
+  const before=await left.invoke('library',alt)
+  const project=store.library.change({op:'create',name:'New home'})
+  const move={op:'move',projectId:project,chats:[alt]} as const
+  const command=await owner.handle(publicId(a),{...first.session,op:'command',method:'project',operation:randomUUID(),input:move})
+  assert.equal(command.ok,false)
+  assert.equal((await left.invoke('open',alt)).conversation.projectId,projectId)
+  const waiting=[left.events(first.cursor),viewer.events(watch.cursor)]
+  owner.runtime.memory.changeProject({...move,chats:[alt]})
+  const [editor,observer]=await Promise.all(waiting)
+  for(const update of [editor!,observer!,await left.events(first.cursor)]){
+    assert.ok(update.gap)
+    assert.deepEqual(update.events,[])
+    assert.doesNotMatch(JSON.stringify(update),/ONLY_SECOND_SUBJECT|New home/)
+  }
+  assert.equal((await left.invoke('open',alt)).conversation.projectId,project)
+  store.library.change({op:'move',projectId,chats:[alt]})
+  assert.ok((await left.events(editor!.cursor)).gap)
+  assert.notEqual((await left.invoke('library',alt)).version,before.version)
 })

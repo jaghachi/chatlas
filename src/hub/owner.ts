@@ -27,6 +27,13 @@ type Published=Event extends infer E ? E extends Event ? Omit<E,'seq'>:never:nev
 class Feed {
   sequence=0
   private bytes=0
+  private invalidated=0
+  invalidate(){
+    this.invalidated=++this.sequence
+    this.events=[]
+    this.bytes=0
+    this.wake()
+  }
   private events:{ item:Event;bytes:number }[]=[]
   private waits=new Set<()=>void>()
   push(body:Published) {
@@ -52,7 +59,7 @@ class Feed {
       signal.addEventListener('abort',done,{ once:true })
       this.waits.add(done)
     })
-    const gap=after>this.sequence || after+1<(this.events[0]?.item.seq ?? 1)
+    const gap=after<this.invalidated || after>this.sequence || after+1<(this.events[0]?.item.seq ?? 1)
     return { cursor:this.sequence,gap,events:gap?[]:this.events.filter(e=>e.item.seq>after).map(e=>e.item) }
   }
 }
@@ -88,6 +95,15 @@ export class Hub {
         c.feed.push({ kind:'tools' })
       }
     })
+    store.onMemoryChange=()=>{
+      if(this.closing)return
+      this.runtime.gateway.revalidate()
+      for(const client of this.clients.values()){
+        client.approvals.clear()
+        client.editor?.turns.revalidateSources()
+        client.feed.invalidate()
+      }
+    }
     this.debates=new DebateCoordinator(new Participants(store,this.runtime.connections,this.runtime.gateway),chat=>{
       for (const c of this.clients.values()) if (c.editor) c.feed.push({ kind:'discussion',chat })
     })

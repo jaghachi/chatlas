@@ -1,3 +1,4 @@
+import { downgradeMoves } from './helpers'
 import test,{type TestContext} from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
@@ -503,6 +504,7 @@ test('Schema 15 upgrade preserves prompt-only authority, credentials, conversati
   const first=add(chat,'First authorized prompt','Assistant was never authorized')
   const credential=db.prepare('SELECT credentialRef FROM memory_connections WHERE id=?').get(own)!.credentialRef
   service.close()
+  downgradeMoves(db)
   db.exec(`DROP TABLE codex_projects; DROP INDEX import_text; ALTER TABLE import_history DROP COLUMN textImportId;
     ALTER TABLE import_history DROP COLUMN transferBlock; DROP TABLE import_operations;
     DROP TABLE memory_provisioner; DROP TABLE memory_layout;
@@ -848,4 +850,245 @@ test('Recent-context disclosure omits private tool inputs and speculative branch
   db.prepare('INSERT INTO tool_steps VALUES (?,?,?,?)').run(randomUUID(),first.attemptId,1,'[]')
   await turns.preview(request(id,first.answerId,'Prompt only'))
   assert.equal(last(),'Prompt only')
+})
+
+test('Move · direct permission is required to the decision and each original source, even after correction',async t=>{
+  const {project,apply,link,store,lib,db,add}=setup(t)
+  const a=project('Research'),b=project('Decision'),c=project('Reader')
+  await apply({},'native')
+  const evidence=store.create(a),chat=store.create(a),reader=store.create(c)
+  const input=add(evidence,'Private reference title','Independent research')
+  const source={id:input.answerId,conversationId:evidence,kind:'message' as const,start:0,end:11,revision:0}
+  const fields={kind:'decision',scope:'project',accepted:true,conversationId:chat} as const
+  const decision=lib.memory({...fields,op:'remember',text:'Zephyr approved',sources:[source]})!
+  const pending=lib.memory({...fields,op:'remember',text:'Zephyr pending',sources:[],accepted:false})!
+  const lookup=(conversationId:string)=>store.recall({conversationId,query:'Zephyr',room:4096,represented:[]},route)
+    .included.map(e=>e.text)
+  const move=()=>lib.change({op:'move',projectId:b,chats:[chat,chat]})
+  await link(c,b)
+  const before=db.prepare('SELECT * FROM memory_bindings').all()
+  move()
+  const version=lib.version(chat)
+  move()
+  assert.deepEqual(db.prepare('SELECT * FROM memory_bindings').all(),before)
+  assert.equal(lib.version(chat),version)
+  assert.equal(db.prepare('SELECT count(*) n FROM memory_moves').get()!.n,1)
+  assert.equal(db.prepare('SELECT status FROM memory WHERE id=?').get(decision.id)!.status,'accepted')
+  assert.equal(lib.info(chat).memories.find(m=>m.id===pending.id)?.status,'proposal')
+  assert.equal(lib.search({projectId:b,query:'Zephyr'}).matches.length,0)
+  assert.deepEqual(lookup(chat),[])
+  assert.deepEqual(lookup(evidence),[])
+  await link(b,a)
+  assert.deepEqual(lookup(chat),[decision.text])
+  assert.deepEqual(lookup(reader),[])
+  assert.deepEqual(lib.info(chat).memories.find(m=>m.id===decision.id)?.sources,[])
+  assert.doesNotMatch(JSON.stringify(lib.memoryMap(chat)),new RegExp([evidence,input.answerId,'Private reference'].join('|')))
+  await link(c,a)
+  assert.deepEqual(lookup(reader),[decision.text])
+  await link(a,b)
+  assert.deepEqual(lookup(evidence),[decision.text])
+  await link(a,b,false)
+  assert.deepEqual(lookup(evidence),[])
+  await link(b,a,false)
+  assert.deepEqual(lookup(chat),[])
+  assert.deepEqual(lookup(reader),[])
+  assert.throws(()=>lib.source({projectId:b},{id:decision.id,kind:'memory',conversationId:chat,revision:1,start:0,end:5}),{issue:'restricted'})
+  await link(b,a)
+  const corrected=lib.memory({...fields,op:'correct',id:decision.id,revision:1,text:'Zephyr corrected',sources:[]})!
+  assert.deepEqual(corrected.sources,[])
+  assert.deepEqual(lookup(reader),[corrected.text])
+  await link(c,a,false)
+  assert.deepEqual(lookup(reader),[])
+  assert.deepEqual(lookup(chat),[corrected.text])
+  lib.memory({op:'forget',conversationId:chat,id:decision.id,revision:2})
+  assert.deepEqual(lookup(chat),[])
+  assert.equal(db.prepare('SELECT 1 FROM forgotten WHERE id=?').get(input.answerId),undefined)
+  assert.equal(lib.source({projectId:a},source).text,'Independent')
+  lib.change({op:'move',projectId:b,chats:[evidence]})
+  assert.deepEqual(lookup(chat),[])
+})
+
+test('Move repair · only intact, independently proven approvals return across an interrupted upgrade',async t=>{
+  const {store,project,lib,db,reopen,service,turns,add}=setup(t)
+  const a=project('Old filing'),b=project('New filing')
+  const research=store.create(a),chat=store.create(a),consumer=store.create(a)
+  const evidence=add(research,'Document','Early study')
+  const ref={conversationId:research,id:evidence.answerId,kind:'message' as const,revision:0,start:0,end:5}
+  const base={op:'remember',conversationId:chat,kind:'decision',scope:'project',sources:[ref],accepted:true} as const
+  const approved=lib.memory({...base,sources:[ref],text:'Jasmine approved'})!
+  const uncertain=lib.memory({...base,sources:[ref],accepted:false,text:'Jasmine draft'})!
+  const withdrawn=lib.memory({...base,sources:[],text:'Jasmine withdrawn'})!
+  const input=request(consumer,null,'Jasmine')
+  const view=await turns.preview(input)
+  assert.ok(view.recall?.included.some(e=>e.source.id===approved.id))
+  const answer=await turns.start({...input,stamp:view.stamp,shared:true,operationId:randomUUID()})
+  await t.waitFor(()=>assert.equal(store.hasOpen(consumer),false))
+  const original=db.prepare('SELECT * FROM effective_inputs').all()
+  service.close()
+  downgradeMoves(db)
+  for(const id of [research,chat,consumer])
+    db.prepare('UPDATE conversations SET projectId=?,epoch=epoch+1 WHERE id=?').run(b,id)
+  db.prepare("UPDATE memory SET projectId=?,status='review' WHERE conversationId=?").run(b,chat)
+  for(const row of [approved,uncertain,withdrawn])db.prepare("INSERT INTO restricted_items VALUES (?,?,'moved')").run(row.id,chat)
+  db.prepare("INSERT INTO restricted_items VALUES (?,?,'moved')").run(answer.answerId,consumer)
+  db.prepare("INSERT INTO memory_withdrawals VALUES ('old','fact','retired',?,1)").run(withdrawn.id)
+  const first=reopen()
+  assert.equal(first.library.db.prepare("SELECT 1 FROM memory WHERE status='accepted'").get(),undefined)
+  const {repairMoveBatch}=await import('../src/main/storage/moveRepair')
+  assert.equal(first.atomic(db=>repairMoveBatch(db,1)),true)
+  const cursor=first.library.db.prepare('SELECT cursor FROM memory_move_repair').get()!.cursor
+  const next=reopen()
+  const work=next.library.db
+  assert.equal(work.prepare('SELECT cursor FROM memory_move_repair').get()!.cursor,cursor)
+  while(next.atomic(db=>repairMoveBatch(db,1))){}
+  assert.deepEqual(work.prepare('SELECT * FROM effective_inputs').all(),original)
+  assert.equal(work.prepare('SELECT status FROM memory WHERE id=?').get(approved.id)?.status,'accepted')
+  assert.equal(work.prepare('SELECT status FROM memory WHERE id=?').get(uncertain.id)?.status,'review')
+  assert.equal(work.prepare('SELECT status FROM memory WHERE id=?').get(withdrawn.id)?.status,'review')
+  assert.deepEqual(next.library.search({projectId:b,query:'Jasmine approved'}).matches.map(m=>m.source.id),[approved.id])
+  assert.equal(work.prepare('SELECT 1 FROM memory_sync_jobs').get(),undefined)
+  const before=work.prepare('SELECT total_changes() n').get()!.n
+  assert.equal(next.atomic(db=>repairMoveBatch(db)),false)
+  assert.equal(work.prepare('SELECT total_changes() n').get()!.n,before)
+})
+
+test('Move · permitted excerpts reconnect without exposing source handles to other readers or tools',async t=>{
+  const {store,project,apply,link,add,lib,db}=setup(t)
+  const a=project('Source material'),b=project('Private reader')
+  await apply({},'native')
+  const chat=store.create(a)
+  const reply=add(chat,'Private title','Pine is local')
+  const source={id:reply.answerId,revision:0}
+  const copy=store.graph.transfer({conversationId:chat,source,start:0,end:4,confirmed:true})
+  const view=()=>store.graph.load(copy.conversationId).materials[0]!
+  const decision=lib.memory({op:'remember',conversationId:copy.conversationId,kind:'decision',scope:'project',text:'Pine decision',
+    sources:[{...source,kind:'message',conversationId:chat,start:0,end:4}],accepted:true})!
+  const query={projectId:b,query:'Pine',limit:1}
+  lib.change({op:'move',projectId:b,chats:[copy.conversationId]})
+  assert.equal(view().unavailable,true)
+  await link(b,a)
+  assert.equal(view().body,'Pine')
+  assert.equal(view().shared,true)
+  assert.doesNotMatch(JSON.stringify(view()),new RegExp([chat,reply.answerId,'Private title'].join('|')))
+  assert.equal(lib.search(query).matches.length,1)
+  assert.deepEqual(lib.search(query,undefined,true).matches,[])
+  assert.deepEqual(lib.search(query,{projectId:b,chats:[copy.conversationId]}).matches,[])
+  const local=lib.memory({op:'remember',conversationId:copy.conversationId,kind:'fact',scope:'project',text:'Pine public',sources:[],accepted:true})!
+  db.prepare('UPDATE search_items SET at=0 WHERE id=?').run(local.id)
+  assert.equal(lib.search(query,undefined,true).matches[0]?.source.id,local.id)
+  assert.equal(lib.search(query,undefined,true).more,false)
+  await link(b,a,false)
+  assert.equal(view().unavailable,true)
+  await link(b,a)
+  store.atomic(db=>db.prepare('DELETE FROM dependent_sources WHERE id=?').run(decision.id))
+  assert.ok(!lib.info(copy.conversationId).memories.some(m=>m.id===decision.id))
+  lib.change({op:'move',projectId:b,chats:[chat]})
+  assert.equal(view().origin?.conversationId,chat)
+  assert.equal(view().shared,undefined)
+})
+
+test('Move · replies created later require direct access to every source, including for new readers',async t=>{
+  const {store,project,apply,link,add,lib,turns,db}=setup(t)
+  const a=project('Before'),b=project('Current'),c=project('Reply'),d=project('Later')
+  await apply({},'native')
+  const origin=store.create(a),first=store.create(c),next=store.create(d)
+  add(origin,'Research title','Marigold material')
+  lib.change({op:'move',projectId:b,chats:[origin]})
+  await link(c,b)
+  const ask=request(first,null,'Marigold')
+  const preview=await turns.preview(ask)
+  assert.ok(preview.recall?.included.length)
+  assert.doesNotMatch(preview.recall.included[0]!.label,/Research title/)
+  const answer=await turns.start({...ask,stamp:preview.stamp,shared:true,operationId:randomUUID()})
+  await t.waitFor(()=>assert.equal(store.hasOpen(first),false))
+  const original=db.prepare('SELECT data FROM effective_inputs WHERE conversationId=?').get(first)!.data
+  const responses=()=>store.recall({conversationId:next,query:'derived',represented:[],room:4096},route).included.map(e=>e.text)
+  await link(d,c)
+  assert.deepEqual(responses(),[])
+  await link(d,b)
+  assert.deepEqual(responses(),['A derived response with solution'])
+  await link(c,b,false)
+  assert.deepEqual(responses(),[])
+  assert.equal(lib.search({projectId:c,query:'derived'}).matches.length,0)
+  assert.equal(store.read(first).messages.find(m=>m.id===answer.answerId)?.restricted,true)
+  await link(c,b)
+  assert.equal(lib.search({projectId:c,query:'derived'}).matches.length,1)
+  assert.equal(db.prepare('SELECT data FROM effective_inputs WHERE conversationId=?').get(first)!.data,original)
+})
+
+test('Move repair · forgetting a source and moving another chat between batches changes what can be restored',async t=>{
+  const {store,project,lib,db,reopen,service,turns,add}=setup(t)
+  const a=project('Old'),b=project('Current')
+  const consumer=store.create(a)
+  const rows=Array.from({length:3},(_,i)=>{
+    const research=store.create(a),chat=store.create(a)
+    const evidence=add(research,'Research '+i,'Original '+i)
+    const ref={conversationId:research,id:evidence.answerId,kind:'message' as const,revision:0,start:0,end:8}
+    const memory=lib.memory({op:'remember',conversationId:chat,kind:'decision',scope:'project',sources:[ref],
+      text:'Verbena decision '+i,accepted:true})!
+    return {chat,research,source:ref.id,id:memory.id}
+  }).sort((l,r)=>l.id<r.id?-1:1)
+  const input=request(consumer,null,'Verbena')
+  const view=await turns.preview(input)
+  for(const row of rows)assert.ok(view.recall?.included.some(e=>e.source.id===row.id))
+  await turns.start({...input,stamp:view.stamp,shared:true,operationId:randomUUID()})
+  await t.waitFor(()=>assert.equal(store.hasOpen(consumer),false))
+  service.close()
+  downgradeMoves(db)
+  db.prepare('UPDATE conversations SET projectId=?,epoch=epoch+1 WHERE projectId=?').run(b,a)
+  db.prepare("UPDATE memory SET projectId=?,status='review' WHERE projectId=?").run(b,a)
+  for(const row of rows)db.prepare("INSERT INTO restricted_items VALUES (?,?,'moved')").run(row.id,row.chat)
+  const {repairMoveBatch}=await import('../src/main/storage/moveRepair')
+  const first=reopen()
+  assert.equal(first.atomic(db=>repairMoveBatch(db,1)),true)
+  const forgotten=rows[1]!,separated=rows[2]!
+  first.atomic(db=>db.prepare('INSERT INTO forgotten VALUES (?)').run(forgotten.source))
+  first.library.change({op:'move',chats:[separated.chat],projectId:a})
+  const next=reopen()
+  while(next.atomic(db=>repairMoveBatch(db,1))){}
+  const restored=()=>rows.map(r=>next.library.db.prepare('SELECT status FROM memory WHERE id=?').get(r.id)?.status)
+  assert.deepEqual(restored(),['accepted','review','review'])
+  next.library.change({op:'move',chats:[separated.research,forgotten.research,forgotten.chat],projectId:a})
+  assert.deepEqual(restored(),['accepted','review','accepted'])
+  assert.equal(next.library.db.prepare('SELECT 1 FROM search_items WHERE id=?').get(forgotten.id),undefined)
+  assert.equal(next.library.db.prepare('SELECT 1 FROM memory_sync_jobs').get(),undefined)
+})
+
+test('Move · a reply using a shared GBrain fact follows its exact source even without a local chat link',async t=>{
+  const {store,service,project,turns,apply,bind,link,tick,lib,db}=setup(t)
+  const a=project('Owner'),b=project('New location'),c=project('Shared reader')
+  const owner=await simulatedMemory(t,'owner'),destination=await simulatedMemory(t,'new'),reader=await simulatedMemory(t,'reader')
+  await apply({})
+  for(const [id,peer] of [[a,owner],[b,destination],[c,reader]] as const)await bind(id,{connection:await peer.connect(service,id)})
+  await link(c,a)
+  const original=store.create(a),chat=store.create(c)
+  await service.action({op:'remember',conversationId:original,kind:'fact',text:'A private source',personal:false,confirmed:true})
+  const input=request(chat,null,'Use the fact')
+  const preview=await turns.preview(input)
+  assert.ok(preview.recall?.included.some(e=>e.text==='A private source'))
+  assert.doesNotMatch(JSON.stringify(preview.recall),new RegExp(original))
+  const answer=await turns.start({...input,stamp:preview.stamp,shared:true,operationId:randomUUID()})
+  await t.waitFor(()=>assert.equal(store.hasOpen(chat),false))
+  const frozen=db.prepare('SELECT data FROM effective_inputs WHERE conversationId=?').get(chat)?.data
+  const matches=()=>lib.search({projectId:c,query:'derived response'}).matches.map(m=>m.source.id)
+  assert.deepEqual(matches(),[answer.answerId])
+  service.changeProject({op:'move',projectId:b,chats:[original]})
+  assert.deepEqual(matches(),[])
+  service.changeProject({op:'move',projectId:a,chats:[original]})
+  assert.deepEqual(matches(),[])
+  await tick()
+  assert.deepEqual(matches(),[answer.answerId])
+  await link(c,a,false)
+  assert.deepEqual(matches(),[])
+  await link(c,a)
+  assert.deepEqual(matches(),[answer.answerId])
+  assert.equal(db.prepare('SELECT data FROM effective_inputs WHERE conversationId=?').get(chat)?.data,frozen)
+  const later=store.create(c),followup=request(later,null,'Read after the move')
+  const again=await turns.preview(followup)
+  assert.ok(again.recall?.included.some(e=>e.text==='A private source'))
+  await turns.start({...followup,stamp:again.stamp,shared:true,operationId:randomUUID()})
+  await t.waitFor(()=>assert.equal(store.hasOpen(later),false))
+  assert.equal(matches().length,2)
+  await link(c,a,false)
+  assert.deepEqual(matches(),[])
 })

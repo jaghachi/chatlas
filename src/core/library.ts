@@ -7,13 +7,14 @@ export const unassigned = '00000000-0000-4000-8000-000000000001'
 export interface Project { id:string; name:string; revision:number; recall:boolean; personal:boolean }
 const projectRemoval = z.strictObject({ projectId:uid, revision:revisionNo, chatCount:revisionNo })
 export type ProjectRemovalTarget = z.infer<typeof projectRemoval>
+export const maxMoveChats=10000
 export const projectEdit = z.discriminatedUnion('op', [
   z.strictObject({ op:z.literal('create'), name:titleText }),
   z.strictObject({ op:z.literal('rename'), projectId:uid, name:titleText }),
   projectRemoval.extend({ op:z.literal('delete'), confirmed:z.literal(true) }),
   z.strictObject({ op:z.literal('deleteMany'), confirmed:z.literal(true), projects:z.array(projectRemoval).min(1)
     .refine(rows => new Set(rows.map(p => p.projectId)).size === rows.length) }),
-  z.strictObject({ op:z.literal('move'), projectId:uid, chats:z.array(uid).min(1).max(10000) }),
+  z.strictObject({ op:z.literal('move'), projectId:uid, chats:z.array(uid).min(1).max(maxMoveChats) }),
   z.strictObject({ op:z.literal('settings'), projectId:uid, recall:z.boolean(), personal:z.boolean() }),
   z.strictObject({ op:z.literal('main'), conversationId:uid, tip:uid.nullable() })
 ])
@@ -79,7 +80,7 @@ export type SearchInput = z.infer<typeof searchInput>
 export interface Match { source:Citation; title:string; snippet:string; author:string; model:string; at:number; provider?:string }
 export interface SearchResult { matches:Match[]; more:boolean; engine:'fts5'|'literal' }
 export interface LibraryInfo { projects:Project[]; memories:Memory[]; engine:'fts5'|'literal'; unsupported:number; active:string
-  activeMemory?:import('./memory').ActiveMemory }
+  version?:string;activeMemory?:import('./memory').ActiveMemory }
 // An opted-in personal memory can be shown without disclosing its origin in a different project.
 export type MappedMemory = Omit<Memory,'projectId'|'conversationId'> & { projectId?:string; conversationId?:string }
 export interface MemoryMapInfo {

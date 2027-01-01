@@ -127,7 +127,11 @@ export function useMemoryTopics(c:Collection,checks:Record<string,SourceRead>){
         }catch(e){
           if(!active)return
           const issue=publicIssue(e)
-          if(issue==='changed'){handle(issue);return}
+          if(issue==='changed'){
+            active=false
+            draw([]);record([]);report([]);handle(issue)
+            return
+          }
           if(layer==='graph'){
             if(stored.delete(id))changed=true
             p.linkStatus='failed';p.linkIssue=issues[issue];p.linkCount=0

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { check,publicIssue } from '../../core/errors'
+import { unassigned } from '../../core/library'
 import type { Knowledge,KnowledgeItem } from '../../core/memory'
 import { memoryExplore,type ExploreResult,type MemoryExplore,type MessageMatch,type SourceRead } from '../../core/memoryExplore'
 import { projectionOrigin } from '../storage/memorySync'
@@ -17,7 +18,8 @@ export class MemoryExplorer {
   constructor(private db:DatabaseSync,private settings:MemorySettingsStore){
     this.inventory=new MemoryInventoryStore(db,settings)
   }
-  close(){this.neighbors.close();this.links.close();this.inventory.close()}
+  invalidate(){this.neighbors.close();this.links.close()}
+  close(){this.invalidate();this.inventory.close()}
   async explore(input:MemoryExplore):Promise<ExploreResult>{
     check(memoryExplore.safeParse(input).success)
     const snapshot=await this.inventory.read(input,'stamp' in input?input.stamp:undefined)
@@ -117,8 +119,9 @@ export class MemoryExplorer {
         }else{
           if(folder)continue
           try{
-            const local=projectionOrigin(this.db,s)
-            if(local&&(local.project!==source.project||local.kind==='message')){
+            const local=projectionOrigin(this.db,s,input.project)
+            if(local && input.project!=='all' && input.project!==local.project)delete s.provenance
+            if(local&&((local.personal?unassigned:local.project)!==source.project||local.kind==='message')){
               check(!strict,'memoryConflict')
               continue
             }

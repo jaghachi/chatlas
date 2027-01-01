@@ -3,9 +3,10 @@ import { mkdirSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { intact } from './integrity'
+import { memoryTables,moveTables } from './memorySchema'
 import { check } from '../../core/errors'
 
-export const schemaVersion = 18
+export const schemaVersion = 20
 
 export function versionOf(db: DatabaseSync) {
   const version = db.prepare('PRAGMA user_version').get()!.user_version
@@ -29,7 +30,9 @@ export function beforeMigration(db: DatabaseSync, filename: string) {
   {
     using copy = new DatabaseSync(target + '.partial', { readOnly: true })
     verifyDatabase(copy, version)
-    for (const table of ['conversations', 'messages', 'attempts', 'profiles']) {
+    for (const table of ['conversations', 'messages', 'attempts', 'profiles',
+      ...(version>=6?['memory','dependent_sources','restricted_items','forgotten']:[]),
+      ...(version>=15?memoryTables:[]),...(version>=19?moveTables:[])]) {
       const count = 'SELECT count(*) AS n FROM ' + table
       check(db.prepare(count).get()!.n === copy.prepare(count).get()!.n, 'storage')
     }

@@ -8,6 +8,7 @@ import { unassigned } from '../../src/core/library'
 import { defaults,initialPolicy } from '../../src/core/memory'
 import { Vault } from '../../src/main/credentials/vault'
 import { MemoryService } from '../../src/main/memory/service'
+import { repairMoveBatch } from '../../src/main/storage/moveRepair'
 import { Archives } from '../../src/main/storage/archives'
 import { temporary } from '../helpers'
 import { simulatedMemory } from '../memoryFixture'
@@ -150,6 +151,40 @@ test('catch up a large archive while an earlier single-path transfer is queued',
     await mapWindow(t,dir,data,grants)
     assert.equal(server.calls.filter(c=>c.name==='put_page').length,0)
   }
+  // Include every named project and every previously approved branch.
+  // The simulated receipt fixture never runs the network worker.
+  const target=store.library.change({op:'create',name:'Combined research'})
+  const receiver=await simulatedMemory(t,'combined')
+  const destination=await receiver.enable(service,target)
+  const selected=db.prepare('SELECT DISTINCT chat FROM memory_projections WHERE project!=?').all(unassigned).map(r=>String(r.chat))
+  assert.equal(selected.length,1200)
+  const count=Number(db.prepare('SELECT count(*) n FROM memory_projections WHERE project!=?').get(unassigned)!.n)
+  assert.equal(count,selected.length*exchanges*2+branched/2)
+  const calls=[server.state.requests,receiver.state.requests]
+  data.node('beforeMove')
+  data.timed('bulkMove',()=>service.changeProject({op:'move',projectId:target,chats:selected}))
+  data.node('afterMove')
+  assert.equal(db.prepare('SELECT count(*) n FROM memory_moves').get()!.n,selected.length)
+  const moved=db.prepare('SELECT count(*) n,count(DISTINCT localId) ids FROM memory_move_transfers WHERE target=?').get(destination)!
+  assert.equal(moved.n,count)
+  assert.equal(moved.ids,count)
+  assert.equal(db.prepare("SELECT count(*) n FROM memory_projections WHERE state='active'").get()!.n,original+missing-count)
+  const status=data.timed('moveStatus',()=>service.transfers(true)).moves!
+  assert.equal(status.removal.total,count)
+  assert.equal(status.delivery.total,count)
+  // Include genuine ambiguous historical approvals. No proof is available.
+  db.exec(`INSERT INTO memory SELECT c.id,1,c.projectId,c.id,'Owner','project','fact','Unverified','[]',1,'review',NULL
+    FROM conversations c WHERE c.projectId='${unassigned}' LIMIT 256;
+    UPDATE conversations SET epoch=epoch+1 WHERE id IN (SELECT conversationId FROM memory WHERE status='review');
+    UPDATE memory_move_repair SET done=0,cursor=''`)
+  let more=true
+  while(more)more=data.timed('repairBatch',()=>store.atomic(db=>repairMoveBatch(db)))
+  const repair=db.prepare('SELECT done,skipped,restored FROM memory_move_repair').get()!
+  assert.equal(repair.done,1)
+  assert.equal(repair.skipped,256)
+  assert.equal(repair.restored,0)
+  assert.deepEqual([server.state.requests,receiver.state.requests],calls)
+  Object.assign(data.setup,{movedChats:selected.length,movedRecords:count,repairSkipped:repair.skipped})
   data.finish()
 })
 

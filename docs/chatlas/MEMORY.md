@@ -24,6 +24,37 @@ Global conversations are chats outside a named project. They write to **Personal
 - Reading B never grants access to what B can read. Relationships work within a provider. Sharing and layout changes do not copy, transfer or re-embed records. The conversation's **Memory map → Knowledge** explores evidence and links. It cannot change access or ancestry. The **Memory** panel manages owned facts, preferences and decisions. A shared source is read-only to the consuming project.
 - A local permission never expands a server grant. When the primary grant explicitly covers multiple validated sources at one endpoint, compatible operations can use a nonempty authorized `source_ids` subset. Otherwise Chatlas uses the separate authorized connections with bounded concurrency. An empty selection performs no external retrieval. A partial outage is reported for review.
 
+## Moving conversations between projects
+
+In **Settings → Data → Projects**, select up to 10,000 conversations in the current project, choose **Move to project**, then click **Move**. A busy chat blocks the whole selection. Finish the active reply and try again. The change preserves drafts and conversation history. It clears old folder assignments, stale pins and previews. Folder changes alone leave memory ownership in place.
+
+Moving a chat from A to B ends its membership in A. B’s existing permissions apply immediately, including any wider sharing. The arrows between projects stay the same. A can still recall eligible project evidence if A has direct access to B. Personal memories keep their scope. A Personal fact stays on its original Personal connection and appears only when the reader has access. Recall settings, isolation, Global and Unassigned rules still apply.
+
+**A decision and its research can live in different projects.** Suppose a verified Native decision moves to B while its research stays in A.
+
+| Who is reading? | When is the decision available? |
+| --- | --- |
+| B | While B can read the original research in A. |
+| Another project C | While B can use the decision and C has direct access to both A and B. |
+| B after the research also moves to B | As soon as Chatlas verifies all the original citations. |
+
+Chatlas checks the source IDs, revisions, quoted ranges, visibility and allowed paths again when ownership or access changes. Losing one source pauses the decision and dependent summaries. Moving the chats together, returning them to their earlier project or restoring permission can reconnect the link automatically. Forgotten, deleted, superseded and revoked sources remain unavailable. Existing approvals stay approved. Proposals and entries awaiting review keep their status. Prior model inputs stay intact. A reader’s access to shared research cannot authorize publishing that research or its derivatives to another server.
+
+### Automatic GBrain delivery and removal
+
+**The move itself authorizes transfer of eligible records already synced by Chatlas.** This can send full messages, selected branches, summaries and facts to B’s dedicated GBrain write connection on another server. Chatlas keeps the original capture filters. It leaves unsynced history, unowned duplicates and unrelated records out of the transfer. A move leaves provider, capture and sharing settings unchanged. Chatlas never substitutes a shared read connection or falls back to Personal.
+
+Open **Settings → Data → Transfers → Project moves** to check **Delivery** and **Old copy removal** separately. Chatlas hides the obsolete record immediately. Apps that read A’s server independently may see it until that server confirms removal.
+
+- When Chatlas verifies the old version against an exact, durable local copy, it can request removal from A even while B is offline.
+- When only A holds the current version, as with a corrected remote fact, Chatlas keeps A’s copy until it verifies the committed record on B. A search excerpt, a queued write or an ambiguous duplicate cannot prove delivery. Indexing can finish later.
+- Unlock the original connection or restore the required permission to continue interrupted work. A changed version, changed grant, missing destination or incomplete fact can leave work blocked. Check the server and use **Retry record** when available. Chatlas never forces a conflicting replacement.
+- If the chat moves again, Chatlas cancels unsent work and checks uncertain receipts on the original server. If two servers still hold the same fact, Chatlas verifies the current copy before cleaning up each earlier one. An explicit withdrawal takes priority. The map uses the new server’s links and topic scores as they become available. A previous search query stays with the session where it was entered.
+
+### Repair of earlier moves
+
+After an upgrade, Chatlas checks older moves locally in short batches. Progress survives restart. **Earlier project moves** in Transfers reports restored and skipped entries. A link needs intact original references and current access. Restoring approval also needs independent proof of that exact revision, such as a saved model input containing the full approved text. Ambiguous approvals stay in review. A previous withdrawal alone cannot justify another upload. The repair scan contacts no server.
+
 ## NAS provisioning API contract
 
 Provisioning is optional. In GBrain v0.60.886.0 managed persistence mode, a separate operator-controlled service must run the owner CLI on the GBrain host. The desktop [client](../../src/main/memory/provisioning.ts) can connect to the [Chatlas provisioner](../../deploy/gbrain-provisioner/README.md). There is no provisioning route on the Chatlas hub or the GBrain MCP endpoint. See [upstream source administration](https://github.com/garrytan/gbrain/blob/v0.60.886.0/src/core/ops/sources.ts) and [multi-source grants](https://github.com/garrytan/gbrain/blob/v0.60.886.0/docs/guides/multi-source-brains.md).
@@ -192,7 +223,7 @@ Switching providers keeps both stores intact. Deliberately moving an accepted Na
 
 **Forget** withdraws the memory. Correction and withdrawal hide its directly cited Chatlas evidence from recall and repeat transfer to that connection. Separate source pages may still exist in GBrain. To withdraw an owned page as well, open **Transfer → Review synchronized records** and select the page marked **hidden from recall**.
 
-Removing, archiving or reassigning a source can also withdraw its owned projections. Chatlas suppresses known withdrawals immediately and tracks outstanding work at the old destination. A conflicting remote revision requires review. Chatlas never forces a replacement. A withdrawal leaves original conversations in Chatlas and cannot recall copies already sent to a model, another app, a backup or an independent derived store. Permanent conversation deletion still uses the normal Chatlas confirmation.
+Removing or archiving a source can also withdraw its owned projections. For a project move, see [automatic GBrain delivery and removal](#automatic-gbrain-delivery-and-removal). Chatlas suppresses known withdrawals immediately and tracks outstanding work at the old destination. A conflicting remote revision requires review. Chatlas never forces a replacement. A withdrawal leaves original conversations in Chatlas and cannot recall copies already sent to a model, another app, a backup or an independent derived store. Permanent conversation deletion still uses the normal Chatlas confirmation.
 
 ## Browse and search an import
 
@@ -244,7 +275,7 @@ The workspace owner resolves memory separately from inference providers and cust
 
 **Supported** means the operation is advertised. **Enabled** means the applicable schema, authority or configuration was detected. **Verified** means the check succeeded. **Unknown** means the server supplied insufficient evidence. **Unavailable** signals a disabled or missing requirement. **Degraded** signals a reported fallback. A successful handshake alone proves no vector capability. GBrain handles embeddings, indexing, hybrid retrieval, graph operations, consolidation and maintenance. Chatlas does not run privileged maintenance commands.
 
-For hub credentials, offline handoff and backup restrictions, read [Hub and recovery](HUB.md#desktop-boundaries-and-schema-18). Back up and restore GBrain independently.
+For hub credentials, offline handoff and backup restrictions, read [Hub and recovery](HUB.md#desktop-boundaries-and-schema-20). Back up and restore GBrain independently.
 
 ## Verification
 
@@ -252,7 +283,11 @@ For hub credentials, offline handoff and backup restrictions, read [Hub and reco
 
 For a larger local check after building, run `npm run test:bench -- transfer-check 1 transfers`. Use a fresh label for each run. It measures setup, approval, progress and two scans of 4,500 synthetic chats across 49 destinations. It verifies that all 45,800 message IDs appear once in the queue with the sender disabled. Synthetic receipts then exercise inventory, search, layout and branch navigation without any GBrain page writes.
 
-To include the Electron map, run `CHATLAS_TEST_EPHEMERAL_PORT=1 CHATLAS_BENCH_MAP=1 node --import tsx tests/bench/transfers.ts` after building. It measures first draw, simulated topic results, zoom, search and renderer memory. Set `MEMORY_MAP_SHOTS` to a temporary directory to capture the synthetic views. For a desktop suite sharing a machine with Ollama, use `CHATLAS_TEST_EPHEMERAL_PORT=1 npm run test:desktop`. The [isolated extension tests](../../deploy/gbrain-neighbors/README.md) verify actual GBrain scoring separately.
+The same benchmark moves 1,200 named-project chats with 12,400 synced records. It checks unique records, separate delivery and removal counts, and zero network requests during the move and repair. It records elapsed time, process memory before and after the move, and the time for each repair batch. All 256 older entries without independent proof must remain inactive. The unit suite separately exercises the 10,000-chat limit, automatic repair on upgrade, and repeated moves during a lost response.
+
+In a Linux x64 run with Node 24.24.0 and SQLite 3.54.1, the local move took 624 ms. Process memory was 902.7 MiB before the move and 903.3 MiB afterward. The four batches of 64 repair candidates each took under 6 ms. These measurements cover a synthetic archive with the sender disabled. Delivery time depends on the connected servers.
+
+To include the Electron map, run `CHATLAS_TEST_EPHEMERAL_PORT=1 CHATLAS_BENCH_MAP=1 node --import tsx tests/bench/transfers.ts` after building. It measures first draw, simulated topic results, zoom, search and renderer memory. Set `MEMORY_MAP_SHOTS` to a temporary directory to capture the synthetic views. For a desktop suite sharing a machine with Ollama, use `CHATLAS_TEST_EPHEMERAL_PORT=1 npm run test:desktop`. On a narrow Linux test display, add `CHATLAS_TEST_HEADLESS=1` to use a virtual 1680 × 1050 screen. The [isolated extension tests](../../deploy/gbrain-neighbors/README.md) verify actual GBrain scoring separately.
 
 The following **live checks write to a real test server**. Use fresh, disposable, non-federated sources named `orchard` and `harbor`, with distinct OAuth grants. Set `CHATLAS_GBRAIN_FIXTURE` to the private directory containing their `orchard.json` and `harbor.json` handoffs. The test accepts only numeric IPv4 loopback HTTP or HTTPS endpoints. Never use a production source.
 

@@ -38,11 +38,14 @@ export function useMemoryCollection(scope:MemorySelection,map:boolean,initial?:s
   const [searching,working]=useState(false)
   const refresh=useCallback(()=>{
     generation.current++
+    submit({mode:'everything'})
     set(undefined);fail('');match(undefined);update({});publish({});bump(n=>n+1)
   },[])
   const handle=useCallback((issue:Issue)=>{
     if(issue==='changed'){
-      set(undefined);update({});match(undefined)
+      generation.current++
+      submit({mode:'everything'});working(false)
+      set(undefined);update({});publish({});match(undefined)
       fail('The archive changed. Refresh to check the current permissions and messages.')
     }else fail(issues[issue])
   },[])
@@ -52,18 +55,20 @@ export function useMemoryCollection(scope:MemorySelection,map:boolean,initial?:s
       if(!active||r.op!=='inventory')return
       set(r.inventory)
     }).catch(e=>{if(active)handle(publicIssue(e))})
-    return ()=>{active=false}
+    return ()=>{active=false;generation.current++}
   },[project,folder,revision,handle])
   const view=useMemo(()=>inventory?{project,folder,stamp:inventory.stamp}:undefined,[project,folder,inventory])
   useEffect(()=>{
     if(!inventory||!view)return
     let active=true
+    const token=generation.current
+    const valid=()=>active&&token===generation.current
     const {query,mode,connection,highlightOnly}=search
     const localQuery=mode==='everything'&&query
     fail('');match(undefined);working(!!localQuery)
     if(localQuery)void window.chatlas.memoryExplore({...view,op:'search',query:localQuery}).then(unwrap).then(r=>{
-      if(active&&r.op==='search')match(r.matches)
-    }).catch(e=>{if(active)handle(publicIssue(e))}).finally(()=>{if(active)working(false)})
+      if(valid()&&r.op==='search')match(r.matches)
+    }).catch(e=>{if(valid())handle(publicIssue(e))}).finally(()=>{if(valid())working(false)})
     const remote=inventory.sources.filter(s=>!connection||s.connection===connection)
     // A map navigation replays only the local highlight. Never re-send
     // the previous question to the server on behalf of a map link.
@@ -72,15 +77,15 @@ export function useMemoryCollection(scope:MemorySelection,map:boolean,initial?:s
     update(Object.fromEntries(queue.map(s=>[s.connection,{pending:true}])))
     let cursor=0
     async function worker(){
-      while(active&&cursor<queue.length){
+      while(valid()&&cursor<queue.length){
         const id=queue[cursor++]!.connection
         try{
           const result=await readSource(view!,id,request!,query)
-          if(active)update(old=>({...old,[id]:{result}}))
+          if(valid())update(old=>({...old,[id]:{result}}))
         }catch(e){
           const issue=publicIssue(e)
-          if(active&&issue==='changed'){handle(issue);return}
-          if(active)update(old=>({...old,[id]:{issue}}))
+          if(valid()&&issue==='changed'){handle(issue);return}
+          if(valid())update(old=>({...old,[id]:{issue}}))
         }
       }
     }

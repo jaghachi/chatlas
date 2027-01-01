@@ -5,6 +5,8 @@ import { memoryEdit, projectEdit, unassigned, type Citation, type LibraryInfo, t
   type Project, type ProjectEdit, type ProjectRemovalTarget, type ReadScope, type Removal, type SearchInput, type TrashRemoval } from '../../core/library'
 import type { Organizer } from '../../core/contracts'
 import { prepareSearch } from './librarySchema'
+import { moveGrant,moveTarget,relocateProjections } from './moveTransfers'
+import { refreshMoveLinks,trackMove } from './moveLinks'
 import { rebuildOnline } from './rebuild'
 import { ftsEnabled, resolveSource, search } from './search'
 import { ownership, recordSources, requireAccess, restricted, revokeLinks, revokeMemory } from './policy'
@@ -36,17 +38,30 @@ export class Library {
     return this.db.prepare('SELECT * FROM projects ORDER BY rowid').all().map(row => ({ id:String(row.id),name:String(row.name),
       revision:Number(row.revision),recall:!!row.recall,personal:!!row.personal }))
   }
-  info(chat:string):LibraryInfo {
+  private visibleMemory(row:Record<string,unknown>,project:string){
+    const value=memoryRow(row)
+    if(value.status==='transferred')return {...value,text:'',sources:[]}
+    const owned=this.db.prepare('SELECT 1 FROM conversations WHERE id=? AND projectId=?')
+    return {...value,sources:value.sources.filter(s=>owned.get(s.conversationId,project))}
+  }
+  info(chat:string,editor=false):LibraryInfo {
     const { projectId:active } = ownership(this.db,chat)
     // Editing belongs to the originating location. Other readers see
     // authorized evidence or a source-redacted Personal map entry only.
-    const memories = this.db.prepare(`SELECT * FROM memory WHERE projectId=?
+    const memories:Memory[]=[]
+    for(const row of this.db.prepare(`SELECT * FROM memory WHERE projectId=?
       AND status IN ('accepted','proposal','review','transferred') AND id NOT IN (SELECT id FROM restricted_items)
       AND (status!='transferred' OR id NOT IN (SELECT localId FROM memory_withdrawals))
-      ORDER BY effectiveAt DESC,id LIMIT 500`).all(active).map(row=>memoryRow(
-        row.status==='transferred'?{...row,text:'',sources:'[]'}:row))
+      AND id NOT IN (SELECT id FROM forgotten)
+      ORDER BY effectiveAt DESC,id`).iterate(active)){
+      if(editor&&!lineageAllowed(this.db,active,[String(row.id)],false,true))continue
+      memories.push(this.visibleMemory(row,active))
+      if(memories.length===500)break
+    }
     const unsupported = Number(this.db.prepare('SELECT count(*) AS n FROM import_archive WHERE conversationId=?').get(chat)!.n)
-    return { projects:this.projects(),active,memories,engine:ftsEnabled(this.db) ? 'fts5':'literal',unsupported }
+    const generation=this.db.prepare('SELECT generation FROM memory_move_repair').get()!.generation
+    const version=fingerprint([active,ownership(this.db,chat).epoch,generation])
+    return { projects:this.projects(),version,active,memories,engine:ftsEnabled(this.db) ? 'fts5':'literal',unsupported }
   }
 
   memoryMap(chat:string,editor=false):MemoryMapInfo {
@@ -66,28 +81,28 @@ export class Library {
         ON s.id=c.mainId AND s.conversationId=c.id AND s.kind='message' AND c.classified=1
         AND s.id NOT IN (SELECT id FROM forgotten) AND s.id NOT IN (SELECT id FROM restricted_items)
       WHERE c.projectId=? AND (? IS NULL OR c.id=?) AND ${active}
-      ORDER BY c.updatedAt DESC,c.id`).all(projectId,onlyChat,onlyChat).map(c => ({
-        id:String(c.id),title:String(c.title),mainId:c.mainId ? String(c.mainId) : null,
-        ...(c.mainText && !onlyChat && !hiddenMessage(this.db,String(c.id),String(c.mainId)) &&
-          lineageAllowed(this.db,projectId,[String(c.mainId)],false,editor) ? {mainText:String(c.mainText)} : {})
-      }))
+      ORDER BY c.updatedAt DESC,c.id`).all(projectId,onlyChat,onlyChat).map(c => {
+        const id=String(c.id)
+        const mainId=c.mainId && c.mainText && !hiddenMessage(this.db,id,String(c.mainId)) &&
+          lineageAllowed(this.db,projectId,[String(c.mainId)],false,editor) ? String(c.mainId) : null
+        return {id,title:String(c.title),mainId,...(mainId && !onlyChat ? {mainText:String(c.mainText)} : {})}
+      })
     const visible = new Set(chats.map(c => c.id))
     const limit = 1000
-    const rows = this.db.prepare(`SELECT m.* FROM memory m
+    const rows:Record<string,unknown>[]=[]
+    if(config.provider==='native')for (const r of this.db.prepare(`SELECT m.* FROM memory m
       JOIN conversations c ON c.id=m.conversationId AND c.projectId=m.projectId CROSS JOIN workspace w
       WHERE ${active} AND (? IS NULL OR c.id=?)
         AND m.id NOT IN (SELECT id FROM restricted_items) AND m.id NOT IN (SELECT id FROM forgotten)
         AND ((m.projectId=? AND m.scope='project' AND m.status IN ('accepted','proposal','review'))
           OR (?=1 AND m.scope='personal' AND m.status='accepted'))
-      ORDER BY (m.status='accepted') DESC,m.effectiveAt DESC,m.id LIMIT ?`)
-      .all(onlyChat,onlyChat,projectId,Number(project.personal),limit+1)
-      .filter(r=>{
-        if(config.provider!=='native')return false
-        const owner=String(r.projectId)
-        if(owner===projectId)return lineageAllowed(this.db,projectId,[String(r.id)],false,editor)
-        const node=nodes.get(owner)
-        return node && node.provider==='native' && node.mode!=='isolated' && shareable(this.db,String(r.id),owner)
-      })
+      ORDER BY (m.status='accepted') DESC,m.effectiveAt DESC,m.id`)
+      .iterate(onlyChat,onlyChat,projectId,Number(project.personal))){
+      const owner=String(r.projectId),node=nodes.get(owner)
+      if(owner===projectId?lineageAllowed(this.db,projectId,[String(r.id)],false,editor):
+        node && node.provider==='native' && node.mode!=='isolated' && shareable(this.db,String(r.id),owner))rows.push(r)
+      if(rows.length>limit)break
+    }
     const memories = rows.slice(0,limit).map(row => {
       const { projectId,conversationId,sources,...memory } = memoryRow(row)
       if (!visible.has(conversationId)) return { ...memory,sources:[] }
@@ -131,28 +146,58 @@ export class Library {
         check(projectId !== unassigned,'project')
         db.prepare('UPDATE projects SET recall=?,personal=? WHERE id=?').run(+edit.recall,+edit.personal,projectId)
       } else {
-        const chats = [...new Set(edit.chats)].filter(id => ownership(db,id).projectId !== projectId)
+        const ids=[...new Set(edit.chats)]
+        const rows=db.prepare('SELECT id,projectId FROM conversations WHERE id IN (SELECT value FROM json_each(?))')
+          .all(JSON.stringify(ids))
+        check(rows.length===ids.length,'restricted')
+        const chats=rows.filter(r=>r.projectId!==projectId).map(r=>String(r.id))
         if (!chats.length) return projectId
         this.moveChats(chats,projectId)
+        return projectId
       }
       this.bump(projectId)
       return projectId
     })
   }
-  private moveChats(chats:string[],projectId:string) {
+  private moveChats(chats:string[],projectId:string,deleting=false) {
     if (!chats.length) return
     const db = this.db
     const list = JSON.stringify(chats)
     check(!db.prepare(`SELECT 1 FROM attempts WHERE conversationId IN (SELECT value FROM json_each(?))
       AND status IN ('pending','streaming')`).get(list),'busy')
-    revokeSources(db,revokeLinks(db,chats,'moved').map(row=>row.id))
-    revokeProjections(db,chats)
-    db.prepare(`UPDATE projects SET revision=revision+1 WHERE id IN
-      (SELECT projectId FROM conversations WHERE id IN (SELECT value FROM json_each(?)))`).run(list)
+    db.exec('UPDATE memory_move_repair SET generation=generation+1')
+    if(deleting){
+      revokeSources(db,revokeLinks(db,chats,'moved').map(row=>row.id))
+    }else{
+      const target=moveTarget(db,projectId)
+      db.prepare(`INSERT INTO memory_moves(chat,epoch,batch,previous,destination,at,target,targetGrant)
+        SELECT id,epoch+1,?,projectId,?,?,?,? FROM conversations
+        WHERE id IN (SELECT value FROM json_each(?))`).run(randomUUID(),projectId,Date.now(),target,target&&moveGrant(db,target),list)
+      trackMove(db,chats)
+      const data:Organizer=JSON.parse(String(db.prepare('SELECT organizer FROM workspace').get()!.organizer))
+      let changed=false
+      for(const chat of chats){
+        const entry=data.chats[chat]
+        if(entry?.folder && data.folders[entry.folder]?.projectId!==projectId){
+          delete entry.folder
+          changed=true
+        }
+      }
+      if(changed)db.prepare('UPDATE workspace SET organizer=?').run(JSON.stringify(data))
+      // Invalidate previews in readers as well as both owners, even for A → B → A.
+      db.exec('UPDATE projects SET revision=revision+1')
+    }
+    if(deleting)revokeProjections(db,chats)
     db.prepare('UPDATE conversations SET projectId=?,epoch=epoch+1 WHERE id IN (SELECT value FROM json_each(?))')
       .run(projectId,list)
-    db.prepare(`UPDATE memory SET status='review',projectId=? WHERE conversationId IN (SELECT value FROM json_each(?))
-      AND status IN ('accepted','proposal','review')`).run(projectId,list)
+    db.prepare(`UPDATE memory SET projectId=?,
+      status=CASE WHEN ? AND status IN ('accepted','proposal') THEN 'review' ELSE status END
+      WHERE conversationId IN (SELECT value FROM json_each(?)) AND status IN ('accepted','proposal','review','transferred')`)
+      .run(projectId,+deleting,list)
+    if(!deleting){
+      refreshMoveLinks(db)
+      relocateProjections(db,chats,projectId)
+    }
   }
   private removeProjects(targets:ProjectRemovalTarget[]) {
     const db = this.db
@@ -169,7 +214,7 @@ export class Library {
       check(project.revision === revision && chats.length === chatCount,'changed')
       for (const chat of chats) moved.set(String(chat.id),projectId)
     }
-    this.moveChats([...moved.keys()],unassigned)
+    this.moveChats([...moved.keys()],unassigned,true)
     const data:Organizer = JSON.parse(String(db.prepare('SELECT organizer FROM workspace').get()!.organizer))
     // A previous move can leave an inactive folder link. Don't accidentally
     // apply that folder's instructions to a different chat in Unassigned.
@@ -197,8 +242,8 @@ export class Library {
   }
   rebuild() { return this.transaction(() => prepareSearch(this.db,true)) }
   rebuildOnline() { return rebuildOnline(this.db,this.transaction) }
-  search(input:SearchInput,scope:ReadScope = { projectId:input.projectId,personal:true }) {
-    return search(this.db,scope,input)
+  search(input:SearchInput,scope:ReadScope = { projectId:input.projectId,personal:true },editor=false) {
+    return search(this.db,scope,input,false,editor)
   }
   source(scope:ReadScope,source:Citation) { return resolveSource(this.db,scope,source) }
 
@@ -211,14 +256,21 @@ export class Library {
       requireAccess(db,{ projectId },chat)
       const id = edit.op === 'remember' ? randomUUID() : edit.id
       const revision = edit.op === 'remember' ? 1 : edit.revision+1
+      const retained:Citation[]=[]
       if (edit.op !== 'remember') {
         const old = db.prepare(`SELECT * FROM memory WHERE id=? AND revision=? AND conversationId=? AND projectId=?
           AND status IN ('accepted','review','proposal')`).get(id,edit.revision,chat,projectId)
-        check(old && !restricted(db,id),'changed')
+        check(old && (!restricted(db,id)||edit.op==='forget' &&
+          db.prepare("SELECT 1 FROM restricted_items WHERE id=? AND reason='movePending'").get(id)),'changed')
         db.prepare('UPDATE memory SET status=? WHERE id=? AND revision=?')
           .run(edit.op === 'forget' ? 'forgotten':'superseded',id,edit.revision)
         const sources:Citation[] = JSON.parse(String(old.sources))
-        const suppressed = [id,...sources.map(ref => ref.id)]
+        const suppressed=[id]
+        for(const source of sources){
+          if(db.prepare('SELECT 1 FROM conversations WHERE id=? AND projectId=?').get(source.conversationId,projectId))
+            suppressed.push(source.id)
+          else retained.push(source)
+        }
         revokeMemory(db,suppressed)
         revokeSources(db,suppressed)
         if (edit.op === 'forget') {
@@ -227,21 +279,27 @@ export class Library {
           db.prepare('UPDATE projects SET revision=revision+1').run()
           return null
         }
+        db.prepare('DELETE FROM memory_move_items WHERE id=?').run(id)
         db.prepare('DELETE FROM dependent_sources WHERE id=?').run(id)
         db.prepare('DELETE FROM forgotten WHERE id=?').run(id)
       }
+      const sources=[...retained]
       for (const source of edit.sources) {
+        if(retained.some(s=>s.id===source.id && s.revision===source.revision && s.conversationId===source.conversationId &&
+          s.kind===source.kind && s.start===source.start && s.end===source.end))continue
+        sources.push(source)
         check(source.id !== id && (source.conversationId === chat || projectId !== unassigned),'restricted')
         resolveSource(db,{ projectId,personal:true },source)
       }
+      check(sources.length<=64 && (!retained.length || edit.scope==='project'),'restricted')
       const status = edit.accepted && !['proposal','unresolved'].includes(edit.kind) ? 'accepted' : 'proposal'
       const now = Date.now()
       db.prepare('INSERT INTO memory VALUES (?,?,?,?,?,?,?,?,?,?,?,?)').run(id,revision,projectId,chat,'Owner',edit.scope,
-        edit.kind,edit.text,JSON.stringify(edit.sources),now,status,revision === 1 ? null:revision-1)
-      recordSources(db,chat,id,edit.sources)
+        edit.kind,edit.text,JSON.stringify(sources),now,status,revision === 1 ? null:revision-1)
+      recordSources(db,chat,id,sources)
       if (edit.scope === 'personal' || edit.op === 'correct') db.prepare('UPDATE projects SET revision=revision+1').run()
       else this.bump(projectId)
-      return memoryRow(db.prepare('SELECT * FROM memory WHERE id=? AND revision=?').get(id,revision)!)
+      return this.visibleMemory(db.prepare('SELECT * FROM memory WHERE id=? AND revision=?').get(id,revision)!,projectId)
     })
   }
 
@@ -304,7 +362,7 @@ export class Library {
       const mark = db.prepare('INSERT OR REPLACE INTO erased_sources VALUES (?,?)')
       for (const { source } of rows) if (source) mark.run(fingerprint(source),Date.now())
       const removed = new Set(ids)
-      for(const chat of ids)revokeProjections(db,chat)
+      revokeProjections(db,ids,'delete')
       const affected = revokeLinks(db,ids,'deleted')
       revokeSources(db,affected.map(row=>row.id))
       for (const row of affected) {
@@ -323,7 +381,7 @@ export class Library {
         currentId=CASE WHEN currentId IN (SELECT value FROM json_each(?)) THEN NULL ELSE currentId END`)
         .run(JSON.stringify(data),list)
       db.prepare('UPDATE conversations SET selectedId=NULL WHERE id IN (SELECT value FROM json_each(?))').run(list)
-      for (const table of ['views','search_items','import_receipts','imported_nodes','attempts','messages','restricted_items']) {
+      for (const table of ['views','restricted_items','search_items','import_receipts','imported_nodes','attempts','messages']) {
         db.prepare('DELETE FROM '+table+' WHERE conversationId IN (SELECT value FROM json_each(?))').run(list)
       }
       db.prepare(`WITH targets AS (SELECT value FROM json_each(?))

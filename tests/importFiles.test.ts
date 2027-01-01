@@ -1,3 +1,4 @@
+import { downgradeMoves } from './helpers'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync,readFileSync,writeFileSync,symlinkSync,utimesSync } from 'node:fs'
@@ -56,6 +57,7 @@ test('Schema 16 upgrade preserves imported attachments and the project source wi
   const bindings=db.prepare('SELECT * FROM memory_bindings ORDER BY scope').all()
   const source=db.prepare('SELECT * FROM memory_connections WHERE owner=?').get(projectId)
   assert.ok(source)
+  downgradeMoves(db)
   db.exec(`DROP TABLE codex_projects; DROP INDEX import_text; ALTER TABLE import_history DROP COLUMN textImportId;
     ALTER TABLE import_history DROP COLUMN transferBlock; DROP TABLE import_operations; PRAGMA user_version=16`)
   const upgraded=reopen()

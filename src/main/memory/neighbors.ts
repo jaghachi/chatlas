@@ -65,6 +65,8 @@ export class MapReader {
         lease={...await settings.openMapReader(source.connection,guard),opened:Date.now()}
         this.leases.set(source,lease)
       }
+      guard()
+      check(lease.transport.connection.id===source.connection,'changed')
       const result=await run(lease)
       guard()
       if(result.keep){

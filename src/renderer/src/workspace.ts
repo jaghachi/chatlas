@@ -325,6 +325,7 @@ export function useWorkspace() {
     else if (dependent && active.navigation === nav.current) await open(active.id)
   }
 
+  const [libraryRevision,updateLibrary]=useState(0)
   const reload = useCallback(async (hub = false) => {
     const token = nav.current
     // Resolve filing before the first open, including profiles whose saved
@@ -332,6 +333,7 @@ export function useWorkspace() {
     const [list, data] = await Promise.all([api.list(undefined).then(unwrap), api.organizer(undefined).then(unwrap)])
     if (token !== nav.current) return
     setConversations(list.conversations)
+    updateLibrary(n=>n+1)
     setOrganizer(data)
     const id = current.current?.id ?? list.currentId
     // A newly attached hub editor starts without a personal selection. On a
@@ -517,7 +519,7 @@ export function useWorkspace() {
   function manageUsage() {
     api.manageUsage(undefined).then(unwrap).catch(report)
   }
-  return { host,setHost,connected,reload, editGraph, moveMessages, applyGraph, report, snapshot, conversations, catalog, issue, setIssue, manageUsage, prefs, override,
+  return { host,setHost,connected,libraryRevision,reload, editGraph, moveMessages, applyGraph, report, snapshot, conversations, catalog, issue, setIssue, manageUsage, prefs, override,
     organizer, organize, saving, allConversations, removed,
     saveCanvas: (canvas: typeof prefs.canvas) => { if (!save({ canvas })) setIssue('storage') },
     profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, retryConnections,

@@ -12,6 +12,7 @@ import { citation, memoryKind } from '../../core/library'
 import type { ExportOptions } from '../../core/archives'
 import type { View } from '../../core/contracts'
 import { validate } from '../ipc/validate'
+import { dependencies } from './memoryLineage'
 import { fingerprint, memoryRow } from './library'
 import { recordSources, requireAccess } from './policy'
 import type { SQLiteStore } from './index'
@@ -84,10 +85,15 @@ export function projectExport(store:SQLiteStore,options:ExportOptions) {
   for (const chat of chats) {
     requireAccess(db,{ projectId },chat)
     const { conversation,view,messages } = store.read(chat)
+    const derived=new Set(db.prepare('SELECT DISTINCT id FROM dependent_sources WHERE conversationId=?').all(chat).map(r=>r.id))
+    // Reading a dependency through a project grant cannot publish that
+    // dependency through a portable archive after the grant is revoked.
+    const portable=(id:string)=>!derived.has(id)||dependencies(db,[id]).every(d=>
+      d.project===projectId&&!d.personal&&!d.connection&&!d.hidden&&!d.state)
     const allowed = new Set<string>()
     const selected:PortableChat['messages'] = []
     for (const m of messages) {
-      if (m.restricted || m.status !== 'completed' || (m.parentId && !allowed.has(m.parentId))) { manifest.excluded++; continue }
+      if (m.restricted || !portable(m.id) || m.status !== 'completed' || (m.parentId && !allowed.has(m.parentId))) { manifest.excluded++; continue }
       allowed.add(m.id)
       reserve(Buffer.byteLength(m.text))
       if(options.materials)for(const f of m.results?.files??[])reserve(Math.ceil(f.size/3)*4)
@@ -137,7 +143,7 @@ export function projectExport(store:SQLiteStore,options:ExportOptions) {
     const graph = store.graphState(chat)
     const hidden = graph.hiddenMessages?.filter(id => allowed.has(id)).map(key)
     if (hidden?.length) row.hiddenMessages = hidden
-    const materials = graph.materials.filter(c => options.materials && !c.unavailable && !c.origin &&
+    const materials = graph.materials.filter(c => options.materials && !c.unavailable && !c.origin && !c.shared && portable(c.id) &&
       !c.debate && !['agent','reviewer','tool','debate'].includes(c.kind))
     manifest.excluded += graph.materials.length-materials.length
     for (const c of materials) allowed.add(c.id)
@@ -165,7 +171,7 @@ export function projectExport(store:SQLiteStore,options:ExportOptions) {
     if (options.memory) for (const entry of db.prepare(`SELECT * FROM memory WHERE conversationId=? AND projectId=? AND
       status='accepted' AND scope='project' AND id NOT IN (SELECT id FROM restricted_items) ORDER BY id`).iterate(chat,projectId)) {
       const m = memoryRow(entry)
-      if (m.sources.some(s => s.conversationId !== chat || !allowed.has(s.id))) { manifest.excluded++; continue }
+      if (!portable(m.id) || m.sources.some(s => s.conversationId !== chat || !allowed.has(s.id))) { manifest.excluded++; continue }
       row.memory.push({ id:key(m.id),revision:m.revision,text:visible(m.text),kind:m.kind,effectiveAt:m.effectiveAt,
         sources:m.sources.map(s => ({ ...s,conversationId:row.key,id:key(s.id) })) })
     }
