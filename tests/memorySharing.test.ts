@@ -156,6 +156,45 @@ test('Zero projects · Personal GBrain captures complete exchanges with role, pa
   assert.equal(again.preview!.summary.unchanged,2)
 })
 
+test('Saved records include automatic captures without changing the approved transfer or counting uncertain writes twice',async t=>{
+  const {id,apply,service,add,tick,store}=setup(t)
+  const remote=await simulatedMemory(t)
+  const personal=await remote.connect(service,'personal')
+  add(id,'Transferred history')
+  await apply({personal,capture:'complete'})
+  const status=()=>service.transfers(false)
+  assert.equal(status().saved.total,0)
+  assert.equal(status().headline,undefined)
+  const run=await service.history.analyze({...history,chats:[id]})
+  service.history.changeRuns([run.id],'start')
+  assert.equal(status().saved.pending,0)
+  assert.equal(status().headline?.pending,2)
+  await tick()
+  const batch=status().headline
+  assert.equal(batch?.accepted,2)
+  assert.equal(status().saved.automatic,0)
+  const fresh=store.create()
+  assert.equal(status().saved.total,2)
+  const turn=add(fresh,'A new conversation')
+  assert.deepEqual(status().saved,{total:2,messages:2,automatic:0,summaries:0,facts:0,pending:2,issues:0})
+  remote.state.drop='put_page'
+  await tick()
+  assert.equal(status().saved.total,3)
+  assert.equal(status().saved.pending,1)
+  await tick()
+  const before=remote.state.requests
+  assert.deepEqual(status().saved,{total:4,messages:4,automatic:2,summaries:0,facts:0,pending:0,issues:0})
+  assert.deepEqual(service.transfers(true).saved,status().saved)
+  assert.deepEqual(status().headline,batch)
+  assert.equal(remote.state.requests,before)
+  assert.equal(remote.calls.filter(c=>c.name==='put_page').length,4)
+  await service.admin({op:'withdraw',connection:personal,id:turn.answerId,confirmed:true})
+  await tick()
+  assert.equal(status().saved.total,3)
+  assert.equal(status().saved.automatic,1)
+  assert.deepEqual(status().headline,batch)
+})
+
 test('Scoped native multi-source recall and search exclude denied owners and never submit an empty filter',async t=>{
   const {project,apply,bind,id,link,turns,service,db}=setup(t)
   const server=await simulatedMemory(t,'home'),b=project('B'),c=project('C')
@@ -247,6 +286,11 @@ test('Unavailable peers report partial recall. Offline isolation, disabled captu
   const first=await turns.preview(request(chat))
   assert.deepEqual(first.recall?.included.map(e=>e.text),['Local fact'])
   assert.equal(first.recall?.unavailable?.length,1)
+  const settings=(await service.admin({op:'status'})).defaults
+  await service.admin({op:'defaults',settings:{...settings,review:'inline'},confirmed:true})
+  const partial=await turns.preview(request(chat))
+  assert.equal(partial.recall?.unavailable?.length,1)
+  assert.equal(partial.recall?.review,true)
   const counts=[home.state.requests,b.state.requests]
   await bind(id,{mode:'isolated'})
   a.state.offline=true

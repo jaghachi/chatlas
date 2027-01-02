@@ -219,7 +219,7 @@
 .preview-toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
 .preview-full { color: var(--muted); margin-left: auto; }
 .draft-preview > section {
-  margin: 6px 0 10px; max-height: min(28vh, 180px); overflow: auto; overscroll-behavior: contain;
+  position: relative; margin: 6px 0 10px; max-height: min(28vh, 180px); overflow: auto; overscroll-behavior: contain;
   padding: 0 12px; border: var(--line); border-radius: 12px; background: var(--faint);
   font-size: 13px; overflow-wrap: anywhere; user-select: text;
 }
@@ -227,9 +227,18 @@
 .draft-preview > section > * + * { border-top: var(--line); }
 .draft-preview > section strong { font-size: 12px; color: var(--accent); font-weight: 550; }
 .draft-preview p { color: var(--muted); font-size: 12px; }
-.draft-preview pre { font: inherit; white-space: pre-wrap; }
+.draft-preview pre, .draft-excerpt { font: inherit; white-space: pre-wrap; }
+.draft-preview summary { color: var(--accent); font-size: 12px; cursor: pointer; }
+.draft-preview details { margin-top: 4px; }
+.draft-preview [role=alert] { color: var(--danger); }
+.draft-recipients { line-height: 1.5; }
+.draft-preview > section:has(.draft-recipients) { max-height: min(32vh, 236px); }
+.draft-scroll:has(.draft-preview section:not([hidden])) .welcome :is(.branch-art, p) { display: none; }
 .draft-node[data-fixed=false]:has(.draft-preview section:not([hidden])) {
-  max-height: calc(var(--card-limit) + 208px + var(--runtime-height, 0px));
+  max-height: calc(var(--card-limit) + 264px + var(--runtime-height, 0px));
+}
+@container (width < 620px) {
+  .preview-bar:has(.context-stat, [role=status]) .preview-full span { display: none; }
 }
 @container (width < 475px) {
   .preview-bar { flex-wrap: wrap; gap: 4px; }

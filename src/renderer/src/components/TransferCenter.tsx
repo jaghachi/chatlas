@@ -6,7 +6,7 @@ import {BrainCircuit,ChevronRight} from 'lucide-react'
 import {issues} from '../../../core/contracts'
 import {publicIssue} from '../../../core/errors'
 import {checkedSources,type ImportReview} from '../../../core/importMemory'
-import {accepted,acceptedLabel,transferProgress,type MoveLeg,type TransferAction,type TransferBatch,type TransferProgress,type TransferRun} from '../../../core/transfers'
+import {accepted,acceptedLabel,transferProgress,type MoveLeg,type SavedRecords,type TransferAction,type TransferBatch,type TransferProgress,type TransferRun} from '../../../core/transfers'
 import {unwrap} from '../workspace'
 import type {LibraryPanel} from './useLibrary'
 import {MemorySettings,type MemoryTarget} from './MemorySettings'
@@ -15,6 +15,10 @@ import './TransferCenter.css'
 type Props={library:LibraryPanel}
 const number=(n:number)=>n.toLocaleString()
 const progressText=(p:TransferProgress)=>p.label+' · '+acceptedLabel(p)
+const savedLabel=(s:SavedRecords)=>number(s.total)+' saved'
+function activityLabel(s:SavedRecords){
+  return [s.pending&&number(s.pending)+' pending',s.issues&&number(s.issues)+(s.issues===1?' issue':' issues')].filter(Boolean).join(' · ')
+}
 function importDetail(review:ImportReview){
   const errors=review.destinations.filter(d=>d.issue).length
   const setup=review.setup
@@ -46,9 +50,15 @@ function indicatorContent(library:LibraryPanel,review:ImportReview|null){
       counts:number(d.complete)+' of '+number(d.total)+' delivered · '+number(r.complete)+' of '+number(r.total)+' removed',
       open:()=>library.open('Transfers')}
   }
-  if(!p&&!status?.reviews.length&&!error)return
   const open=()=>library.open('Transfers')
+  if(!status&&!error)return
+  if(!error&&status&&!p&&!status.reviews.length){
+    const {saved}=status
+    if(!saved.total&&!saved.pending&&!saved.issues&&!library.info?.activeMemory?.capture)return
+    return {kind:'',open}
+  }
   if(error||!p)return {kind:'transfer',label:error?'Status unavailable':'Review import',open}
+  if(!p.unresolved)return {kind:'',open}
   const problems=p.failed+p.conflict
   const counts=acceptedLabel(p)+(problems?' · '+number(problems)+(problems===1?' issue':' issues'):'')
   return {kind:'transfer',label:p.label,counts,progress:p,open}
@@ -58,9 +68,17 @@ export function TransferIndicator({library,review}:Props&{review:ImportReview|nu
   const content=indicatorContent(library,review)
   if(!content)return null
   const {kind,label,counts,progress,open}=content
-  const title=['GBrain '+kind,label,counts].filter(Boolean).join(' · ')
+  const {status,error}=library.transfers
+  const saved=!error&&status?.saved
+  const activity=saved&&activityLabel(saved)
+  const automatic=saved&&!kind&&!activity&&saved.automatic>0&&number(saved.automatic)+' captured automatically'
+  const title=[kind?'GBrain '+kind:'GBrain',saved&&savedLabel(saved),activity,automatic,label,counts].filter(Boolean).join(' · ')
   return <button className="canvas-transfer" aria-label={title} title={title} onClick={open}>
-    <BrainCircuit/><strong>GBrain <span>{kind}</span></strong><span>{label}</span>
+    <BrainCircuit/><strong>GBrain{kind&&<> <span>{kind}</span></>}</strong>
+    {saved&&<b className="saved-total" aria-live="polite" aria-atomic="true">{savedLabel(saved)}</b>}
+    {activity&&<span className="save-activity" data-issue={!!saved&&saved.issues>0}>{activity}</span>}
+    {automatic&&<small>{automatic}</small>}
+    {label&&<span>{label}</span>}
     {progress&&<>
       <progress aria-label="Accepted by GBrain" max={progress.total||1} value={progress.accepted}/>
       <b>{progress.percent}%</b>
@@ -68,6 +86,18 @@ export function TransferIndicator({library,review}:Props&{review:ImportReview|nu
     {counts&&<small>{counts}</small>}
     <ChevronRight/>
   </button>
+}
+
+function SavedTotals({saved:s}:{saved:SavedRecords}){
+  const activity=activityLabel(s)
+  return <section className="saved-totals" aria-label="Saved in GBrain">
+    <details>
+      <summary><strong>{savedLabel(s)}</strong> across this workspace · {number(s.automatic)} captured automatically</summary>
+      <p>{number(s.messages)} {s.messages===1?'message':'messages'} · {number(s.summaries)} {s.summaries===1?'summary':'summaries'} · {number(s.facts)} {s.facts===1?'fact':'facts'}</p>
+      <p>Each eligible prompt and reply counts separately once GBrain accepts it. The saved total counts active Chatlas records. Transfer history keeps the original totals, including records later withdrawn.</p>
+    </details>
+    {activity&&<p role="status">Outside transfers · {activity}. Check Settings → Memory → Transfer → Workspace activity.</p>}
+  </section>
 }
 
 const batchTitle=(b:TransferBatch)=>b.origin+' · '+(b.runs.length===1?b.runs[0]!.name:number(b.runs.length)+' destinations')
@@ -184,6 +214,7 @@ export function TransferCenter({library:l}:Props){
     <div className="import-heading"><h2><BrainCircuit/>GBrain transfers</h2><button onClick={refresh}>Refresh</button></div>
     {(message||error)&&<p role="alert">{message||error}</p>}
     {status&&<>
+      <SavedTotals saved={status.saved}/>
       {status.moves&&<section className="import-section" aria-label="Project moves">
         <h3>Project moves</h3>
         {status.moves.groups.map((group,i)=><div className="transfer-project" key={i}>
@@ -206,7 +237,7 @@ export function TransferCenter({library:l}:Props){
       </section>}
       {status.headline&&multiple&&<section className="import-section">
         <h3>All ongoing transfers ({number(active.length)})</h3><TransferTotals progress={status.headline}/></section>}
-      {!status.moves&&!status.headline&&<p>Nothing approved for transfer yet. Linking a source keeps your messages local until you approve a preview.</p>}
+      {!status.moves&&!status.headline&&<p>No history transfers yet. Automatic capture saves eligible new messages separately.</p>}
       {!multiple&&batches[0]&&<BatchDetails key={batches[0].id} batch={batches[0]} change={change} busy={busy} configure={configure}/>}
       {missing}
       {status.reviews.filter(r=>r.errors>0).map(r=><div key={r.operation} className="import-next">

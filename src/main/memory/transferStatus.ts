@@ -3,7 +3,7 @@ import type { TransferOmission } from '../../core/memory'
 import type { Issue } from '../../core/contracts'
 import { unassigned } from '../../core/library'
 import { policyModel } from '../../core/memoryPolicy'
-import { transferProgress,type MoveLeg,type MoveProgress,type TransferBatch,type TransferRun,type TransferStatus } from '../../core/transfers'
+import { transferProgress,type MoveLeg,type MoveProgress,type SavedRecords,type TransferBatch,type TransferRun,type TransferStatus } from '../../core/transfers'
 import { memoryConfig } from '../storage/memoryScope'
 import { hasAcceptedMessage } from '../storage/memorySync'
 import type { MemorySettingsStore } from './settings'
@@ -45,6 +45,27 @@ function moveStatus(db:DatabaseSync,settings:MemorySettingsStore,details:boolean
   return result
 }
 
+// A receipt replaces the projection for an updated record. Counting jobs
+// would also count old revisions, withdrawn copies and completed move legs.
+function savedRecords(db:DatabaseSync):SavedRecords {
+  const saved:SavedRecords={total:0,messages:0,summaries:0,facts:0,automatic:0,pending:0,issues:0}
+  for(const row of db.prepare(`SELECT kind,json_extract(metadata,'$.automatic') automatic,count(*) n
+    FROM memory_projections WHERE state='active' AND owned=1 GROUP BY kind,automatic`).all()){
+    const n=Number(row.n)
+    saved.total+=n
+    saved[row.kind==='message'?'messages':row.kind==='summary'?'summaries':'facts']+=n
+    if(row.automatic)saved.automatic+=n
+  }
+  // Imports, project moves and removals have separate progress indicators.
+  for(const row of db.prepare(`SELECT state,count(*) n FROM memory_sync_jobs WHERE run IS NULL
+    AND kind IN ('message','summary','manual','memory')
+    AND state IN ('pending','writing','verify','failed','conflict','review') GROUP BY state`).all()){
+    if(row.state==='pending'||row.state==='writing'||row.state==='verify')saved.pending+=Number(row.n)
+    else saved.issues+=Number(row.n)
+  }
+  return saved
+}
+
 // No network or credential reads. Do not derive membership from timestamps,
 // the currently selected conversation or the Settings history window.
 export function transferStatus(db:DatabaseSync,settings:MemorySettingsStore,details:boolean):TransferStatus {
@@ -62,7 +83,7 @@ export function transferStatus(db:DatabaseSync,settings:MemorySettingsStore,deta
       return {operation:String(r.id),updatedAt:Number(r.updatedAt),catchUp:!!r.catchUp,errors:errors.length,
         attention:details?errors.map(p=>({name:String(p.name),issue:p.issue as Issue})):[]}
     })
-  const result:TransferStatus={projects:{},batches:[],reviews,
+  const result:TransferStatus={projects:{},batches:[],reviews,saved:savedRecords(db),
     hasImports:!!db.prepare("SELECT 1 FROM import_history LIMIT 1").get()}
   const moves=moveStatus(db,settings,details,model)
   if(moves)result.moves=moves

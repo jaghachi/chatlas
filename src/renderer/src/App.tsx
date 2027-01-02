@@ -8,9 +8,9 @@ import { AgentsDialog } from './components/AgentsDialog'
 import { useTools,ToolButton,ActivityContext } from './components/ToolActivity'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { ArrowLeft, ArrowRight, GitFork, History, Layers, PanelLeft, Plus, Workflow, Settings as SettingsIcon } from 'lucide-react'
-import { isOpen, type Message, type Preview, type TurnRequest, issues } from '../../core/contracts'
+import { isOpen, type Message, type TurnRequest, issues } from '../../core/contracts'
 import { ancestry } from '../../core/conversations'
-import { useWorkspace } from './workspace'
+import { useWorkspace, type PreparedPreview } from './workspace'
 import type { ExternalPin, RecallOptions } from '../../core/library'
 import { refOf, type CardRevision } from '../../core/graph'
 import { usePendingImport } from './components/ImportReview'
@@ -201,8 +201,8 @@ function App() {
     })
   }
 
-  async function send(turn: TurnRequest, mode: 'preview' | 'send', reviewed?: Preview) {
-    const accepted = await submit(turn, mode, reviewed)
+  async function send(turn: TurnRequest, mode: 'preview' | 'send', prepared?: PreparedPreview) {
+    const accepted = await submit(turn, mode, prepared)
     if(accepted)runs.preferences.used(turn)
     if(accepted && turn.placement) canvas.drafts.started(turn.placement.id,accepted.answerId)
     else if (accepted && turn.runtime && turn.action!=='answer') {
@@ -291,10 +291,11 @@ function App() {
       </header>
       <FloatingEnvironment value={{org,send,openSettings:()=>showSettings('Connections')}}>
       <DraftContent value={<Composer unresolved={canvas.main.unresolved} recallActive={automatic ? project?.revision : undefined} org={org} input={input} workspace={workspace} request={request} retry={!!retry}
+        memory={memory} memoryVersion={library.version}
         budget={inspection?.ok ? inspection.value : undefined} budgetIssue={budgetIssue}
         openSettings={() => showSettings('Connections')}
         setText={text => editing ? setDrafts(previous => ({ ...previous, [key]: text })) : canvas.drafts.changeEntry(draftId,{text})}
-        cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={(mode,turn) => void send(turn, mode)}>
+        cancelEdit={() => { dismissDraft(key); selection.change(null) }} submit={send}>
         <DraftBody key={scope} messages={snapshot.messages} selection={selection} parent={parent}
           action={action} instructions={!!tuning.instructions}/>
         <Attachments canvas={canvas} draft={canvas.main}/>
@@ -350,7 +351,7 @@ function App() {
         void send({ ...preview.request,recall:options },'preview')
       }}
       close={closePreview} update={workspace.updatePreview}
-      disabled={!!snapshot.live || working} send={() => void send(preview.request, 'send', preview.data)}/>}
+      disabled={!!snapshot.live || working} send={() => void send(preview.request, 'send', {from:'dialog',data:preview.data})}/>}
     {library.map && <MemoryMap key={id + '/' + library.active + '/' + library.version}
       library={library} view={library.map} snapshot={snapshot} preview={preview?.data} pins={pins} pin={pin}
       request={mainRun.request ?? agents.estimate} projectOnly={!mainRun.enabled && agents.active?.identity.memory==='project'}

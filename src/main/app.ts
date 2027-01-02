@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, safeStorage, screen, shell } from 'electron'
 import { mkdirSync } from 'node:fs'
 import { join,sep } from 'node:path'
 import { fileURLToPath,pathToFileURL } from 'node:url'
@@ -16,6 +16,7 @@ import { installBridge,standalone } from './ipc'
 import { Vault } from './credentials/vault'
 import { services } from './services'
 import { Lease,loadState } from './workspace'
+import { rememberWindow, restoreWindow } from './windowState'
 
 const renderer = join(__dirname, '../renderer')
 function localDevURL() {
@@ -137,8 +138,9 @@ export function runDesktop(provider: Provider) {
         undefined,new OllamaWeb(store,vault),browser)
       turns=new Turns(store,servicesHere.connections,change=>publish('change',change),servicesHere.gateway,codex,router)
     }
+    const { bounds, maximized } = restoreWindow(root, screen.getPrimaryDisplay().workArea, screen.getAllDisplays().map(d => d.workArea))
     window = new BrowserWindow({
-      width: 1440, height: 920, minWidth: 840, minHeight: 580,
+      ...bounds, show: !maximized,
       title: 'Chatlas', backgroundColor: '#f7f8f8', autoHideMenuBar: true,
       ...(process.platform === 'linux' && { icon }),
       webPreferences: {
@@ -148,6 +150,11 @@ export function runDesktop(provider: Provider) {
         webSecurity: true, allowRunningInsecureContent: false
       }
     })
+    rememberWindow(window, root)
+    if (maximized) {
+      window.maximize()
+      window.show()
+    }
     window.on('closed', () => { window = null })
     protectWindow(window, dev)
     if (attached) installBridge(window,url,attached)

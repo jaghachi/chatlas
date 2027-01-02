@@ -26,7 +26,7 @@ export const initialPolicy:WorkspacePolicy={personal:null,server:null,global:'pe
   globalSources:[],projectSources:[],shareGlobal:false,shareProjects:false,sharePersonal:false,
   future:true,members:[],capture:'off',summaries:false}
 export const memoryDefaults=z.strictObject({
-  provider,automatic:z.boolean(),query:z.enum(['prompt','recent','manual']),review:z.enum(['always','changes']),
+  provider,automatic:z.boolean(),query:z.enum(['prompt','recent','manual']),review:z.enum(['always','changes','inline']),
   policy:workspacePolicy.optional()
 })
 export type MemoryDefaults=z.infer<typeof memoryDefaults>

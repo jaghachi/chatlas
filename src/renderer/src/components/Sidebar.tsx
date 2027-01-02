@@ -24,13 +24,13 @@ export function useSidebarVisibility() {
     return window.innerWidth >= 1100
   })
 
-  function toggleSidebar() {
-    const next = !sidebar
-    setSidebar(next)
-    try { localStorage.setItem(openKey, String(next)) }
+  // Also remember the initial choice. Resizing a wide window before closing
+  // it shouldn't silently hide the sidebar on the next launch.
+  useLayoutEffect(() => {
+    try { localStorage.setItem(openKey, String(sidebar)) }
     catch { /* Keep the current view if storage is unavailable. */ }
-  }
-  return { sidebar, toggleSidebar }
+  }, [sidebar])
+  return { sidebar, toggleSidebar: () => setSidebar(open => !open) }
 }
 
 function savedWidth() {

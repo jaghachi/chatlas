@@ -8,6 +8,8 @@ import { usePreferences } from './preferences'
 import { filing } from './organization'
 import { modelStatus, needsModelCheck } from './modelConnections'
 
+export type PreparedPreview = { from: 'inline' | 'dialog'; data: Preview }
+
 export function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new Fault(result.issue)
   return result.value
@@ -326,6 +328,7 @@ export function useWorkspace() {
   }
 
   const [libraryRevision,updateLibrary]=useState(0)
+  const [captureRevision,updateCapture]=useState(0)
   const reload = useCallback(async (hub = false) => {
     const token = nav.current
     // Resolve filing before the first open, including profiles whose saved
@@ -364,6 +367,9 @@ export function useWorkspace() {
     const cleanup = api.subscribe(change => {
       latest.current.set(change.conversationId, change)
       setSnapshot(previous => previous ? applyChange(previous, change) : null)
+      // Capture is queued in the final save transaction, even if the user
+      // switched conversations before the reply finished.
+      if (change.status === 'completed' && !change.saveFailed) updateCapture(n => n + 1)
       if (change.invalidated && change.failure) {
         const id = change.invalidated
         const issue = change.failure
@@ -424,7 +430,7 @@ export function useWorkspace() {
     })
   }, [open, report])
 
-  const submit = useCallback(async (request: TurnRequest, mode: 'preview' | 'send', reviewed?: Preview) => {
+  const submit = useCallback(async (request: TurnRequest, mode: 'preview' | 'send', prepared?: PreparedPreview) => {
     if (lock.current || !connected) return false
     const token = nav.current
     const revision = selectionRevision.current
@@ -434,7 +440,10 @@ export function useWorkspace() {
     setIssue(null)
     setPreview(null)
     try {
-      const data = reviewed ?? unwrap(await api.preview(request))
+      // Reading an inline preview freezes the selected inputs. Only a Send
+      // from the full review grants any separate confirmation it requires.
+      const reviewed = prepared?.from === 'dialog'
+      const data = prepared?.data ?? unwrap(await api.preview(request))
       // Browsing during a slow metadata lookup invalidates the pending preview.
       // Once start has been requested the coordinator owns the exact target.
       const remote = !isLocal(data.route.profile)
@@ -519,7 +528,7 @@ export function useWorkspace() {
   function manageUsage() {
     api.manageUsage(undefined).then(unwrap).catch(report)
   }
-  return { host,setHost,connected,libraryRevision,reload, editGraph, moveMessages, applyGraph, report, snapshot, conversations, catalog, issue, setIssue, manageUsage, prefs, override,
+  return { host,setHost,connected,libraryRevision,captureRevision,reload, editGraph, moveMessages, applyGraph, report, snapshot, conversations, catalog, issue, setIssue, manageUsage, prefs, override,
     organizer, organize, saving, allConversations, removed,
     saveCanvas: (canvas: typeof prefs.canvas) => { if (!save({ canvas })) setIssue('storage') },
     profiles, profile, profileId, chooseConnection: changeProvider, loadProfiles, catalogs, retryConnections,

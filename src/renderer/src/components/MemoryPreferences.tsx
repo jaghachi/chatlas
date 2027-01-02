@@ -108,10 +108,12 @@ export function Defaults({config,admin,busy,connections}:MemoryProps & {connecti
           <option value="recent">Prompt and eligible recent context</option>
           <option value="manual">Only explicit searches and selections</option>
         </select></label>
-      <label>Review retrieved evidence before model dispatch
+      <label>Review GBrain evidence before sending
         <select value={d.review} onChange={e=>set({...d,review:e.target.value as MemoryDefaults['review']})}>
+          <option value="inline">Inline preview · send directly</option>
           <option value="always">Every time</option><option value="changes">New disclosures or changed permissions</option>
         </select></label>
+      {d.review==='inline'&&<p>Send or Enter shares matching GBrain excerpts with the selected model, including new excerpts and cloud connections. Use Preview above the message box to read them first. Typing stays local.</p>}
       <p>Source checks can send identifiers and excerpts to the same server. {notice}</p>
     </div></details>
     <div className="mp-note"><strong>{unsaved?'After applying':'Current access'} · {globalCount} Global {globalCount===1?'source':'sources'}</strong>

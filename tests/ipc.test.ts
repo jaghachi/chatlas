@@ -117,7 +117,13 @@ test('IPC rejects forged IDs, origins, malformed views, extra fields, raw SQL an
   assert.throws(() => validate('start', valid), Fault)
   assert.throws(() => validate('cancel', { conversationId: id }), Fault)
   assert.throws(() => validate('profiles', { request: 'token' }), Fault)
-  for (const viewport of [{ x: Infinity, y: 0, zoom: 1 }, { x: 0, y: 1, zoom: -1 }]) {
+  const camera = { x: 12, y: -8, zoom: .85 }
+  for (const viewport of [camera, { ...camera, canvas: { width: 656, height: 782 } }]) {
+    validate('saveView', { conversationId: id, view: { ...view, viewport } })
+  }
+  for (const viewport of [{ x: Infinity, y: 0, zoom: 1 }, { x: 0, y: 1, zoom: -1 },
+    ...[null, { width: 0, height: 500 }, { width: 50, height: Infinity }, { width: 300 },
+      { width: 300, height: 100, extra: true }].map(canvas => ({ ...camera, canvas }))]) {
     assert.throws(() => validate('saveView', { conversationId: id, view: { collapsed: [], positions: {}, viewport } }), Fault)
   }
 })

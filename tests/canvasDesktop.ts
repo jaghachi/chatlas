@@ -122,6 +122,7 @@ async function drag(page: Page, locator: Locator, dx: number, dy: number, branch
 
 test('the conversation sidebar remembers its visibility across reloads and restarts', async t => {
   const dir = temporaryProfile(t)
+  writeFileSync(join(dir, 'window-state.json'), JSON.stringify({ x: 10, y: 10, width: 900, height: 740, maximized: false }))
   async function checkSidebar(page: Page, open: boolean) {
     assert.equal(await button(page, 'Toggle conversations').getAttribute('aria-expanded'), String(open))
     assert.equal(await page.getByRole('complementary', { name: 'Conversations' }).isVisible(), open)
@@ -129,7 +130,7 @@ test('the conversation sidebar remembers its visibility across reloads and resta
 
   const { page, close } = await desktop(dir)
   try {
-    await page.setViewportSize({ width: 900, height: 740 })
+    await checkSidebar(page, false)
     await page.reload()
     await checkSidebar(page, false)
     await button(page, 'Toggle conversations').click()
@@ -149,6 +150,140 @@ test('the conversation sidebar remembers its visibility across reloads and resta
   const reopened = await desktop(dir)
   try { await checkSidebar(reopened.page, false) }
   finally { await reopened.close() }
+})
+
+test('the desktop restores the last normal window size and maximized state across launches', async t => {
+  await stub(t)
+  const dir = temporaryProfile(t)
+  const first = await desktop(dir)
+  let size: number[]
+  try {
+    size = await first.app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]!
+      window.setSize(1080, 786)
+      return window.getSize()
+    })
+    assert.deepEqual(size, [1080, 786])
+  } finally { await first.close() }
+  const second = await desktop(dir)
+  try {
+    assert.deepEqual(await second.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize()), size)
+    assert.equal(await button(second.page, 'Toggle conversations').getAttribute('aria-expanded'), 'true')
+    await second.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.maximize())
+    await frame(second.page)
+    // Some Linux test displays run without a window manager.
+    if (!await second.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isMaximized())) {
+      t.diagnostic('This display did not maximize the window')
+      return
+    }
+  } finally { await second.close() }
+  const third = await desktop(dir)
+  try {
+    assert.ok(await third.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isMaximized()))
+    await third.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.minimize())
+    await t.waitFor(async () => assert.ok(await third.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isMinimized())))
+  } finally { await third.close() }
+  const fourth = await desktop(dir)
+  try {
+    assert.ok(await fourth.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isMaximized()))
+    await fourth.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.unmaximize())
+    await t.waitFor(async () => assert.deepEqual(
+      await fourth.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize()), size))
+  } finally { await fourth.close() }
+})
+
+test('a restored chat stays centered beside a wide sidebar and preserves deliberate pan and zoom', async t => {
+  const dir = temporaryProfile(t)
+  await stub(t)
+  const store = new SQLiteStore(join(dir, 'chatvas.sqlite'))
+  try {
+    const id = store.create()
+    let parentId: string | null = null
+    for (const [text, answer] of [
+      ['Plan a courtyard garden', 'Plant rosemary and lavender on the sunny side.'],
+      ['Where should the bench go?', 'Place it against the west wall, facing the garden.']
+    ] as const) {
+      const attempt = pending(id)
+      store.commit({ attempt, selectionAtStart: parentId, newPrompt: { parentId, text } })
+      store.save({ ...attempt, status: 'completed', text: answer })
+      parentId = attempt.answerId
+    }
+    store.select(id, parentId)
+    // A pre-resize view centered on the full 1080px window with the sidebar closed.
+    store.saveView(id, { positions: {}, collapsed: [], viewport: { x: 268, y: -974, zoom: 1 } })
+  } finally { store.close() }
+
+  const { app, page, close } = await desktop(dir)
+  const graph = page.locator('.graph')
+  const draft = page.locator('.draft-node')
+  const toggle = button(page, 'Toggle conversations')
+  async function checkChat() {
+    await draft.waitFor()
+    await frame(page)
+    const pane = await rect(graph)
+    for (const card of [article(page, 4), draft]) {
+      const box = await rect(card)
+      near(box.x + box.width / 2, pane.x + pane.width / 2, 'center in visible canvas')
+      assert.ok(box.x >= pane.x && box.x + box.width <= pane.x + pane.width)
+    }
+    const box = await rect(draft)
+    assert.ok(box.y >= pane.y && box.y + box.height <= (await rect(page.locator('.canvas-tools'))).y)
+    const map = await rect(page.locator('.canvas-map'))
+    assert.ok(box.y + box.height <= map.y || box.x > map.x + map.width)
+  }
+  try {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1080, 884))
+    await page.waitForFunction(() => window.innerWidth === 1080)
+    await page.evaluate(() => {
+      localStorage.setItem('chatlas.sidebarOpen', 'true')
+      localStorage.setItem('chatlas.sidebarWidth', '424')
+    })
+    await page.reload()
+    await page.getByRole('separator', { name: 'Resize sidebar' }).waitFor()
+    near((await rect(graph)).width, 656, 'available canvas width')
+    await checkChat()
+    await toggle.click()
+    await checkChat()
+    await toggle.click()
+    await checkChat()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(840, 640))
+    await page.waitForFunction(() => window.innerWidth <= 840)
+    await checkChat()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(1080, 884))
+    await page.waitForFunction(() => window.innerWidth === 1080)
+    await checkChat()
+    await page.reload()
+    await checkChat()
+
+    await button(page, 'Zoom out').click()
+    await frame(page)
+    const pane = await rect(graph)
+    const before = await camera(page)
+    await page.mouse.move(pane.x + 12, pane.y + 36)
+    await page.mouse.down({ button: 'right' })
+    await page.mouse.move(pane.x + 86, pane.y + 50, { steps: 5 })
+    await page.mouse.up({ button: 'right' })
+    await frame(page)
+    const moved = await camera(page)
+    near(moved.x - before.x, 74, 'manual pan')
+    assert.ok(moved.zoom < 1)
+    await page.reload()
+    await draft.waitFor()
+    await frame(page)
+    assert.deepEqual(await camera(page), moved)
+    await toggle.click()
+    await frame(page)
+    const wider = await camera(page)
+    near(wider.x - moved.x, ((await rect(graph)).width - pane.width) / 2, 'preserve center on resize')
+    assert.equal(wider.zoom, moved.zoom)
+    await page.reload()
+    await draft.waitFor()
+    await frame(page)
+    assert.deepEqual(await camera(page), wider)
+    await toggle.click()
+    await frame(page)
+    assert.deepEqual(await camera(page), moved)
+  } finally { await close() }
 })
 
 test('the conversation sidebar resizes by drag and keyboard and keeps its width after toggling and reloading', async t => {

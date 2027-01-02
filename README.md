@@ -144,6 +144,8 @@ For an interactive page, open **Browser panel → Use on this node**. A guest se
 
 ## Organize and import conversations
 
+Chatlas remembers the window size and maximized state on this device. The chat centers in the space available beside the sidebar. After you pan or zoom, resizing keeps the same point in the center of the canvas.
+
 Use **Toggle conversations** to open or close the sidebar. Drag its right edge to resize it. Chatlas remembers the width and whether you left the sidebar open or closed on this device. Double-click the divider to restore automatic sizing. With the divider focused, use the left and right arrow keys to resize or press Enter to reset.
 
 Click a project in the sidebar to expand or collapse it. You can keep several projects open while you work in one chat. Select a chat to open it, or click **+** beside a project to start a conversation there. When a [GBrain import review](docs/chatlas/imports/README.md#optional-gbrain-transfer) is pending, select a project's status icon to review its source or transfer. You can open local chats even if setup failed.
@@ -182,7 +184,9 @@ Projects control recall and sharing. Unassigned starts private. Use Memory to pr
 
 **Settings → Memory** is independent of model selection. Chatlas Native is the default and works offline. Save sources in **Settings → Connections → GBrain**. In **Memory → Preferences**, choose GBrain and select a Personal connection for Global conversations and a dedicated connection for each named project. **Preferences** controls workspace sharing, per-project isolation and opt-in capture of prompts or complete exchanges. **Memory Map** edits directed permissions. **Transfer** previews historical uploads by destination. Connecting never uploads history. [Set up GBrain and optional automatic provisioning](docs/chatlas/MEMORY.md).
 
-For imported chats, choose **Automatic preparation** or **Guided setup**. Linking a project gives it a destination. Review eligible messages across completed branches and choose **Start transfer** once for the ready projects. For an earlier import, choose **Data → Transfers → Transfer missing messages**. Follow accepted counts at the bottom of the canvas. The [transfer guide](docs/chatlas/MEMORY.md#follow-an-approved-transfer) explains indexing and the optional search check.
+For imported chats, choose **Automatic preparation** or **Guided setup**. Linking a project gives it a destination. Review eligible messages across completed branches and choose **Start transfer** once for the ready projects. For an earlier import, choose **Data → Transfers → Transfer missing messages**. The [transfer guide](docs/chatlas/MEMORY.md#follow-an-approved-transfer) explains indexing and the optional search check.
+
+The **GBrain** bar below the canvas shows how many active records Chatlas has saved across the workspace. With **Complete exchanges** enabled, an eligible prompt and reply add two records once GBrain accepts both. Opening an empty chat adds none. Click the bar to see the breakdown and the separate totals for approved transfers.
 
 Open **Settings → Data → Memories** to browse completed transfers in the current project. Choose another project, **All my projects** or an import folder without moving the active chat. **Everything** searches conversation titles, accepted message text and available saved facts. A transfer can be complete even when **Active facts** is empty.
 
@@ -245,7 +249,9 @@ The highlighted path determines where a reply goes. The checkboxes determine whi
 
 ### Manage context as a conversation grows
 
-Expand **Preview** in any chat node or floating prompt to see the planned messages in order as you type. It uses the local context estimate, including quick excerpts and saved AI summaries. External memory retrieval waits for **Full preview** or a send.
+Expand **Preview** above the text box to see the planned messages in order, including quick excerpts and saved AI summaries. With GBrain recall enabled, opening **Preview** on a filled draft also loads matching excerpts. Editing clears the matches and keeps typing local. Select **Load memory** to check the updated draft. **Full preview** lets you pin or exclude evidence.
+
+To send without a GBrain confirmation each time, choose **Settings → Memory → Preferences → Query and evidence review → Inline preview · send directly** and **Apply defaults**. **Send** and Enter share matching excerpts with the selected model, including cloud connections. You can check the inline preview first or send directly. Separate approvals for AI summaries, restricted sharing and tool services still apply.
 
 The meter above the text box updates as you type or change the model, window, reply limit or selected history. Hover for instructions, history, selected context, draft, formatting, provider input limits and reply allowance. Chatlas reuses the provider’s token count for matching history when available. The rest uses UTF-8 bytes plus formatting and safety margins, so it can exceed the provider's count. With **Provider default**, Chatlas reserves reply space for planning and leaves the output parameter unset.
 

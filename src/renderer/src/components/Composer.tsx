@@ -9,8 +9,10 @@ import { AlertCircle, ArrowUp, Check, ChevronDown, Cpu, KeyRound, LoaderCircle, 
 import { isLocal, issues, type ContextBudget, type Issue, type TurnRequest } from '../../../core/contracts'
 import { DraftPreview } from './DraftPreview'
 import { useDraftPlan } from './useDraftPlan'
+import { useInlinePreview } from './useInlinePreview'
 import { ContextSummaries } from './ContextPicker'
-import type { Workspace } from '../workspace'
+import type { ActiveMemory } from '../../../core/memory'
+import type { PreparedPreview, Workspace } from '../workspace'
 import { Controls } from './Controls'
 import type { Organization } from '../organization'
 import { ConnectionsDialog, type SettingsPage } from './ConnectionsDialog'
@@ -23,6 +25,8 @@ interface Props {
   children: ReactNode
   unresolved?:boolean
   recallActive?:number
+  memory?:ActiveMemory
+  memoryVersion?:string
   org: Organization
   workspace: Workspace
   input: RefObject<HTMLTextAreaElement | null>
@@ -33,18 +37,15 @@ interface Props {
   cancelEdit: () => void
   retry: boolean
   openSettings: () => void
-  submit: (mode: 'preview' | 'send',turn:TurnRequest) => void
+  submit: (turn:TurnRequest, mode:'preview'|'send', prepared?:PreparedPreview) => void
 }
 
-export default function Composer({ children, unresolved, recallActive, org, workspace, input, request, budget, budgetIssue, setText, cancelEdit, retry, submit:dispatch, openSettings }: Props) {
+export default function Composer({ children, unresolved, recallActive, memory, memoryVersion, org, workspace, input, request, budget, budgetIssue, setText, cancelEdit, retry, submit:dispatch, openSettings }: Props) {
   const { issue,control,setIssue,working,profiles,chooseConnection }=workspace
   const agents=useContext(AgentContext)
   const run=useContext(RunContext)!.forPrompt(request)
   const native=run.enabled
-  const submit=(mode:'preview'|'send')=>{
-    if(!native)dispatch(mode,run.scoped.request)
-    else if(run.request)dispatch(mode,run.request)
-  }
+  const turn=native?run.request:run.scoped.request
   const { profileId,model }=request
   const profile=profiles.find(p=>p.id===profileId)
   const catalog=workspace.catalogs[profileId]
@@ -73,7 +74,6 @@ export default function Composer({ children, unresolved, recallActive, org, work
   // explain its status. Never send unresolved input or serialize a blank quote.
   const previewBlocked = commands.active || fileOnly || !workspace.connected || missing || working || !!live || (!answering && !request.text.trim()) ||
     request.draftSources?.some(source=>!source.text.trim())
-  const blocked = unresolved || previewBlocked
   const unavailable = catalog && model && !catalog.models.includes(model)
   const access = profile ? credentialIssue(profile, hub) : hub ? 'hubLocked' : plan ? 'signIn' : 'profile'
   const notice = native ? issue : !workspace.connected ? 'hubUnavailable' : access === 'hubLocked' ? access :
@@ -86,6 +86,14 @@ export default function Composer({ children, unresolved, recallActive, org, work
   const estimate = run.request ?? agents?.estimate ?? request
   const allowance = native ? run.budget : budget
   const draft = useDraftPlan(workspace.snapshot, estimate, missing ? undefined : allowance, workspace.savedSummaries)
+  const projectOnly = !native && agents?.active?.identity.memory==='project'
+  const external = memory?.provider==='gbrain' && (memory.automatic || estimate.recall?.external?.length) &&
+    !estimate.recall?.disabled && !estimate.recall?.skipExternal && !(projectOnly && memory.global)
+  const inline = useInlinePreview(workspace, external && !previewBlocked && !unresolved ? turn : undefined, memoryVersion)
+  const blocked = unresolved || previewBlocked || inline.loading
+  const submit=(mode:'preview'|'send')=>{
+    if(turn && !inline.loading)dispatch(turn,mode,inline.take())
+  }
   const composer = <div className="composer-area">
     {hub && <div className="hub-host" role="status"><Server size={14}/>{workspace.connected ? 'Running on '+workspace.host?.label : 'Hub disconnected · draft kept on this device'}</div>}
     {unresolved && <div className="notice" role="alert">Unresolved input · Fill the linked prompt or update or detach the unavailable source.</div>}
@@ -113,9 +121,9 @@ export default function Composer({ children, unresolved, recallActive, org, work
     {!native && studio && catalog?.studio && <StudioSwitch workspace={workspace} catalog={catalog} model={model}/>}
     {workspace.snapshot && <DraftPreview key={request.placement?.id ?? request.targetId ?? request.conversationId}
       draft={commands.active || unresolved ? undefined : draft} snapshot={workspace.snapshot} request={estimate} saved={workspace.savedSummaries}
-      recallActive={recallActive} projectOnly={!native && agents?.active?.identity.memory==='project'}
+      recallActive={recallActive} projectOnly={projectOnly} inline={inline}
       budget={missing ? undefined : allowance} missing={missing} working={working}
-      previewBlocked={!!previewBlocked} review={() => submit('preview')}/>}
+      previewBlocked={!!previewBlocked || inline.loading} review={() => submit('preview')}/>}
     <div className="composer">
       {commands.menu}
       {editing && <div className="edit-heading">
@@ -190,7 +198,7 @@ export default function Composer({ children, unresolved, recallActive, org, work
     </div>:<div className="destination">
       <span className={missing ? 'dot' : 'dot online'} />
       <span>{profile?.destination ?? (plan ? 'ChatGPT plan · Sign in required' : 'Choose a connection to send')}</span>
-      {local ? <span className="privacy"><Check size={13}/> {run.external?'Local model · Tool services':profile?.provider === 'lmstudio' ? 'LM Studio server' : profile?.provider === 'compatible' ? 'Local server' : 'Local only'}</span>
+      {local ? <span className="privacy"><Check size={13}/> {run.external?'Local model · Tool services':external?'Local model · GBrain':profile?.provider === 'lmstudio' ? 'LM Studio server' : profile?.provider === 'compatible' ? 'Local server' : 'Local only'}</span>
         : profile && <strong className="privacy">{plan && !profile.available ? 'ChatGPT plan' : profile.usage}</strong>}
       {plan && profile && <button className="usage-link" onClick={workspace.manageUsage}>Manage usage</button>}
     </div>}

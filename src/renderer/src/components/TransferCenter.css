@@ -7,6 +7,8 @@
 .canvas-transfer strong { font-weight: 600; padding-right: 12px; border-right: var(--line); color: var(--text); }
 .canvas-transfer > span, .canvas-transfer small { overflow: hidden; text-overflow: ellipsis; }
 .canvas-transfer small { font-size: 12px; color: var(--muted); }
+.canvas-transfer .saved-total { flex:none; font-weight:600; }
+.canvas-transfer .save-activity[data-issue=true] { color:var(--danger); }
 .canvas-transfer progress { width: clamp(48px, 12cqi, 150px); }
 .transfer-totals progress { display: block; width: 100%; }
 .canvas-transfer progress, .transfer-totals progress { height: 5px; accent-color: var(--accent); border: 0; }
@@ -26,6 +28,8 @@
   .canvas-transfer { min-height: 30px; }
 }
 .transfer-totals { display:grid; gap:8px; }
+.saved-totals summary { color: var(--accent); cursor: pointer; }
+.saved-totals p { margin-top: 6px; }
 .transfer-row { padding:10px 0; border-top:var(--line); }
 .transfer-row > summary { font-weight:500; font-size:13px; overflow-wrap:anywhere; }
 .transfer-row > summary small { margin:2px 0 0 16px; }

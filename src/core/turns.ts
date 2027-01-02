@@ -11,7 +11,7 @@ import type { ContextBudget, Route, View } from './contracts'
 import { fillSummaries, generateBatch, summaryBatch } from './modelSummaries'
 import { type Connections, type StreamEvent } from './connections'
 import { check, Fault,publicIssue } from './errors'
-import { isLocal, isOpen, type AttemptRef, type Change, type Input, type Preview,
+import { isLocal, isOpen, previewLifetimeMs, type AttemptRef, type Change, type Input, type Preview,
   type Snapshot, type StartRequest, type TurnRequest } from './contracts'
 import { summaryKey, type Attempt, type Progress, type Repository } from './repository'
 import type { MemoryReview, PreparedMemory } from './memory'
@@ -292,7 +292,7 @@ export class Turns {
     for (const [id, row] of this.reviews) if (row.expires <= now && id !== this.summarizing?.stamp) this.reviews.delete(id)
     if (this.reviews.size >= 64) this.reviews.delete(this.reviews.keys().next().value!)
     const stamp = hash(randomUUID())
-    this.reviews.set(stamp, { digest: preview.stamp, expires: now + 10 * 60_000, profileId: preview.route.profile.id, request, regenerate,
+    this.reviews.set(stamp, { digest: preview.stamp, expires: now + previewLifetimeMs, profileId: preview.route.profile.id, request, regenerate,
       frozen:frozen && structuredClone(frozen),limits })
     return { ...preview, stamp }
   }

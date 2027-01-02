@@ -119,8 +119,13 @@ test('Memory settings, a local transfer preview, GBrain map, verified dispatch a
     await map.locator('.knowledge-edge').first().waitFor()
     await shot('knowledge-map')
     await tool('Close memory map').click()
+    // Viewing the inline results cannot bypass an explicit Every time policy.
+    await button(page,'Preview').click()
+    await page.getByRole('region',{name:'Draft preview'}).getByText(text,{exact:true}).waitFor()
+    const ranked=server.calls.filter(c=>c.name==='recall').length
     await button(page,'Send').click()
     await page.locator('dialog .evidence-review').filter({hasText:'GBrain'}).first().waitFor()
+    assert.equal(server.calls.filter(c=>c.name==='recall').length,ranked)
     const review=page.locator('dialog[open]').last()
     assert.ok((await review.innerText()).includes(text))
     assert.equal(provider.requests.length,0)
@@ -211,6 +216,7 @@ test('Move · Transfers distinguishes delivery and removal and resumes a locked 
     },[{id:source,secret:a.secret},{id:target,secret:b.secret}])
     await moves.getByText(/Delivery · 1 of 1 complete/).waitFor({timeout:18000})
     await moves.getByText(/Old copy removal · 1 of 1 complete/).waitFor({timeout:18000})
+    await page.getByRole('region',{name:'Saved in GBrain'}).getByText('1 saved').waitFor()
     assert.equal(a.facts.size,0)
     assert.deepEqual([...b.facts.values()].map(f=>f.fact),['Workshop rules'])
   }finally{await close()}

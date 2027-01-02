@@ -29,6 +29,17 @@ import { CanvasTools } from './CanvasTools'
 
 type DraftNode = Node<CardControls & { fixed: boolean }, 'draft'>
 type CanvasNode = CardNode | DraftNode | Material | FloatingNode
+type SavedViewport = NonNullable<View['viewport']>
+
+// Preserve the world point under the center of the visible canvas, including
+// when a view is restored on a different display or with the sidebar open.
+function inCanvas({ x, y, zoom, canvas }: SavedViewport, size: Size) {
+  return {
+    x: x + (size.width - (canvas?.width ?? size.width)) / 2,
+    y: y + (size.height - (canvas?.height ?? size.height)) / 2,
+    zoom
+  }
+}
 
 function Draft({ data }: NodeProps<DraftNode>) {
   const work=useContext(MaterialContent)!
@@ -118,7 +129,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     actions.current.select(id)
     setFocus(n => n + 1)
   }, [])
-  const [peek,setPeek] = useState<{ id: string; read: boolean; removed: boolean; viewport: NonNullable<View['viewport']> }>()
+  const [peek,setPeek] = useState<{ id: string; read: boolean; removed: boolean; viewport: SavedViewport }>()
   const count = messages.length
   const prompts=work.drafts.placements
   const inputId = work.drafts.inputId
@@ -305,6 +316,8 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
   const [undo, setUndo] = useState<Pick<View, 'positions' | 'draft' | 'viewport'>>()
   const camera = useRef<{ mode: 'manual' | 'follow' | 'fit' | 'center'; target?: string }>(
     { mode: view.viewport && showing ? 'manual' : 'follow' })
+  const lastCanvas = useRef(view.viewport?.canvas)
+  const manual = useCallback(() => { camera.current = { mode: 'manual' } }, [])
   const [jump, setJump] = useState(0)
   const commit = useCallback((patch: Partial<View>) => {
     camera.current = { mode: 'manual' }
@@ -532,7 +545,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
 
   function locate(id: string, read = false) {
     if (!flow) return
-    setPeek({ id, read, removed:!!graph?.hiddenMessages?.includes(id), viewport: peek?.viewport ?? flow.getViewport() })
+    setPeek({ id, read, removed:!!graph?.hiddenMessages?.includes(id), viewport: peek?.viewport ?? { ...flow.getViewport(), canvas } })
     camera.current = { mode:'center', target:id }
     setJump(value => value + 1)
   }
@@ -540,7 +553,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     if (!peek) return
     camera.current = { mode:'manual' }
     setPeek(undefined)
-    void flow?.setViewport(peek.viewport)
+    void flow?.setViewport(inCanvas(peek.viewport, canvas))
   }
   function center(id: string) {
     if(compact.hidden.has(id)) {locate(id);return}
@@ -563,7 +576,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
 
   function organize(branch: boolean) {
     if (!flow) return
-    setUndo({ positions: view.positions, draft, viewport: flow.getViewport() })
+    setUndo({ positions: view.positions, draft, viewport: { ...flow.getViewport(), canvas } })
     const nextDraft = { ...draft }
     const next = branch ? { ...view.positions } : {}
     if (branch && selectedId) {
@@ -586,7 +599,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     if (!undo) return
     camera.current = { mode: 'manual' }
     update(undo)
-    if (undo.viewport) void flow?.setViewport(undo.viewport)
+    if (undo.viewport) void flow?.setViewport(inCanvas(undo.viewport, canvas))
     setUndo(undefined)
   }
   const fit = useCallback(() => {
@@ -610,10 +623,27 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     }
     const first = !lastNavigation.current
     lastNavigation.current = key
-    const { mode, target } = camera.current
-    if (mode === 'manual') return
-    if (mode === 'fit') { fit(); return }
+    const previous = lastCanvas.current
+    lastCanvas.current = canvas
+    const resized = previous && (previous.width !== canvas.width || previous.height !== canvas.height)
     const current = flow.getViewport()
+    const saved = viewRef.current.viewport
+    // Older releases saved the automatic camera as a fixed offset. Recover
+    // ordinary chats without disturbing a hand-arranged board or custom zoom.
+    if (first && saved && !saved.canvas && saved.zoom === defaults.zoom / 100 &&
+        !materials.length && !draft.position && !Object.keys(viewRef.current.positions).length) {
+      camera.current = { mode: 'follow' }
+    }
+    const { mode, target } = camera.current
+    if (mode === 'manual') {
+      // A legacy board has only a top-left offset. Keep that anchor until
+      // the next deliberate move establishes the size of its viewport.
+      if (resized && (!saved || saved.canvas)) void flow.setViewport(inCanvas({ ...current, canvas: previous }, canvas))
+      // Moving a card can lock the view without firing a pan or zoom event.
+      if (!saved && showing && !peek) update({ viewport: { ...current, canvas: previous ?? canvas } })
+      return
+    }
+    if (mode === 'fit') { fit(); return }
     let x: number, y: number, zoom = current.zoom
     if (mode === 'center' && target) {
       const point = positions.get(target), size = sizes.get(target)
@@ -622,6 +652,9 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       x = canvas.width / 2 - (point.x + size.width / 2) * zoom
       y = canvas.height / 2 - (point.y + size.height / 2) * zoom
     } else {
+      // Follow the measured layout again on reopen. Do not persist screen
+      // offsets from intermediate frames while the user resizes the window.
+      if (saved && showing && !peek) update({ viewport: null })
       const pos = positions.get(draftId)!, size = sizes.get(draftId)!
       const other = selectedId && visible.has(selectedId) ? selectedId : draftId
       const at = positions.get(other)!, box = sizes.get(other)!
@@ -629,7 +662,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       // The toolbar also occupies the bottom of an empty conversation.
       let margin = showTree ? 78 : 24
       const preferred = defaults.zoom / 100
-      zoom = Math.max(.01, Math.min(first || navigated || !showing ? preferred : current.zoom,
+      zoom = Math.max(.01, Math.min(first || navigated || resized || !showing ? preferred : current.zoom,
         Math.max(Math.min(.72, preferred), (canvas.width - 32) / (right - left)),
         (canvas.width - 32) / size.width, (canvas.height - margin - 12) / size.height))
       let min = left, max = right
@@ -655,7 +688,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       void flow.setViewport({ x, y, zoom })
     }
   }, [flow, canvas, selectedId, parentId, showTree, showing, focus, jump, visible, path, view.collapsed, update,
-    positions, sizes, fit, defaults.zoom, gestures.active, live, mapWidth])
+    positions, sizes, fit, defaults.zoom, gestures.active, live, mapWidth, materials.length, draft.position, peek])
 
   const cards = useMemo(() => nodes.map(n => ({ id:n.id, ...n.position,
     width:n.measured?.width ?? sizes.get(n.id)!.width, height:n.measured?.height ?? sizes.get(n.id)!.height })), [nodes, sizes])
@@ -725,7 +758,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
     const zoom = Math.min(flow.getZoom(), (canvas.width-48)/selected.width, (canvas.height-120)/selected.height)
     void flow.setCenter(selected.point.x, selected.point.y, { zoom })
   }
-  const interaction=useCanvasGestures(work,p=>flow?.screenToFlowPosition(p) ?? p,cards,()=>{camera.current={mode:'manual'}})
+  const interaction=useCanvasGestures(work,p=>flow?.screenToFlowPosition(p) ?? p,cards,manual)
   return <div className={'graph'+(work.mode==='connect'?' connecting':'')} ref={container}
     data-picked={picked.size > 0}
     role="region" aria-label="Conversation tree" {...gestures.handlers}
@@ -781,11 +814,14 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
         container.current?.style.setProperty('--wire-scale',String(1/v.zoom))
         if (container.current) container.current.dataset.detail = v.zoom < .32 ? 'landmark' : v.zoom < .56 ? 'topic' : 'full'
       }}
-      onMoveStart={event => { if (event) camera.current = { mode: 'manual' } }}
+      onMoveStart={event => { if (event) manual() }}
       onMoveEnd={(_event, viewport) => {
-        if (!showTree || peek || !count && !materials.length) return
+        if (!showing || peek || camera.current.mode === 'follow' || !canvas.width || !canvas.height) return
         const saved = viewRef.current.viewport
-        if (saved?.x !== viewport.x || saved.y !== viewport.y || saved.zoom !== viewport.zoom) update({ viewport })
+        const at = saved && inCanvas(saved, canvas)
+        if (at?.x !== viewport.x || at.y !== viewport.y || at.zoom !== viewport.zoom) {
+          update({ viewport: { ...viewport, canvas } })
+        }
       }}
       nodesConnectable={showTree} edgesFocusable={false} elementsSelectable={false}
       edgesReconnectable={false}
@@ -794,7 +830,7 @@ function Tree({ work, graph, timeline, hideTimeline, mark, wires, conversationId
       {timeline && <Timeline journey={ids => work.synthesize(ids,'Journey summary')} messages={messages} graph={graph} path={path} selectedId={selectedId} choose={choose}
         canvas={canvas} revealed={peek?.id} positions={positions} sizes={sizes} visible={displayed}
         label={mark} hide={() => { returnFromPeek(); hideTimeline() }} locate={locate} restore={returnFromPeek}/>}
-      {(showing || showTree && prompts.length>0) && !!canvas.width && <CanvasMap cards={cards} width={mapWidth}
+      {(showing || showTree && prompts.length>0) && !!canvas.width && <CanvasMap cards={cards} width={mapWidth} manual={manual}
         canvas={canvas} inputId={displayed.has(inputId) ? inputId : undefined} centerInput={centerInput} selected={selected} centerSelection={centerSelection}/>}
     </ReactFlow>
     </MaterialContent>

@@ -210,7 +210,9 @@ export interface View {
   positions: Record<string, Point>
   sizes?: Record<string, CardSize>
   draft?: { parentId: string | null; position?: Point; size?: CardSize }
-  viewport: { x: number; y: number; zoom: number } | null
+  // Null follows the conversation. Manual views keep the canvas size so the
+  // same point stays centered when a sidebar or a different window opens.
+  viewport: { x: number; y: number; zoom: number; canvas?: { width: number; height: number } } | null
 }
 
 export interface Archive {
@@ -257,6 +259,8 @@ export interface ContextInput extends Input {
   summaryOf?: string[]
   modelSummary?: true
 }
+
+export const previewLifetimeMs = 10 * 60_000
 
 export interface Preview {
   runtime?:import('./runtime').RuntimePreview

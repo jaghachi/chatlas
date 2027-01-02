@@ -240,4 +240,8 @@ export function migrate(db: DatabaseSync, target = schemaVersion) {
     if (version === 19) completeMoveSchema(db)
     db.exec('PRAGMA user_version=20')
   }
+  // The canvas checks this rollup while writes are pending. Keep it off
+  // the large receipt metadata pages, including on existing workspaces.
+  if (target >= 20) db.exec(`CREATE INDEX IF NOT EXISTS saved_records
+    ON memory_projections(kind,json_extract(metadata,'$.automatic')) WHERE state='active' AND owned=1`)
 }

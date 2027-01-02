@@ -98,6 +98,8 @@ test('catch up a large archive while an earlier single-path transfer is queued',
   for(let i=0;i<10;i++){
     const progress=data.timed('status',()=>service.transfers(false))
     assert.equal(progress.headline!.pending,original+missing)
+    assert.equal(progress.saved.total,0)
+    assert.equal(progress.saved.pending,0)
   }
   assert.equal(data.timed('details',()=>service.transfers(true)).batches.length,2)
   const repeat=await data.during('repeatPreview',()=>scan(original+missing))
@@ -108,6 +110,9 @@ test('catch up a large archive while an earlier single-path transfer is queued',
   assert.equal(server.calls.filter(c=>c.name==='put_page').length,0)
   data.node('beforeInventory')
   data.timed('syntheticReceipts',()=>acceptFixtureQueue(db))
+  const received=data.timed('acceptedStatus',()=>service.transfers(false))
+  assert.equal(received.saved.total,original+missing)
+  assert.equal(received.saved.automatic,0)
   const inventory=service.explorer.inventory
   const stop=await data.delay('inventory')
   const snapshot=await data.during('inventory',()=>inventory.read({project:'all'}))

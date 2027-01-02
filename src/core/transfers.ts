@@ -33,7 +33,13 @@ export interface MoveProgress {
   delivery:MoveLeg;removal:MoveLeg
   groups:{from:string;to:string;delivery:MoveLeg;removal:MoveLeg;retry?:string;issue?:Issue}[]
 }
+// Current workspace records and work outside approved transfer batches.
+export interface SavedRecords {
+  total:number;messages:number;summaries:number;facts:number;automatic:number
+  pending:number;issues:number
+}
 export interface TransferStatus {
+  saved:SavedRecords
   moves?:MoveProgress
   repair?:{done:boolean;restored:number;skipped:number}
   headline?:TransferProgress

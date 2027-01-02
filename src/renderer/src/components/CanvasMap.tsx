@@ -10,6 +10,7 @@ interface Props {
   cards: MapCard[]
   width: number
   canvas: Size
+  manual: () => void
   inputId?: string
   centerInput: () => void
   selected?: Marker
@@ -18,7 +19,7 @@ interface Props {
 
 // Draw the tree in world coordinates. Marker buttons live in screen pixels
 // so they stay easy to see and activate even for thousand-message trees.
-export const CanvasMap = memo(function CanvasMap({ cards, width, canvas, inputId, centerInput, selected, centerSelection }: Props) {
+export const CanvasMap = memo(function CanvasMap({ cards, width, canvas, manual, inputId, centerInput, selected, centerSelection }: Props) {
   const flow = useReactFlow()
   const { x, y, zoom } = useViewport()
   const height = Math.round(width * .64)
@@ -55,9 +56,10 @@ export const CanvasMap = memo(function CanvasMap({ cards, width, canvas, inputId
   const input = point(map.input)
   const target = selected && (inputId ? selectionMarker(point(selected.point), input, width, height) : point(selected.point))
   return <aside className="canvas-map react-flow__minimap nopan nowheel" style={{ width }} aria-label="Conversation minimap"
-    onWheel={e => { e.stopPropagation(); void flow.zoomTo(zoom * (e.deltaY > 0 ? .85 : 1.15)) }}>
+    onWheel={e => { e.stopPropagation(); manual(); void flow.zoomTo(zoom * (e.deltaY > 0 ? .85 : 1.15)) }}>
     <svg width={width} height={height} aria-hidden="true" onPointerDown={e => {
       if (e.button !== 0) return
+      manual()
       e.currentTarget.setPointerCapture(e.pointerId)
       drag.current = { dx, dy, scale }
       pan(e)

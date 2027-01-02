@@ -274,9 +274,13 @@ export class MemoryAccess {
     plan.degraded=review.degraded
     plan.destinations=review.destinations
     if(review.unavailable?.length){plan.unavailable=review.unavailable;plan.review=true}
-    packEvidence(plan,[...local.candidates,...required,...optional],local.seen,local.exclude,q.room,
-      e=>needsReview(e)||e.source.kind==='external' && scope.settings.review==='always',
-      new Set(input.representedText.map(normalizeEvidence)))
+    // Inline is the desktop owner's opt-in for GBrain excerpts. Keep Native
+    // disclosures, partial results and remote editors on their own checks.
+    const reviewMode=scope.settings.review
+    packEvidence(plan,[...local.candidates,...required,...optional],local.seen,local.exclude,q.room,e=>{
+      if(e.source.kind!=='external'||reviewMode==='changes')return needsReview(e)
+      return editor||reviewMode!=='inline'
+    },new Set(input.representedText.map(normalizeEvidence)))
     if(mode==='dispatch'){
       const external=plan.included.filter((e):e is Evidence<ExternalSource>=>e.source.kind==='external')
       await this.validate(external,review.grants,current,signal)

@@ -96,7 +96,6 @@ export function PreviewDialog(props:PreviewProps) {
           <span>{preview.runtime.policy}</span>
           <span>Codex can store local session history and send the new input to OpenAI. Its own instructions and tool usage can add tokens.</span>
         </>}
-        {!preview.runtime && route.profile.authorization === 'oauth' && <span>Saved in Chatlas only. Uses your ChatGPT plan.</span>}
         {remote && !preview.runtime && <span>{slots.length ? provider+' receives the summaries in place of the originals in this request.' :
           'The reviewed inputs below will be sent to '+provider+'.'}</span>}
         {!edits && <span>Estimated input ≤ {estimate.toLocaleString()} tokens · {inputBudget(route).toLocaleString()} input budget · {route.reserve.toLocaleString()} reserved for reply · {route.context.toLocaleString()} context</span>}

@@ -319,9 +319,15 @@ export function validate<K extends Method>(method: K, value: unknown): asserts v
         validatePoint(point)
       }
       if (viewport !== null) {
-        record(viewport, ['x','y','zoom'])
+        record(viewport, ['x','y','zoom'], ['canvas'])
         check(coordinate(viewport.x) && coordinate(viewport.y)
           && typeof viewport.zoom === 'number' && viewport.zoom >= 0.01 && viewport.zoom <= 3)
+        if ('canvas' in viewport) {
+          record(viewport.canvas, ['width','height'])
+          for (const size of [viewport.canvas.width, viewport.canvas.height]) {
+            check(typeof size === 'number' && size > 0 && size < 10_000_000)
+          }
+        }
       }
       break
     }

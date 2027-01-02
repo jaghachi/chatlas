@@ -451,10 +451,12 @@ test('Corrections, withdrawal and a staged return to Native only publish verifie
   const base={conversationId:id,confirmed:true} as const
   const browse=()=>service.browse({op:'list',conversationId:id})
   const old=await service.action({...base,op:'remember',kind:'decision',text:'Old value',personal:false})
+  assert.equal(service.transfers(false).saved.facts,1)
   assert.equal(lib.info(id).memories.length,0)
   const first=(await browse()).items[0]!
   assert.equal(first.source.category,'decision')
   const revised=await service.action({...base,op:'correct',kind:'decision',text:'New value',pin:pin(first.source)})
+  assert.equal(service.transfers(false).saved.total,1)
   server.facts.set(old.id!,{fact:'Old value'})
   const current=await browse()
   assert.equal(current.items.length,1)
@@ -467,6 +469,7 @@ test('Corrections, withdrawal and a staged return to Native only publish verifie
   assert.equal(db.prepare("SELECT count(*) n FROM memory WHERE status='incoming'").get()!.n,1)
   await advance()
   assert.equal(lib.info(id).memories[0]?.text,'New value')
+  assert.equal(service.transfers(false).saved.total,0)
   assert.equal(lib.search({projectId:project,query:'New value'}).matches.length,1)
   assert.equal((await browse()).items.length,0)
   assert.equal(server.calls.filter(c=>c.name==='forget').length,1)
@@ -510,6 +513,7 @@ test('Reviewed summary capture is opt-in, coalesces revisions and skips private 
   const [slug,page]=[...remote.pages.entries()][0]!
   assert.equal(remote.calls.filter(c=>c.name==='put_page').length,2)
   assert.match(page.content,/Final revision/)
+  assert.deepEqual(service.transfers(false).saved,{total:1,messages:0,automatic:1,summaries:1,facts:0,pending:0,issues:0})
   const repeat=await service.history.analyze({project,chats:[id],paths:{},unambiguous:false,
     messages:false,assistants:false,summaries:true,memories:false})
   assert.equal(repeat.summary.unchanged,1)
@@ -710,7 +714,10 @@ test('A hub editor needs a project grant and cannot complete a lookup after edit
   assert.equal((await scoped.prepareMemory(input)).plan.included.length,0)
   assert.equal(remote.state.requests,before)
   await bind(key,{hubEditors:true,capture:true})
-  assert.equal((await scoped.prepareMemory(input)).plan.included.length,1)
+  await service.admin({op:'defaults',settings:{...defaults,provider:'gbrain',review:'inline'},confirmed:true})
+  const editor=(await scoped.prepareMemory(input)).plan
+  assert.equal(editor.included.length,1)
+  assert.equal(editor.review,true)
   const count=remote.calls.filter(c=>c.name==='recall').length
   const gate=Promise.withResolvers<void>()
   remote.state.delay=gate.promise
@@ -751,6 +758,44 @@ test('Model and inference-provider changes keep the memory grant but require ind
   assert.equal((await status()).bindings[project]?.connection,key)
 })
 
+test('Inline GBrain preview sends new matches directly but still freezes the selection and rejects changed access or content',async t=>{
+  const {service,turns,store,id,project,calls,bind}=setup(t)
+  const server=await simulatedMemory(t)
+  const key=await server.connect(service,project)
+  await bind(key,{hubEditors:true})
+  const configure=(review:'inline'|'always')=>service.admin({op:'defaults',settings:{...defaults,provider:'gbrain',review},confirmed:true})
+  await configure('inline')
+  server.facts.set('first',{fact:'Use the lemon yellow label.'})
+  const requestFor=(conversationId:string)=>({...request(conversationId),profileId:'alpha',model:'different'})
+  const turn=requestFor(id)
+  const preview=await turns.preview(turn)
+  assert.equal(preview.recall?.included.length,1)
+  assert.ok(!preview.recall?.review)
+  assert.equal(calls.length,0)
+  server.facts.set('new',{fact:'New match after preview'})
+  const start=(request:typeof turn,stamp:string)=>turns.start({...request,stamp,operationId:randomUUID(),confirmed:true})
+  await start(turn,preview.stamp)
+  await t.waitFor(()=>assert.equal(store.hasOpen(id),false))
+  assert.deepEqual(calls[0],preview.messages.map(({role,content})=>({role,content})))
+  assert.equal(server.calls.filter(c=>c.name==='recall'&&c.args.question).length,1)
+  const next=requestFor(store.create(project))
+  const changed=await turns.preview(next)
+  assert.equal(changed.recall?.included.length,2)
+  assert.ok(!changed.recall?.review)
+  server.facts.set('first',{fact:'Changed during review'})
+  await assert.rejects(start(next,changed.stamp),{issue:'memoryConflict'})
+  const revoked=await turns.preview(next)
+  server.who.grant_revision++
+  await assert.rejects(start(next,revoked.stamp),{issue:'memoryScope'})
+  const old=await turns.preview(next)
+  await configure('always')
+  await assert.rejects(start(next,old.stamp),{issue:'changed'})
+  const strict=await turns.preview(next)
+  assert.equal(strict.recall?.review,true)
+  await assert.rejects(start(next,strict.stamp),{issue:'consent'})
+  assert.equal(calls.length,1)
+})
+
 test('Explicit synthesis needs current source-qualified citations and a skipped extraction is never a saved fact',async t=>{
   const {service,id,project,pin}=setup(t)
   const remote=await simulatedMemory(t)
@@ -777,6 +822,7 @@ test('Move · two authorized servers receive the same page slug, with early safe
   const source=await a.enable(service,project,true),target=await b.enable(service,other)
   add('Transfer my project notes',id,earlier.answerId)
   await advance()
+  assert.equal(service.transfers(false).saved.messages,1)
   const [slug]=a.pages.keys()
   assert.ok(slug)
   const requests=[a.state.requests,b.state.requests]
@@ -790,6 +836,8 @@ test('Move · two authorized servers receive the same page slug, with early safe
   assert.deepEqual(service.transfers(false).moves!.groups,[])
   assert.equal(status.groups[0]?.from,'Perceptile')
   assert.equal(status.groups[0]?.to,'Academic OpenPI')
+  assert.equal(service.transfers(false).saved.total,0)
+  assert.equal(service.transfers(false).saved.pending,0)
   assert.equal(db.prepare("SELECT 1 FROM memory_projections WHERE state='active'").get(),undefined)
   assert.equal(db.prepare('SELECT 1 FROM memory_withdrawals').get(),undefined)
   await advance()
@@ -802,6 +850,7 @@ test('Move · two authorized servers receive the same page slug, with early safe
   assert.equal(b.pages.size,1)
   assert.equal(service.transfers(true).moves!.removal.complete,1)
   assert.equal(service.transfers(true).moves!.delivery.complete,1)
+  assert.equal(service.transfers(false).saved.messages,1)
   assert.match(b.pages.get(slug)!.content,new RegExp('Owner · '+other))
   assert.match(b.pages.get(slug)!.content,/Transfer my project notes/)
   assert.doesNotMatch(b.pages.get(slug)!.content,/Never approved/)
@@ -1207,12 +1256,16 @@ for(const early of [true,false])test('Schema 19 · preserve completed transfers 
   assert.equal(moved.target,early?null:target)
   assert.equal(!!moved.targetGrant,!early)
   assert.equal(upgraded.library.info(id).active,project)
-  assert.equal(upgraded.library.search({projectId:project,query:'previously synced'}).matches[0]?.source.id,entry.promptId)
+  // Both fixture messages contain the phrase and share a timestamp. Their
+  // random IDs break the tie in either direction.
+  const matches=upgraded.library.search({projectId:project,query:'previously synced'}).matches
+  assert.deepEqual(matches.map(m=>m.source.id).sort(),[entry.promptId,entry.answerId].sort())
   const again=reopen()
   assert.equal(again.migrationBackup,undefined)
   const resumed=new MemoryService(again,vault,false)
   t.after(()=>resumed.close())
   await resumed.sync.tick()
+  assert.equal(resumed.transfers(false).saved.total,1)
   const current=again.library.db
   assert.deepEqual(current.prepare('SELECT * FROM memory_sync_jobs').all(),before)
   assert.deepEqual(current.prepare('SELECT * FROM memory_projections').all(),projections)
